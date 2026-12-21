@@ -6,7 +6,8 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, as_int, context_window_override, session_files, unquote_json, user_text
+from hcp.adapters._common import (HOSTILE, as_int, context_window_override, head_goal, session_files, unquote_json,
+                                  user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
 
 NAME = "claude_code"
@@ -209,7 +210,23 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
     out.truncated = stats.truncated and not early
+    if col.want.get("user"):
+        out.goal = head_goal(ref.path, _head_user, b'"user"')
     return out
+
+
+def _head_user(o: dict) -> str:
+    """The human text of one record when it is a real user turn, else ""."""
+    if o.get("type") != "user" or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"):
+        return ""
+    msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+    content = msg.get("content")
+    if isinstance(content, str):
+        texts = [content]
+    else:
+        texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text"
+                 and isinstance(b.get("text"), str)] if isinstance(content, list) else []
+    return fold(" ".join(c for c in (_user_text(t) for t in texts) if c), 280)
 
 
 def _user_events(col: Collector, content: object, results: Dict[str, Tuple[bool, str]]) -> None:

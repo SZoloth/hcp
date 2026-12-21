@@ -93,6 +93,7 @@ class Session:
     last_active: str = ""     # ISO 8601 timestamp of the newest record read, "" if unknown
     bytes_scanned: int = 0
     truncated: bool = False   # the scan stopped on its byte budget before the start of the file
+    goal: str = ""            # the session's first human ask, read from the head of the store
 
 
 class Collector:

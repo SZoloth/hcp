@@ -16,7 +16,7 @@ from typing import List, Optional, Tuple
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, first_line,
-                                  session_files, text_of, user_text)
+                                  head_goal, session_files, text_of, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
 
 NAME = "gemini"
@@ -239,7 +239,26 @@ class _Scan:
         return None, ""
 
 
-def _finish(ref: Ref, scan: _Scan, scanned: int, truncated: bool) -> Session:
+def _goal_of(m: object) -> str:
+    """The human text of one message when it is a user turn, else ""."""
+    if not isinstance(m, dict) or m.get("type") != "user":
+        return ""
+    return user_text(_Scan._user(m.get("content")))
+
+
+def _head_user(rec: dict) -> str:
+    patch = rec.get("$set")
+    if isinstance(patch, dict):
+        msgs = patch.get("messages")
+        for m in msgs if isinstance(msgs, list) else []:
+            text = _goal_of(m)
+            if text:
+                return text
+        return ""
+    return _goal_of(rec)
+
+
+def _finish(ref: Ref, scan: _Scan, scanned: int, truncated: bool, goal: str = "") -> Session:
     sig = Signals(
         context_tokens=scan.ctx,
         context_window=context_window_override() or DEFAULT_WINDOW,
@@ -254,6 +273,7 @@ def _finish(ref: Ref, scan: _Scan, scanned: int, truncated: bool) -> Session:
         last_active=scan.last_active,
         bytes_scanned=scanned,
         truncated=truncated,
+        goal=goal,
     )
 
 
@@ -290,7 +310,16 @@ def _load_json(ref: Ref, budget: int, want: Optional[dict]) -> Session:
             break
     if isinstance(data, dict) and not scan.last_active and isinstance(data.get("lastUpdated"), str):
         scan.last_active = data["lastUpdated"]
-    out = _finish(ref, scan, st.st_size, False)
+    goal = ""
+    if scan.col.want.get("user"):
+        for m in messages if isinstance(messages, list) else []:
+            try:
+                goal = _goal_of(m)
+            except HOSTILE:
+                continue
+            if goal:
+                break
+    out = _finish(ref, scan, st.st_size, False, goal)
     _json_cache[key] = out
     while len(_json_cache) > _CACHE_SIZE:
         _json_cache.popitem(last=False)
@@ -317,7 +346,8 @@ def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
         if scan.done:
             broke = True
             break
-    return _finish(ref, scan, stats.bytes_read, not broke and not stats.exhausted)
+    goal = head_goal(ref.path, _head_user) if scan.col.want.get("user") else ""
+    return _finish(ref, scan, stats.bytes_read, not broke and not stats.exhausted, goal)
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

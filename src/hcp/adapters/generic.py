@@ -10,7 +10,7 @@ import os
 from typing import Optional
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, first_line, text_of, user_text
+from hcp.adapters._common import HOSTILE, first_line, head_goal, text_of, user_text
 from hcp.model import Collector, Event, Ref, Session, fold
 
 NAME = "generic"
@@ -68,4 +68,9 @@ def load_file(path: str, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict]
         last_active=last_active,
         bytes_scanned=stats.bytes_read,
         truncated=not broke and not stats.exhausted,
+        goal=head_goal(path, _head_user) if col.want.get("user") else "",
     )
+
+
+def _head_user(rec: dict) -> str:
+    return user_text(text_of(rec.get("content"))) if rec.get("role") == "user" else ""

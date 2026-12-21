@@ -5,8 +5,9 @@ import json
 import os
 import re
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple, Union
+from typing import Callable, List, Optional, Tuple, Union
 
+from hcp import tail
 from hcp.model import env_path, fold
 
 # What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
@@ -99,3 +100,29 @@ def session_files(directory: str, suffixes: Tuple[str, ...] = (".jsonl",), prefi
     except OSError:
         pass
     return out
+
+
+def head_goal(path: str, user_of: Callable[[dict], str], marker: bytes = b"") -> str:
+    """The first human ask in the first tail.HEAD_BYTES of a JSONL transcript, "" when there is none.
+
+    The reverse scan keeps only the newest asks and can run out of budget long before the start of
+    a large file, so the session's original goal is read from the head instead. `user_of` maps one
+    record to its cleaned user text ("" for any other record); `marker` skips lines that lack it.
+    """
+    data = tail.head(path)
+    lines = data.split(b"\n")
+    if len(data) >= tail.HEAD_BYTES:
+        lines.pop()   # the last line is cut by the head read
+    for line in lines:
+        if not line.strip() or (marker and marker not in line):
+            continue
+        rec = tail.parse(line)
+        if rec is None:
+            continue
+        try:
+            text = user_of(rec)
+        except HOSTILE:
+            continue
+        if text:
+            return text
+    return ""

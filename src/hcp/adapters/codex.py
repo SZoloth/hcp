@@ -8,7 +8,7 @@ import shlex
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, context_window_override, iso_ms, unquote_json, user_text
+from hcp.adapters._common import HOSTILE, context_window_override, head_goal, iso_ms, unquote_json, user_text
 from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
 
 NAME = "codex"
@@ -264,7 +264,19 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
     out.truncated = stats.truncated and not early
+    if col.want.get("user"):
+        out.goal = head_goal(ref.path, _head_user, b'"user"')
     return out
+
+
+def _head_user(o: dict) -> str:
+    """The human text of one record when it is a user message, else ""."""
+    p = o.get("payload")
+    if o.get("type") != "response_item" or not isinstance(p, dict) or p.get("type") != "message" or p.get("role") != "user":
+        return ""
+    content = p.get("content") if isinstance(p.get("content"), list) else []
+    parts = [c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str)]
+    return fold(" ".join(t for t in map(user_text, parts) if t), 280)
 
 
 def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], complete_texts: set) -> None:

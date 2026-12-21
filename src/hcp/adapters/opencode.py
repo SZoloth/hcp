@@ -27,6 +27,7 @@ EDIT_TOOLS = ("edit", "write", "patch")
 WINDOWS = (("claude", 200_000), ("gpt-5", 400_000), ("gemini", 1_048_576))
 MAX_MESSAGES = 200
 SIGNAL_MESSAGES = 40
+HEAD_MESSAGES = 10     # oldest messages read for the session's first ask
 LEGACY_SCAN = 500
 MAX_ROW = tail.MAX_LINE
 ABORTED = "MessageAbortedError"
@@ -150,10 +151,11 @@ class _SqlStore:
         self.db, self.s = db, schema
         self.bytes = 0
 
-    def messages(self, sid: str, limit: int) -> Tuple[List[Msg], bool]:
+    def messages(self, sid: str, limit: int, oldest: bool = False) -> Tuple[List[Msg], bool]:
         s = self.s
+        order = s.message_order.replace(" DESC", " ASC") if oldest else s.message_order
         sql = "SELECT id, %s, time_created, data FROM %s WHERE session_id = ? AND length(data) <= ? " \
-              "ORDER BY %s LIMIT ?" % (s.role_col or "NULL", s.message, s.message_order)
+              "ORDER BY %s LIMIT ?" % (s.role_col or "NULL", s.message, order)
         rows = self.db.conn.execute(sql, (sid, MAX_ROW, limit + 1)).fetchall()
         out = []
         for mid, role, created, raw in rows[:limit]:
@@ -205,11 +207,11 @@ class _FileStore:
         except OSError:
             return []
 
-    def messages(self, sid: str, limit: int) -> Tuple[List[Msg], bool]:
+    def messages(self, sid: str, limit: int, oldest: bool = False) -> Tuple[List[Msg], bool]:
         directory = os.path.join(self.storage, "message", sid)
         names = self._names(directory)
         out = []
-        for name in reversed(names[-limit:]):
+        for name in names[:limit] if oldest else reversed(names[-limit:]):
             data = self._read(os.path.join(directory, name))
             created = _num(_dict(data.get("time")).get("created"))
             out.append(Msg(str(data.get("id") or name[:-5]), str(data.get("role") or ""), created, data))
@@ -247,6 +249,26 @@ def _text_parts(parts: List[dict]) -> List[str]:
             and not p.get("synthetic") and not p.get("ignored")]
 
 
+def _user(m: Msg, parts: List[dict]) -> str:
+    text = m.data.get("text") if isinstance(m.data.get("text"), str) else " ".join(_text_parts(parts))
+    return user_text(text)
+
+
+def _goal(store, sid: str) -> str:
+    """The first human ask of a session, from its oldest messages."""
+    msgs, _ = store.messages(sid, HEAD_MESSAGES, oldest=True)
+    users = [m for m in msgs if m.role == "user"]
+    parts = store.parts(sid, [m.id for m in users])
+    for m in users:
+        try:
+            text = _user(m, parts.get(m.id, []))
+        except HOSTILE:
+            continue
+        if text:
+            return text
+    return ""
+
+
 class _Scan:
     """State of one newest-first pass over OpenCode messages."""
 
@@ -267,8 +289,7 @@ class _Scan:
         if not self.last_active:
             self.last_active = iso_ms(m.created_ms or _num(_dict(m.data.get("time")).get("created")))
         if m.role == "user":
-            text = m.data.get("text") if isinstance(m.data.get("text"), str) else " ".join(_text_parts(parts))
-            self.col.add(Event("user", user_text(text)))
+            self.col.add(Event("user", _user(m, parts)))
         elif m.role == "assistant":
             self._assistant(m.data, parts)
 
@@ -358,6 +379,7 @@ def _run(ref: Ref, store, want: Optional[dict]) -> Session:
         last_active=scan.last_active,
         bytes_scanned=store.bytes,
         truncated=more and not broke,
+        goal=_goal(store, ref.session_id) if scan.col.want.get("user") else "",
     )
 
 
