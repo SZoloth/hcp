@@ -17,18 +17,19 @@ Or install the console script in an isolated env: `uvx --from . hcp --help` (or 
 ```sh
 python3 -m unittest discover -s tests -t . -q     # unit, integration, chaos (~20 s)
 python3 bench/bench.py                            # latency on 1/10/50 MB synthetic transcripts
+python3 bench/eval_continuity.py                  # continuity F1 on 25 pinned cases (floors in tests/test_eval_continuity.py)
 PYTHONPATH=src python3 -m hcp schema | diff - schemas/checkpoint.v1.json   # schema file has not drifted
 python3 examples/regen.py && git diff --exit-code examples/ README.md   # samples are current CLI output
 ```
 
-All four must pass before a commit. Tests never read the real `~/.claude`, `~/.codex`, `~/.gemini` or OpenCode stores: each test points the adapter env vars (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_DATA_DIR`) and `HOME` at a temp dir.
+All five must pass before a commit. An extractor change must not lower the continuity eval. Tests never read the real `~/.claude`, `~/.codex`, `~/.gemini`, OpenCode or Cursor stores: each test points the adapter env vars (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_DATA_DIR`, `CURSOR_DATA_DIR`) and `HOME` at a temp dir.
 
 `.primitive.json` declares the CLI contract (help, wrong-call exit 2, clean and finding cases, failure edges) for contract checkers.
 
 ## Rules
 
 - Standard library only. No network calls, no LLM calls, no writes to any harness store.
-- Hot paths read transcripts from the end with bounded seeks (`src/hcp/tail.py`). Never `read()` a whole transcript.
+- Hot paths read transcripts from the end with bounded seeks (`src/hcp/tail.py`), plus one bounded head read for the goal. Never `read()` a whole transcript. sqlite reads go by key or key range with a size bound and a `LIMIT`, never `LIKE`.
 - Every string that leaves the process passes through `src/hcp/scrub.py` first.
 - Exit codes: 0 ok, 1 finding (pressure, invalid checkpoint, no session), 2 bad usage, 3 a store or dependency failed.
 - Verify behavior through the CLI with the `verify-hcp` skill in `.claude/skills/verify-hcp/`.

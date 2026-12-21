@@ -1,6 +1,6 @@
 # hcp: Harness Continuity Protocol
 
-Your coding agent hit its limit mid-task. `hcp` reads that session from the harness's own files and gives the next harness a checkpoint of at most 500 tokens: what you asked for, where the agent stopped, what failed, and the git state. It spends zero LLM tokens and needs no hook or wrapper, so it works on a session that has already ended.
+Your coding agent hit its limit mid-task. `hcp` reads that session from the harness's own files and gives the next harness a checkpoint of at most 500 tokens: what you asked for, where the agent stopped, what failed or was abandoned, what it suspected, and the git state. It spends zero LLM tokens and needs no hook or wrapper, so it works on a session that has already ended.
 
 ```sh
 git clone <this repo> hcp && cd hcp
@@ -8,7 +8,7 @@ uvx --from . hcp status                     # or: PYTHONPATH=src python3 -m hcp 
 uvx --from . hcp handoff claude_code --to codex --format cmd
 ```
 
-It runs on Python 3.9+ with the standard library only. It reads Claude Code, Codex CLI, Gemini CLI, and OpenCode stores, and [SPEC.md](SPEC.md) defines the protocol.
+It runs on Python 3.9+ with the standard library only. It reads Claude Code, Codex CLI, Gemini CLI, OpenCode, and Cursor stores, and [SPEC.md](SPEC.md) defines the protocol (v0.2).
 
 > **Name clash.** HashiCorp's cloud CLI also installs as `hcp`. `uvx --from . hcp` always runs this one, because uvx takes the command from the package's own environment, not from `PATH`. So does `python3 -m hcp`.
 
@@ -145,25 +145,27 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
  │ ~/.claude/projects/*.jsonl│──▶│              │   │ scrub → fit ≤ 500 tok │   │ prompt + launch argv│
  │ ~/.codex/sessions/**      │──▶│  adapters:   │──▶│ hcp.checkpoint.v1     │──▶│ claude / codex /    │
  │ ~/.gemini/tmp/*/chats/*   │──▶│  Ref, Signals│   │ JSON  +  HANDOFF.md   │   │ gemini / opencode   │
- │ opencode.db (sqlite, ro)  │──▶│  Slice       │   └───────────────────────┘   └─────────────────────┘
+ │ opencode.db (sqlite, ro)  │──▶│  Slice       │   └───────────────────────┘   │ / cursor-agent      │
+ │ Cursor state.vscdb (ro)   │──▶│              │                               └─────────────────────┘
  └───────────────────────────┘   └──────┬───────┘
                                         └──▶ status / watch: ok · warn · critical · rate_limited
 ```
 
-- **Layer 1, adapters.** Each adapter finds sessions for a directory and reads one bounded slice from the end of the transcript, never the whole file. Lines over 1 MiB, such as pasted attachments, are skipped without parsing. The scan stops at the sixth-newest thing you typed, because older detail is stale.
+- **Layer 1, adapters.** Each adapter finds sessions for a directory and reads one bounded slice from the end of the transcript, never the whole file. Lines over 1 MiB, such as pasted attachments, are skipped without parsing. The scan stops at the sixth-newest thing you typed, because older detail is stale. A second bounded read of the first 64 KiB finds the ask that started the session, so a long or sparse session keeps its goal.
 - **Layer 2, envelope.** The slice and `git status` become `hcp.checkpoint.v1`. Every string passes through a deterministic scrubber that removes API keys, tokens, JWTs, private keys, URL credentials, and emails, and rewrites home paths to `~`. A fixed, ordered list of shrink steps then fits the envelope to the budget, so the same session always gives the same bytes. Empty fields are omitted, so the budget goes to content.
 - **Layer 3, handoff.** The envelope becomes a prompt and an argv for the target harness.
 
-`open_blockers` holds the dead ends: commands that failed and were not later fixed by a successful run of the same command. That is the part of a session you cannot recover from `git diff`.
+`open_blockers` holds what the next agent must check before retrying, which is the part of a session you cannot recover from `git diff`. It lists commands that failed and were not later fixed, plus the dead ends (`dead end: tried X, reverted because Y`), suspected causes (`suspect: …`), and pending checks (`to check: …`) that the session stated in its own words. Fixed patterns extract them with zero tokens, and they skip questions, conditionals, quoted docs, and code comments. Rate-limit, overload, and dropped-stream errors are left out, because they block the old harness's model API, not the work.
 
 ## Adapters
 
 | Harness | Store | Root override | Context signal | Limit signal | Resume |
 |---|---|---|---|---|---|
-| Claude Code | `projects/<cwd-slug>/<id>.jsonl` | `CLAUDE_CONFIG_DIR` | `usage` on the newest assistant turn; 200k window, or 1M for `[1m]` models | `"error":"rate_limit"` records with the reset text | `claude --resume <id>` |
+| Claude Code | `projects/<cwd-slug>/<id>.jsonl` | `CLAUDE_CONFIG_DIR` | `usage` on the newest assistant turn; 200k window, or 1M for `[1m]` models and models with a native 1M window | `"error":"rate_limit"` records with the reset text | `claude --resume <id>` |
 | Codex CLI | `sessions/YYYY/MM/DD/rollout-*.jsonl` | `CODEX_HOME` | `token_count` events with `model_context_window` | `rate_limits.primary` and `.secondary` `used_percent` and `resets_at` | `codex resume <id>` |
 | Gemini CLI | `tmp/<project>/chats/session-*.json[l]` | `GEMINI_CLI_HOME` | `tokens` on the newest model turn; 1,048,576 window | `429`, `RESOURCE_EXHAUSTED`, and quota errors | `gemini --resume <id>` |
 | OpenCode | `opencode.db` (both schema generations) or `storage/` JSON | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` | assistant `tokens`; window by model family | `429` and rate-limit errors | `opencode --session <id>` |
+| Cursor | `User/globalStorage/state.vscdb` (`cursorDiskKV`), indexed per folder in `User/workspaceStorage/` | `CURSOR_DATA_DIR` | bubble `tokenCount`; window by model family | `429` and rate-limit errors on the newest bubble | `cursor-agent --resume <id>` (CLI chats only) |
 | any JSONL chat | `--transcript FILE` | n/a | n/a | n/a | n/a |
 
 `HCP_CONTEXT_WINDOW` overrides the context window for every adapter. With no session in the directory, `hcp checkpoint` still emits a git-only envelope.
@@ -173,18 +175,20 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
 | Claim | How it is checked |
 |---|---|
 | ≤ 500 tokens on Claude, `o200k_base`, and `cl100k_base` | The estimator never counts fewer tokens than any of the three on a pinned 94-sample corpus with real counts (`tests/test_token_calibration.py`). Claude's current tokenizer counts 1.55 times as many tokens as `o200k_base` on average, so the bound is set by Claude. |
-| Fast on large transcripts | [BENCHMARKS.md](BENCHMARKS.md): 1, 10, and 50 MB transcripts, including the worst case |
+| Fast on large transcripts | [BENCHMARKS.md](BENCHMARKS.md): 1, 10, and 50 MB transcripts, including the worst case. A checkpoint takes about 9 ms in-process, and `hcp status` starts cold in about 35 ms. |
+| Keeps what git cannot recover | [BENCHMARKS.md](BENCHMARKS.md): a pinned 25-case continuity eval across all five harnesses scores goal, dead ends, open blockers, and next action at overall F1 0.866 (v0.1: 0.383), at 450 tokens and 0 LLM tokens (`tests/test_eval_continuity.py` pins the floors) |
 | No leaked secrets | Synthetic leaks of every pattern in every field must not appear in the output (`tests/test_scrub.py`, `tests/test_envelope.py`, and the cross-harness test in `tests/test_chaos.py`) |
 | Clean failure edges | Closed pipes, closed stdin, invalid UTF-8, malformed and truncated lines, and multi-MB lines (`tests/test_chaos.py`, `tests/test_tail.py`) |
-| Read-only | sqlite opens with `mode=ro`, and no code path writes outside `--out` and `.hcp/` |
+| Read-only | sqlite opens with `mode=ro` and reads by key or key range, never a `LIKE` scan; no code path writes outside `--out` and `.hcp/` |
 
-Run them with `python3 -m unittest discover -s tests -t .` and `python3 bench/bench.py`.
+Run them with `python3 -m unittest discover -s tests -t .`, `python3 bench/bench.py`, and `python3 bench/eval_continuity.py`.
 
 ## Limits
 
-- Extraction is heuristic. `hcp` picks fields from records by rule, so a dead end that never showed up as a failing command is not listed.
+- Extraction is heuristic. `hcp` picks fields from records by rule. A dead end the session never stated plainly, in a failing command or in its own words, is not listed. On the eval, about one stated dead end in three is still missed, mostly because a tight budget cuts its reason.
 - The token estimator is calibrated, not exact. It over-counts Claude by about 16% on envelopes, so a 450-token envelope is about 388 real Claude tokens.
-- A session that typed one request and then ran 30 MB of tools may lose that first request: the scan stops at its 32 MiB budget and says so in `provenance.truncated`.
+- A session that typed one request and then ran 30 MB of tools keeps that request as `goal`, but its middle is unread: the scan stops at its 32 MiB budget and says so in `provenance.truncated`.
+- Cursor support is built from the documented store layout and synthetic fixtures; it has not yet run against a live Cursor install. `cursor-agent --resume` works only for chats the CLI started, not IDE chats.
 - Harness stores are undocumented and change between releases. Each adapter is a single file with fixtures that mirror the record shapes it reads.
 
 ## Related work

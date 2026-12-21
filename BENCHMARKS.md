@@ -1,27 +1,31 @@
 # Benchmarks
 
-Measured on 2026-12-21 on an Apple M4 running macOS, Python 3.15.3, with a load average of about 3.5 (other work was running). Each cell is the median of 7 runs, with the minimum and maximum in brackets, in milliseconds. Reproduce with:
+Two kinds of numbers live here: how fast `hcp` is (latency) and how much of a session's continuity a checkpoint keeps (the continuity eval). Both were measured on 2026-12-21 on an Apple M4 running macOS with Python 3.15.3, with a load average of about 2.5 from other work.
+
+## Latency
+
+Each cell is the median of 7 runs in milliseconds, v0.1 (`21b906d`) → v0.2, both measured in the same session with `bench.py --src` pointing at each source tree. Reproduce with:
 
 ```sh
-python3 bench/bench.py            # table
-python3 bench/bench.py --json     # raw numbers
+python3 bench/bench.py               # table
+python3 bench/bench.py --json        # raw numbers
+python3 bench/bench.py --breakdown   # per-step times and cold CLI start
+python3 bench/bench.py --src DIR     # measure another checkout's src/ (for before and after)
 ```
 
-`bench/bench.py` writes synthetic Claude Code transcripts into a temp store, with a real git repo as the session's working directory. It measures two things. In-process time is the adapter read alone (`status`) or the read plus the envelope build (`checkpoint`). CLI time is the wall clock of `python3 -m hcp status --json` and `python3 -m hcp checkpoint <id>`, interpreter start included.
-
-## Results
+`bench/bench.py` writes synthetic Claude Code transcripts into a temp store, with a real git repo as the session's working directory. In-process time is the adapter read alone (`status`) or the read plus the envelope build (`checkpoint`). CLI time is the wall clock of `python3 -m hcp status --json` and `python3 -m hcp checkpoint <id>`, interpreter start included.
 
 | Transcript | Profile | Scanned (MB) | status, in-process | checkpoint, in-process | `hcp status` CLI | `hcp checkpoint` CLI |
 |---|---|---|---|---|---|---|
-| 1 MB | long | 0.12 | 0.1 [0.0–1.5] | 21.1 [20.5–23.2] | 46.0 [44.9–49.3] | 67.8 [67.2–68.4] |
-| 1 MB | bloated | 0.56 | 0.9 [0.9–0.9] | 22.0 [21.1–22.5] | 47.1 [44.8–48.5] | 70.6 [69.5–72.4] |
-| 1 MB | sparse | 1.0 | 0.0 [0.0–0.1] | 24.4 [24.0–26.7] | 46.2 [45.0–47.9] | 70.1 [68.6–70.4] |
-| 10 MB | long | 0.12 | 0.1 [0.0–0.1] | 20.2 [19.9–21.3] | 45.6 [44.9–47.0] | 68.9 [67.4–81.4] |
-| 10 MB | bloated | 4.06 | 8.1 [8.0–8.3] | 28.6 [28.1–30.2] | 54.8 [53.5–60.4] | 77.2 [76.4–80.4] |
-| 10 MB | sparse | 10.01 | 0.1 [0.0–0.1] | 44.2 [43.7–47.3] | 45.6 [44.7–48.4] | 95.9 [94.1–101.1] |
-| 50 MB | long | 0.12 | 0.0 [0.0–0.1] | 22.9 [21.8–26.3] | 50.3 [46.2–60.3] | 74.7 [72.4–82.3] |
-| 50 MB | bloated | 15.94 | 36.2 [36.0–36.3] | 57.9 [57.4–61.2] | 83.1 [82.2–83.4] | 106.2 [105.7–107.3] |
-| 50 MB | sparse | 32.0 | 0.0 [0.0–0.1] | 98.8 [98.3–103.7] | 46.9 [45.6–47.3] | 154.0 [152.6–155.0] |
+| 1 MB | long | 0.12 | 0.1 → 0.1 | 19.8 → **9.8** | 45.0 → 37.1 | 67.1 → 51.1 |
+| 1 MB | bloated | 0.56 | 0.9 → 0.9 | 20.9 → **10.7** | 46.7 → 36.7 | 68.5 → 50.1 |
+| 1 MB | sparse | 1.0 | 0.1 → 0.1 | 22.1 → **10.7** | 45.7 → 34.8 | 70.6 → 49.2 |
+| 10 MB | long | 0.12 | 0.1 → 0.1 | 21.2 → **9.3** | 45.3 → 34.1 | 67.8 → 47.5 |
+| 10 MB | bloated | 4.06 | 8.1 → 8.1 | 28.2 → **17.5** | 55.1 → 43.4 | 77.3 → 56.5 |
+| 10 MB | sparse | 10.01 | 0.1 → 0.1 | 44.0 → **32.8** | 45.2 → 35.5 | 94.9 → 75.1 |
+| 50 MB | long | 0.12 | 0.0 → 0.1 | 21.6 → **9.3** | 45.8 → 35.3 | 68.8 → 48.3 |
+| 50 MB | bloated | 15.94 | 36.0 → 36.8 | 57.2 → **46.4** | 82.9 → 73.2 | 105.8 → 87.9 |
+| 50 MB | sparse | 32.0 | 0.0 → 0.1 | 98.3 → **88.8** | 46.1 → 36.1 | 153.7 → 134.9 |
 
 The three profiles:
 
@@ -29,20 +33,77 @@ The three profiles:
 - **bloated:** the same conversation followed by attachment-like records at the end of the file that make up 30% of it. A quarter of those records are over 1 MiB.
 - **sparse:** the worst case. One user ask at the top of the file, then only tool traffic.
 
-## What limits each number
+### Where the time went
 
-- **Transcript size does not set the cost.** A checkpoint reads from the end of the file and stops at the sixth-newest user ask, so a 50 MB `long` transcript scans the same 0.12 MB as a 1 MB one.
-- **In-process checkpoint (about 21 ms) is mostly git.** A breakdown on the 1 MB `long` transcript, with medians of 15 runs:
+Per step on the 1 MB `long` transcript, median [min–max] of 15 runs (`bench.py --breakdown`):
 
-  | Step | Time |
-  |---|---|
-  | Transcript scan (`claude_code.load`) | 0.24 ms |
-  | Git snapshot (three `git` processes: `rev-parse`, `status`, `diff --shortstat`) | 15.9 ms |
-  | Envelope build, scrub, and fit (27 serializations) | 3.8 ms |
+| Step | v0.1 | v0.2 |
+|---|---|---|
+| Transcript scan (`claude_code.load`) | 0.3 [0.3–0.5] | 0.4 [0.3–0.6] |
+| Git snapshot | 15.4 [14.6–17.9] | 7.1 [6.8–7.6] |
+| Envelope build, scrub, fit and refill | 3.9 [3.9–4.1] | 2.1 [2.1–2.4] |
+| of which the token-budget fit | 3.5 [3.5–3.6] | 0.7 [0.7–0.8] |
+| Checkpoint, in-process | 19.6 [18.8–22.2] | 9.6 [9.2–10.5] |
+| `python3 -c pass` | 13.0 [12.5–13.9] | 14.7 [14.1–15.8] |
+| `python3 -c "import hcp.cli"` | 44.3 [43.5–46.3] | 28.0 [27.5–28.7] |
+| Cold `hcp status --json` | 46.1 [44.7–48.5] | 36.2 [35.6–37.4] |
 
-- **CLI time is mostly Python.** `python3 -c pass` takes 13 ms on this machine. Importing `hcp.cli` takes about 24 ms, of which 6.5 ms is the standard library's `_colorize` module pulled in by `argparse`. The store read for `hcp status` costs 0.1 ms of its 46 ms.
-- **bloated reads every byte of the bloat.** Lines over 1 MiB are skipped without parsing, but the reader still has to find their line breaks, and lines under 1 MiB that mention a user turn are parsed. At 50 MB, that means 16 MB read in 36 ms for `status`.
-- **sparse hits the byte budget.** The scan never finds a sixth user ask, so it reads the 32 MiB budget and stops. The envelope then has `provenance.truncated: true`, and the single user ask at the top of the file is lost. That is the cost of a bounded read.
+- **Git: three spawns became two concurrent ones.** v0.1 ran `rev-parse`, `status`, and `diff --shortstat` one after another, about 5 ms each. v0.2 finds the repo root with a directory walk and runs `status --porcelain=v2 --branch -z` and `diff --shortstat HEAD` at the same time, so the wall time is the slower of the two. One process cannot give both the dirty list and the line counts. The snapshot is byte-identical to v0.1's across about 30 repo states (renames, conflicts, submodules, linked worktrees, quoted names, `GIT_DIR` set).
+- **Fit: 24 serializations became 5 to 9.** v0.1 deep-copied the envelope and re-serialized it for every bisection probe. v0.2 applies every shrink step once to a scratch copy, records the state at the end of each step, and searches those states with exact token counts. The result is identical to the stepwise fit, which the tests keep as the reference. The 2.1 ms build also covers the v0.2 work: the goal, the prose notes, and the refill pass.
+- **CLI: lazy imports.** Command modules, adapters, `sqlite3`, `tempfile`, and `hashlib` load on first use, so `hcp status --json` no longer imports what only `checkpoint` or `watch` need. argparse's `_colorize` now loads only when help is printed. What remains is the interpreter (about 14 ms), argparse, and the scrubber.
+- **Transcript size still does not set the cost.** A checkpoint reads from the end of the file and stops at the sixth-newest user ask, so a 50 MB `long` transcript scans the same 0.12 MB as a 1 MB one.
+- **bloated reads every byte of the bloat.** Lines over 1 MiB are skipped without parsing, but the reader still has to find their line breaks. At 50 MB that is 16 MB read in about 36 ms for `status`.
+- **sparse still reads its 32 MiB budget, but no longer loses the goal.** The scan never finds a sixth user ask, so it reads the budget and stops with `provenance.truncated: true`. v0.2 also reads the first 64 KiB for the session's first ask, so `goal` survives. An early v0.2 build was slower here (112 ms), because it picked the informative error line of every failed result in the 32 MiB, even after the slice was full. Adapters now build an event only when the slice will keep it.
+
+## Continuity eval
+
+`bench/eval_continuity.py` measures what a checkpoint keeps of the part of a session that `git` cannot recover. `tests/data/continuity_eval.json` pins 25 cases, five per harness (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor). Each case is a messy, realistic session rendered into that harness's native store: prose dead ends that never ran as a failing command, open suspicions, failures later fixed next to ones still failing, the same command failing then passing then failing, dirty working trees, terse tool logs, documentation and code-comment traps that a naive extractor would flag, and two sparse sessions where the only ask is at byte 0 and about 50 MB of tool traffic follows.
+
+The eval runs the real adapter and `envelope.build` at the default 450-token budget and scores four fields with micro precision, recall, and F1:
+
+- **goal:** the session's original ask.
+- **dead_ends:** approaches and commands that failed and must not be repeated blindly; each must match a distinct `open_blockers` entry, with its reason.
+- **open_blockers:** suspected causes and pending checks still open.
+- **next_action:** what the session was about to do.
+
+A resolved failure, a typo, or a transient model-API error that shows up as a blocker is a false positive. Every run is deterministic and uses 0 LLM tokens; the largest envelope is 449 tokens.
+
+```sh
+python3 bench/eval_continuity.py          # table and per-case notes
+python3 bench/eval_continuity.py --json   # raw results
+```
+
+### Iterations
+
+Each change was kept only when it raised overall F1 without breaking the 450-token ceiling or the tests. Rows 0 to 5 ran on the 20 non-Cursor cases, because v0.1 had no Cursor adapter; from row 6 on, all 25 run.
+
+| # | Change | Cases | Overall F1 |
+|---|---|---|---|
+| 0 | v0.1 baseline | 20 | 0.383 |
+| 1 | Head and tail anchor: read the first 64 KiB for the session's first ask and emit it as `goal` | 20 | 0.553 |
+| 2 | An open failure is listed once, in `open_blockers`, not again in `recent_commands_or_errors` | 20 | 0.625 |
+| 3 | Zero-token prose extractor for stated dead ends and suspicions | 20 | 0.642 |
+| 4 | Resolution rules: transient API errors are not blockers, respelled and runner-prefixed commands resolve a failure, an empty failure borrows an earlier error; pick the informative error line | 20 | 0.672 |
+| 5 | `next_action`: `Answer` only when nothing happened after the ask, a stale reply is ignored, more forward markers, a short forward sentence keeps the one before it; pending checks become notes | 20 | 0.746 |
+| 6 | Cursor adapter lands; all 25 cases run | 25 | 0.754 |
+| 7 | Fit by priority: detail strings, then context, then core; a blocker line gives up its command before its reason | 25 | 0.828 |
+| 8 | Goals and prose notes lose their middle, not their end, cutting on word boundaries | 25 | 0.833 |
+| 9 | Refill pass: spend the budget a whole-item drop left unused on cut versions of what was dropped | 25 | 0.847 |
+| 10 | Adapter fixes from an audit of live stores, including the Cursor goal | 25 | **0.866** |
+
+Two variants were measured and dropped: a middle cut that could split a word (0.821, below the head-only cut's 0.828), and keeping the newest ask past the second-to-last blocker (0.842, below 0.847).
+
+### Final scores
+
+| Field | Precision | Recall | F1 | v0.1 F1 |
+|---|---|---|---|---|
+| goal | 0.960 | 0.960 | 0.960 | 0.432 |
+| dead_ends | 1.000 | 0.679 | 0.808 | 0.231 |
+| open_blockers | 0.412 | 0.778 | 0.538 | 0.000 |
+| next_action | 1.000 | 1.000 | 1.000 | 0.632 |
+| **overall** | 0.871 | 0.861 | **0.866** | 0.383 |
+
+No forbidden blocker appears (v0.1 had 4). 17 of 25 cases pass outright (v0.1: 1 of 20). What still fails: blocker reasons that the 450-token budget cuts in sessions with four or more open items, and prose notes whose distinguishing word sits in the part a cut removes. `tests/test_eval_continuity.py` pins these scores as floors, so a later change cannot lower them silently.
 
 ## Token budget calibration
 
