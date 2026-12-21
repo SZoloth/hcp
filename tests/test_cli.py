@@ -289,7 +289,7 @@ class Checkpoint(SandboxCase):
                     f.write(json.dumps(rec) + "\n")
             cp = self.cp("--transcript", path)
             self.assertEqual(validate.errors(cp), [])
-            self.assertIn("Add a retry to fetch()", cp["recent_intents"])
+            self.assertEqual(cp["goal"], "Add a retry to fetch()")   # the first ask, read from the head
 
 
 class SessionIds(SandboxCase):

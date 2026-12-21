@@ -12,14 +12,16 @@ import os
 import re
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
-from hcp import SCHEMA_ID, gitinfo, schema, tokens
+from hcp import SCHEMA_ID, gitinfo, prose, schema, tokens
 from hcp.model import CRITICAL_PCT, WANT, WARN_PCT, Event, Session, fold
 from hcp.scrub import Scrubber
 
 SCRUB_LIMIT = 2000        # longer strings are cut before scrubbing so a 1 MB tool output costs nothing
 HARD_STR = 400            # schema maxLength for every free-text field
-FORWARD = re.compile(r"\b(next|then i['’]ll|i['’]ll|i will|todo|remaining|still need)\b", re.I)
+FORWARD = re.compile(r"\b(next|then i['’]ll|i['’]ll|i will|todo|remaining|still need|i['’]m going to|i am going to|"
+                     r"going to|plan is to|need to|let me|we['’]ll|we will)\b", re.I)
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+NOTE_LABELS = {prose.DEAD_END: "dead end: ", prose.SUSPECT: "suspect: ", prose.CHECK: "to check: "}
 HARNESS_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 MARKER = re.compile(r"\[REDACTED:[a-z_]+\]")
 FRACTION = re.compile(r"\.\d+(?=Z|[+-]\d\d:?\d\d$)")
@@ -28,7 +30,7 @@ FRACTION = re.compile(r"\.\d+(?=Z|[+-]\d\d:?\d\d$)")
 EMPTY = {
     "model": "", "captured_at": "", "dirty_files": [], "diff_stat": "",
     "pressure": {"level": "unknown", "context_pct": None, "quota_used_pct": None, "note": "", "resets_at": None},
-    "recent_intents": [], "last_assistant_state": "", "files_touched": [], "recent_commands_or_errors": [],
+    "goal": "", "recent_intents": [], "last_assistant_state": "", "files_touched": [], "recent_commands_or_errors": [],
     "open_blockers": [], "next_action": "", "provenance": {"truncated": False, "dropped": 0},
 }
 KEEP = {"level"}   # nested keys kept even when empty
@@ -72,9 +74,13 @@ def _relative(path: str, roots: List[str]) -> str:
     return path
 
 
-def _commands(events: List[Event]) -> List[dict]:
+def _commands(events: List[Event], skip: frozenset = frozenset()) -> List[dict]:
+    """Commands and errors, oldest first. `skip` holds the indexes already listed in open_blockers,
+    so an open failure does not spend the budget twice."""
     out = []
-    for e in events:
+    for i, e in enumerate(events):
+        if i in skip:
+            continue
         if e.kind == "command":
             item = {"cmd": fold(e.text)}
             if e.ok is not None:
@@ -87,46 +93,142 @@ def _commands(events: List[Event]) -> List[dict]:
     return out
 
 
-def _dead_ends(events: List[Event]) -> List[Tuple[str, str]]:
-    """(command, error) pairs, newest first, that a resuming agent must not repeat blindly.
+# Errors that block the model API, not the work: a resuming agent in another harness never meets them.
+TRANSIENT = re.compile(r"\b(?:429|503|529|rate[\s_-]?limit|quota|resource[\s_]?exhausted|overloaded|too many requests|"
+                       r"service unavailable|stream (?:error|disconnected)|transport error|connection reset|"
+                       r"ECONNRESET|socket hang up)\b", re.I)
+_RUNNERS = re.compile(r"^(?:python3?(?:\.\d+)? -m|npx|pnpm exec|uv run|poetry run|bundle exec|yarn)\s+")
+_QUOTED_ARG = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+_NOT_FOUND = re.compile(r"command not found|not recognized as|no such file or directory", re.I)
 
-    A failed command is open until a later successful run of the same command. An error event is
-    open until any later command succeeds. The command of an error event is "(error)".
+
+def _same_tool(cmd: str) -> str:
+    """`cmd` with what does not change what it runs removed: a module or package runner prefix,
+    quoted arguments (a commit message) and trailing slashes. Two spellings of one invocation match."""
+    key = _RUNNERS.sub("", fold(cmd))
+    key = _QUOTED_ARG.sub('""', key)
+    return " ".join(t.rstrip("/") or t for t in key.split())
+
+
+def _typo_of(failed: str, later: str) -> bool:
+    """`later` is `failed` with its program name respelled (`pnmp lint` then `pnpm lint`)."""
+    a, b = failed.split(), later.split()
+    if not a or len(a) != len(b) or a[1:] != b[1:] or a[0] == b[0] or abs(len(a[0]) - len(b[0])) > 2:
+        return False
+    return sorted(a[0]) == sorted(b[0]) or sum(x != y for x, y in zip(a[0], b[0])) <= 2
+
+
+def _failures(events: List[Event]) -> List[Tuple[int, str, str]]:
+    """(index, command, error), newest first, for each failure no later success resolved.
+
+    A failed command is open until a later successful run of the same invocation (see `_same_tool`),
+    or, when it failed because its program was not found, of the respelled command. An error event
+    is open until any later command succeeds; a transient model-API error (a rate limit, an overload,
+    a dropped stream) is never a dead end. A failure that printed nothing borrows the error of an
+    earlier failed run of the same invocation.
     """
     last_fail: Dict[str, int] = {}
     last_ok: Dict[str, int] = {}
     errors: List[int] = []
+    reason: Dict[str, str] = {}
     for i, e in enumerate(events):
         if e.kind == "command" and e.ok is not None:
-            (last_ok if e.ok else last_fail)[fold(e.text)] = i
-        elif e.kind == "error":
+            key = _same_tool(e.text)
+            if e.ok:
+                last_ok[key] = i
+            else:
+                last_fail[key] = i
+                if e.detail and not re.fullmatch(r"(?:exit code|exited with|error) \d+", e.detail.strip(), re.I):
+                    reason[key] = fold(e.detail)
+        elif e.kind == "error" and not TRANSIENT.search(e.text):
             errors.append(i)
     newest_ok = max(last_ok.values(), default=-1)
-    open_ = [i for key, i in last_fail.items() if i > last_ok.get(key, -1)] + [i for i in errors if i > newest_ok]
-    return [(fold(events[i].text) if events[i].kind == "command" else "(error)",
-             fold(events[i].detail if events[i].kind == "command" else events[i].text)) for i in sorted(open_, reverse=True)]
+    out: List[Tuple[int, str, str]] = []
+    for key, i in last_fail.items():
+        if i < last_ok.get(key, -1):
+            continue
+        e = events[i]
+        if _NOT_FOUND.search(e.detail) and any(j > i and _typo_of(key, k) for k, j in last_ok.items()):
+            continue
+        detail = fold(e.detail)
+        if not detail or detail.lower().startswith(("exit code", "error ")) and key in reason:
+            detail = reason.get(key, detail)
+        out.append((i, fold(e.text), detail))
+    out += [(i, "(error)", fold(events[i].text)) for i in errors if i > newest_ok]
+    return sorted(out, reverse=True)
 
 
-def _blockers(dead_ends: List[Tuple[str, str]]) -> List[str]:
-    return [("%s failed: %s" % (cmd, err) if err else "%s failed" % cmd) if cmd != "(error)" else "error: %s" % err
-            for cmd, err in dead_ends]
+def _open_failures(events: List[Event]) -> List[int]:
+    return [i for i, _, _ in _failures(events)]
+
+
+def _dead_ends(events: List[Event]) -> List[Tuple[str, str]]:
+    """(command, error) pairs, newest first, that a resuming agent must not repeat blindly.
+    The command of an error event is "(error)"."""
+    return [(cmd, err) for _, cmd, err in _failures(events)]
+
+
+def _failure_line(cmd: str, err: str) -> str:
+    if cmd == "(error)":
+        return "error: %s" % err
+    return "%s failed: %s" % (cmd, err) if err else "%s failed" % cmd
+
+
+def _prose_notes(events: List[Event]) -> List[Tuple[int, str]]:
+    """(event index, line) for each dead end or open suspicion stated in the session's own words.
+
+    A suspicion is dropped once a later sentence says it was confirmed, fixed or ruled out. A note
+    repeated in a later turn is kept once, at its newest position.
+    """
+    found: List[Tuple[int, str, str]] = []
+    for i, e in enumerate(events):
+        if e.kind in ("assistant", "user"):
+            found += [(i, kind, note) for kind, note in prose.notes(e.detail or e.text)]
+    out: List[Tuple[int, str]] = []
+    seen = set()
+    for n in range(len(found) - 1, -1, -1):
+        i, kind, note = found[n]
+        key = note.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if kind != prose.DEAD_END and any(prose.resolves(later, note) for _, _, later in found[n + 1:]):
+            continue
+        out.append((i, NOTE_LABELS[kind] + note))
+    return out
+
+
+def _blockers(events: List[Event]) -> List[str]:
+    """Open failures and prose notes, newest first."""
+    items = [(i, _failure_line(cmd, err)) for i, cmd, err in _failures(events)]
+    items += _prose_notes(events)
+    items.sort(key=lambda item: -item[0])
+    return [line for _, line in items]
 
 
 def _forward_sentence(text: str) -> str:
-    hits = [s for s in SENTENCE_END.split(text) if FORWARD.search(s)]
-    return hits[-1] if hits else ""
+    """The last forward-looking sentence of `text`. A short one ("I'll fix that next.") keeps the
+    sentence before it, which says what "that" is."""
+    sentences = SENTENCE_END.split(text)
+    hits = [i for i, s in enumerate(sentences) if FORWARD.search(s)]
+    if not hits:
+        return ""
+    i = hits[-1]
+    if len(sentences[i]) < prose.SHORT and i > 0:
+        return sentences[i - 1] + " " + sentences[i]
+    return sentences[i]
 
 
 def _next_action(events: List[Event], dead_ends: List[Tuple[str, str]]) -> str:
-    last = {k: -1 for k in ("user", "assistant")}
+    last = {k: -1 for k in ("user", "assistant", "work")}
     for i, e in enumerate(events):
-        if e.kind in last:
-            last[e.kind] = i
+        last["work" if e.kind in ("command", "edit", "error") else e.kind] = i
     ask = fold(events[last["user"]].text) if last["user"] >= 0 else ""
-    if ask and last["assistant"] < last["user"]:
+    if ask and max(last["assistant"], last["work"]) < last["user"]:
         return "Answer: " + ask
-    if last["assistant"] >= 0:
-        step = _forward_sentence(fold(events[last["assistant"]].text))
+    if last["assistant"] > last["user"]:
+        newest = events[last["assistant"]]
+        step = _forward_sentence(fold(newest.detail or newest.text))
         if step:
             return step
     if dead_ends:
@@ -160,6 +262,10 @@ def _assemble(session: Optional[Session], cwd: str, warn_pct: float, critical_pc
         edits.pop(path, None)
         edits[path] = None
     dead_ends = _dead_ends(events)
+    intents = texts("user")
+    goal = fold(session.goal) if session else ""
+    if goal:
+        intents = [t for t in intents if t != goal]
     return {
         "schema": SCHEMA_ID,
         "source_harness": _harness(session),
@@ -172,11 +278,12 @@ def _assemble(session: Optional[Session], cwd: str, warn_pct: float, critical_pc
         "dirty_files": list(snap["dirty_files"]),
         "diff_stat": snap["diff_stat"],
         "pressure": _pressure(session, warn_pct, critical_pct),
-        "recent_intents": texts("user"),
+        "goal": goal,
+        "recent_intents": intents,
         "last_assistant_state": (texts("assistant") or [""])[-1],
         "files_touched": [_relative(p, roots) for p in edits],
-        "recent_commands_or_errors": _commands(events),
-        "open_blockers": _blockers(dead_ends),
+        "recent_commands_or_errors": _commands(events, frozenset(_open_failures(events))),
+        "open_blockers": _blockers(events),
         "next_action": _next_action(events, dead_ends),
         "redactions_applied": 0,
         "provenance": {
@@ -188,25 +295,77 @@ def _assemble(session: Optional[Session], cwd: str, warn_pct: float, critical_pc
 # A step removes or cuts exactly one unit per call and returns False once it has nothing left to do.
 
 Step = Callable[[dict], bool]
-Slot = Tuple[object, object, bool]   # container, key or index, cut from the left (paths)
+Slot = Tuple[object, object, str]   # container, key or index, how to cut it ("right", "left" for paths, "blocker")
+
+# Free-text slots by how much a resuming agent needs them. CORE exists only in the transcript and says
+# what to do or avoid; CONTEXT is how the session got here; DETAIL can be recovered from git or a rerun.
+CORE, CONTEXT, DETAIL = "core", "context", "detail"
+ALL = (CORE, CONTEXT, DETAIL)
+_FAILED_SEP = " failed: "
+_BLOCKER_CMD = 0.4   # share of a cut blocker line its command keeps, so the reason survives
 
 
-def _slots(cp: dict) -> Iterator[Slot]:
-    for key in ("last_assistant_state", "next_action", "diff_stat"):
-        yield cp, key, False
-    yield cp["pressure"], "note", False
-    for key in ("recent_intents", "open_blockers", "files_touched", "dirty_files"):
-        for i in range(len(cp[key])):
-            yield cp[key], i, key in ("files_touched", "dirty_files")
-    for item in cp["recent_commands_or_errors"]:
-        for key in ("cmd", "error"):
-            if key in item:
-                yield item, key, False
+def _slots(cp: dict, classes: Tuple[str, ...] = ALL) -> Iterator[Slot]:
+    if CORE in classes:
+        yield cp, "goal", "middle"
+        yield cp, "next_action", "right"
+        for i in range(len(cp["open_blockers"])):
+            yield cp["open_blockers"], i, "blocker"
+    if CONTEXT in classes:
+        yield cp, "last_assistant_state", "right"
+        for i in range(len(cp["recent_intents"])):
+            yield cp["recent_intents"], i, "right"
+    if DETAIL in classes:
+        yield cp, "diff_stat", "right"
+        yield cp["pressure"], "note", "right"
+        for key in ("files_touched", "dirty_files"):
+            for i in range(len(cp[key])):
+                yield cp[key], i, "left"
+        for item in cp["recent_commands_or_errors"]:
+            for key in ("cmd", "error"):
+                if key in item:
+                    yield item, key, "right"
 
 
-def _cut_text(s: str, limit: int, left: bool) -> str:
+_HEAD_SHARE = 0.6   # a middle cut keeps this share of the room from the start, the rest from the end
+
+
+def _cut_middle(s: str, limit: int) -> str:
+    """`s` cut to `limit` characters by removing its middle. A goal states the task first and its bar
+    last ("... under 5 seconds"), and a dead end names the approach first and the reason last."""
+    if len(s) <= limit:
+        return s
+    room = limit - 1
+    head = _cut_text(s, max(2, int(room * _HEAD_SHARE)) + 1, False)[:-1].rstrip()
+    tail = _cut_text(s, max(2, limit - len(head) - 1), True)[1:]
+    if tail and s[len(s) - len(tail) - 1].isalnum():   # started inside a word: start at the next one
+        tail = tail.partition(" ")[2]
+    out = head + "…" + tail.lstrip()
+    return out if len(out) <= limit else _cut_text(s, limit, False)
+
+
+def _cut_blocker(s: str, limit: int) -> str:
+    """A `<command> failed: <reason>` line cut to `limit`: the command gives up characters first, down to
+    _BLOCKER_CMD of the line, so the reason, which a rerun would not show, survives. A stated dead end
+    or open question (`dead end: ...`) loses its middle."""
+    cmd, sep, reason = s.partition(_FAILED_SEP)
+    if not sep:
+        return _cut_middle(s, limit) if s.startswith(tuple(NOTE_LABELS.values())) else _cut_text(s, limit, False)
+    room = max(limit - len(sep) - len(reason), int(limit * _BLOCKER_CMD))
+    if len(cmd) > room:
+        cmd = _cut_text(cmd, room, False)
+    out = cmd + sep + reason
+    return out if len(out) <= limit else _cut_text(out, limit, False)
+
+
+def _cut_text(s: str, limit: int, left: object) -> str:
     """`s` cut to `limit` characters with an ellipsis, from the right (or from the left for paths).
     A redaction marker is dropped whole rather than cut in two."""
+    if left == "blocker":
+        return _cut_blocker(s, limit)
+    if left == "middle":
+        return _cut_middle(s, limit)
+    left = left is True or left == "left"
     at = limit - 1 if not left else len(s) - (limit - 1)
     for m in MARKER.finditer(s):
         if m.start() < at < m.end():
@@ -214,9 +373,10 @@ def _cut_text(s: str, limit: int, left: bool) -> str:
     return "…" + s[at:].lstrip() if left else s[:at].rstrip() + "…"
 
 
-def _cut(limit: int) -> Step:
+def _cut(limit: int, *classes: str) -> Step:
+    """Cut the longest string over `limit` among the slots of `classes` (all when none are named)."""
     def step(cp: dict) -> bool:
-        over = [(len(c[k]), c, k, left) for c, k, left in _slots(cp) if len(c[k]) > limit]
+        over = [(len(c[k]), c, k, left) for c, k, left in _slots(cp, classes or ALL) if len(c[k]) > limit]
         if not over:
             return False
         _, container, key, left = max(over, key=lambda o: o[0])
@@ -260,42 +420,54 @@ def _keep_commands(n: int, spare_failures: bool) -> Step:
 
 
 STEPS: Tuple[Tuple[str, Step], ...] = (
-    # What a resuming agent can recover itself (git state, timestamps, the model name) goes first.
-    # What exists only in the transcript (asks, where it stopped, dead ends) goes last, and no
-    # string is cut below 100 characters until the lists are short.
+    # What a resuming agent can recover itself (git state, timestamps, the model name, command output)
+    # goes first. What exists only in the transcript goes last, core before context: the goal, the
+    # dead ends and open questions, and the next action outlive the older asks and the last reply.
     ("strings to 280", _cut(280)),
-    ("strings to 160", _cut(160)),
+    ("detail strings to 120", _cut(120, DETAIL)),
     ("dirty files to 3", _keep("dirty_files", 3, False)),
     ("diff stat (git diff recovers it)", _clear("", "diff_stat")),
     ("files to 6", _keep("files_touched", 6)),
     ("commands to 5, successes first", _keep_commands(5, True)),
+    ("context strings to 160", _cut(160, CONTEXT)),
     ("intents to 4", _keep("recent_intents", 4)),
     ("dirty files to 0 (git status recovers them)", _keep("dirty_files", 0, False)),
     ("captured_at", _clear("", "captured_at")),
     ("model", _clear("", "model")),
-    ("strings to 100", _cut(100)),
+    ("detail strings to 80", _cut(80, DETAIL)),
     ("files to 3", _keep("files_touched", 3)),
     ("commands to 3, successes first", _keep_commands(3, True)),
-    ("blockers to 3", _keep("open_blockers", 3, False)),
+    ("core strings to 200", _cut(200, CORE)),
+    ("context strings to 120", _cut(120, CONTEXT)),
     ("intents to 3", _keep("recent_intents", 3)),
     ("files to 1", _keep("files_touched", 1)),
     ("commands to 2, failures last", _keep_commands(2, True)),
-    ("blockers to 2", _keep("open_blockers", 2, False)),
+    ("detail strings to 60", _cut(60, DETAIL)),
     ("intents to 2", _keep("recent_intents", 2)),
-    ("strings to 80", _cut(80)),
     ("commands to 1", _keep_commands(1, True)),
     ("files to 0", _keep("files_touched", 0)),
-    ("strings to 60", _cut(60)),
-    ("blockers to 1", _keep("open_blockers", 1, False)),
+    ("context strings to 100", _cut(100, CONTEXT)),
+    ("core strings to 160", _cut(160, CORE)),
     ("intents to 1", _keep("recent_intents", 1)),
     ("commands to 0", _keep_commands(0, False)),
-    ("resets_at", _clear("pressure", "resets_at", None)),
-    ("strings to 32", _cut(32)),
+    ("blockers to 5", _keep("open_blockers", 5, False)),
+    ("core strings to 130", _cut(130, CORE)),
+    ("context strings to 80", _cut(80, CONTEXT)),
     ("intents to 0", _keep("recent_intents", 0)),
+    ("blockers to 4", _keep("open_blockers", 4, False)),
+    ("resets_at", _clear("pressure", "resets_at", None)),
+    ("core strings to 110", _cut(110, CORE)),
+    ("blockers to 3", _keep("open_blockers", 3, False)),
+    ("strings to 90", _cut(90)),
+    ("blockers to 2", _keep("open_blockers", 2, False)),
+    ("strings to 60", _cut(60)),
+    ("blockers to 1", _keep("open_blockers", 1, False)),
+    ("strings to 32", _cut(32)),
     ("blockers to 0", _keep("open_blockers", 0, False)),
     ("note", _clear("pressure", "note")),
     ("last assistant state", _clear("", "last_assistant_state")),
     ("next action", _clear("", "next_action")),
+    ("goal", _clear("", "goal")),
     ("head sha", _clear("", "head_sha")),
     ("repo root", _clear("", "repo_root")),
     ("branch", _clear("", "branch")))
@@ -425,6 +597,66 @@ def _applied(step: Step, cp: dict, units: int) -> dict:
     return trial
 
 
+REFILL_MIN = 40      # shortest cut of a dropped item worth putting back
+REFILL_TOKENS = 12   # unused budget below which nothing is put back: a 40-character cut costs about that
+
+
+def _refill(before: dict, cp: dict, max_tokens: int) -> None:
+    """Spend what the fit left unused. A fit step drops whole items, so the envelope can end well under
+    the budget; this puts back, in priority order, cut versions of what was dropped: the goal, the next
+    open blockers, the next action, the last reply, then the newest dropped asks and files. Each comes
+    back at the longest cut that still fits, found by exact counts, so the result is still deterministic.
+    The search stops at 4 characters per unused token, about the most prose one estimated token covers,
+    so it can settle for a slightly shorter cut but never overshoots the budget."""
+    def size(trial: dict) -> int:
+        return tokens.count_json(compact(trial))
+
+    def room(trial: dict) -> bool:
+        return size(trial) <= max_tokens
+
+    def longest(text: str, how: str, place: Callable[[dict, str], None]) -> bool:
+        slack = max_tokens - size(cp)
+        if slack < REFILL_TOKENS:
+            return False
+        lo = min(REFILL_MIN, len(text))
+        trial = _clone(cp)
+        place(trial, _cut_text(text, lo, how) if len(text) > lo else text)
+        if not room(trial):
+            return False
+        best, lo = trial, lo + 1
+        hi = min(len(text), HARD_STR, lo + slack * 4)
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cut = _cut_text(text, mid, how) if len(text) > mid else text
+            trial = _clone(cp)
+            place(trial, cut)
+            if room(trial):
+                best, lo = trial, mid + 1
+            else:
+                hi = mid - 1
+        if best is None:
+            return False
+        cp.clear()
+        cp.update(best)
+        return True
+
+    if before["goal"] and not cp["goal"]:
+        longest(before["goal"], "middle", lambda c, t: c.__setitem__("goal", t))
+    while len(cp["open_blockers"]) < len(before["open_blockers"]):
+        if not longest(before["open_blockers"][len(cp["open_blockers"])], "blocker",
+                       lambda c, t: c.__setitem__("open_blockers", c["open_blockers"] + [t])):
+            break
+    if before["next_action"] and not cp["next_action"]:
+        longest(before["next_action"], "right", lambda c, t: c.__setitem__("next_action", t))
+    if before["last_assistant_state"] and not cp["last_assistant_state"]:
+        longest(before["last_assistant_state"], "right", lambda c, t: c.__setitem__("last_assistant_state", t))
+    for key, how in (("recent_intents", "right"), ("files_touched", "left")):   # newest dropped first
+        while len(cp[key]) < len(before[key]):
+            item = before[key][len(before[key]) - len(cp[key]) - 1]
+            if not longest(item, how, lambda c, t, key=key: c.__setitem__(key, [t] + c[key])):
+                break
+
+
 def _cap(cp: dict) -> None:
     """Drop list items beyond the per-list caps, oldest first (failures last for commands)."""
     for key, cap in CAPS.items():
@@ -441,7 +673,9 @@ def build(session: Optional[Session], cwd: str, *, max_tokens: int = schema.DEFA
     _run(_cut(SCRUB_LIMIT), cp, 1 << 30)
     cp = scrubber.walk(cp)
     cp["redactions_applied"] = scrubber.count
+    before = _clone(cp)
     _fit(cp, min(max_tokens, schema.MAX_TOKENS))
+    _refill(before, cp, min(max_tokens, schema.MAX_TOKENS))
     return compact(cp)
 
 
@@ -517,7 +751,7 @@ def render_md(cp: dict) -> str:
     if cp["diff_stat"]:
         git.append("- diff: %s" % cp["diff_stat"])
     out = [title, "", _summary(cp)]
-    out += _section("Goal", ["- %s" % t for t in cp["recent_intents"]])
+    out += _section("Goal", ["- %s" % t for t in ([cp["goal"]] if cp["goal"] else []) + cp["recent_intents"]])
     out += _section("Where it stopped", [cp["last_assistant_state"]] if cp["last_assistant_state"] else [])
     out += _section("Next action", [cp["next_action"]] if cp["next_action"] else [])
     out += _section("Blockers / dead ends (do not repeat)", ["- %s" % b for b in cp["open_blockers"]])

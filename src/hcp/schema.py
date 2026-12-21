@@ -49,7 +49,9 @@ SCHEMA = {
                 "resets_at": {"type": "string", "description": "ISO 8601 UTC"},
             },
         },
-        "recent_intents": {**_STRS, "description": "the human's recent asks, oldest first, harness noise removed"},
+        "goal": {**_SHORT, "description": "the session's first human ask, read from the head of the store"},
+        "recent_intents": {**_STRS, "description": "the human's recent asks, oldest first, harness noise removed; "
+                                                   "the ask that equals goal is left out"},
         "last_assistant_state": _SHORT,
         "files_touched": {**_STRS, "description": "files the agent wrote, oldest first"},
         "recent_commands_or_errors": {
@@ -65,7 +67,8 @@ SCHEMA = {
                 },
             },
         },
-        "open_blockers": _STRS,
+        "open_blockers": {**_STRS, "description": "what to check before retrying, newest first: open failures "
+                                                  "and the dead ends, suspicions and checks the session stated"},
         "next_action": _SHORT,
         "redactions_applied": {"type": "integer", "minimum": 0},
         "provenance": {

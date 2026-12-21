@@ -131,8 +131,9 @@ class Fit(Base):
         self.assertTrue(set(schema.REQUIRED) <= set(cp))
         order = list(schema.SCHEMA["properties"])
         self.assertEqual(list(cp), sorted(cp, key=order.index))   # keys come out in schema order
-        # a rich session keeps the fields a resuming agent needs most
-        for key in ("recent_intents", "last_assistant_state", "next_action", "open_blockers"):
+        # a rich session keeps the fields a resuming agent needs most: where it stopped, what to do
+        # next and what not to repeat outlive the older asks
+        for key in ("last_assistant_state", "next_action", "open_blockers"):
             self.assertIn(key, cp)
 
     def test_fits_every_budget_from_the_floor_to_500(self):
@@ -202,7 +203,7 @@ class Fit(Base):
             for seed in range(4):
                 calls.clear()
                 self.build(noisy(seed, events=200, width=1500), max_tokens=400)
-                self.assertLessEqual(len(calls), 16, seed)
+                self.assertLessEqual(len(calls), 40, seed)   # the fit, then the refill of unused budget
 
     def test_the_final_count_is_exact_when_dropped_tips_a_digit(self):
         # `provenance.dropped` is part of the count, so a fit is only accepted once it has been counted with its true value.
@@ -245,9 +246,9 @@ class Fit(Base):
                  [C("ok-late-%d" % i, True) for i in range(10)] + [C("bad-b", False, "boom b")]
         cp = self.build(session(events), max_tokens=500)
         cmds = [c["cmd"] for c in cp["recent_commands_or_errors"]]
-        self.assertIn("bad-a", cmds)
-        self.assertIn("bad-b", cmds)
-        self.assertLess(len(cmds), 22)
+        self.assertEqual(cp["open_blockers"], ["bad-b failed: boom b", "bad-a failed: boom a"])
+        self.assertNotIn("bad-a", cmds)   # an open failure is listed once, in open_blockers
+        self.assertLess(len(cmds), 20)
 
     def test_oldest_items_go_first(self):
         events = [U("old ask"), E("/x/old.py")] + [U("ask %d" % i) for i in range(20)] + \
@@ -571,13 +572,12 @@ class Fields(Base):
     def test_commands_and_errors(self):
         events = [C("ls", True), C("make", False, "no rule"), C("echo", None), C("quiet", False), X("API 500")]
         cp = self.build(session(events))
-        self.assertEqual(cp["recent_commands_or_errors"], [
-            {"cmd": "ls", "ok": True},
-            {"cmd": "make", "ok": False, "error": "no rule"},
-            {"cmd": "echo"},
-            {"cmd": "quiet", "ok": False},
-            {"cmd": "(error)", "ok": False, "error": "API 500"},
-        ])
+        self.assertEqual(cp["recent_commands_or_errors"], [{"cmd": "ls", "ok": True}, {"cmd": "echo"}])
+        # open failures are listed once, in open_blockers
+        self.assertEqual(cp["open_blockers"], ["error: API 500", "quiet failed", "make failed: no rule"])
+        resolved = self.build(session([C("make", False, "no rule"), C("make", True)]))
+        self.assertEqual(resolved["recent_commands_or_errors"],
+                         [{"cmd": "make", "ok": False, "error": "no rule"}, {"cmd": "make", "ok": True}])
 
     def test_pressure_mapping(self):
         sig = Signals(context_tokens=140000, context_window=200000, quota_used_pct=40.0)
@@ -647,8 +647,8 @@ class Blockers(Base):
         cp = self.full(session(events), max_tokens=300)
         cmds = cp["recent_commands_or_errors"]
         self.assertEqual(cp["open_blockers"], ["bad failed: boom"])
-        self.assertIn("bad", [c["cmd"] for c in cmds])
-        self.assertLess(len(cmds), 13)   # the oldest successes went first
+        self.assertNotIn("bad", [c["cmd"] for c in cmds])   # listed once, as a blocker
+        self.assertLess(len(cmds), 12)   # the oldest successes went first
 
 
 class NextAction(Base):
@@ -667,17 +667,30 @@ class NextAction(Base):
         self.assertEqual(self.next(events), "Answer: stop, do Y")
 
     def test_forward_looking_sentence_from_the_newest_reply(self):
-        reply = "I fixed the parser. Next I'll add tests for the empty case. All green so far."
-        self.assertEqual(self.next([U("fix it"), A(reply)]), "Next I'll add tests for the empty case.")
+        reply = "I fixed the parser. Next I'll add tests for the empty-input case. All green so far."
+        self.assertEqual(self.next([U("fix it"), A(reply)]), "Next I'll add tests for the empty-input case.")
+
+    def test_a_short_forward_sentence_keeps_the_one_before(self):
+        reply = "The Checkout test still fails on batching. I'll fix that next."
+        self.assertEqual(self.next([U("go"), A(reply)]), reply)
 
     def test_each_forward_marker(self):
-        for sentence in ("Then I'll deploy it.", "I will rebase after lunch.", "TODO: handle retries.",
-                         "Two items remaining.", "We still need a changelog entry.", "Next, the docs."):
+        for marker in ("Then I'll deploy it", "I will rebase it", "TODO: handle retries in it",
+                       "Two items remaining in it", "We still need a changelog entry for it", "Next, the docs for it",
+                       "I'm going to deploy it", "Let me deploy it", "We need to deploy it"):
+            sentence = marker + " after the release branch is cut."
             with self.subTest(sentence=sentence):
                 self.assertEqual(self.next([U("go"), A("Done with part one. " + sentence + " Thanks.")]), sentence)
 
     def test_the_last_forward_sentence_wins(self):
-        self.assertEqual(self.next([U("go"), A("Next I'll lint. Then I'll push.")]), "Then I'll push.")
+        self.assertEqual(self.next([U("go"), A("Next I'll lint the package. Then I'll push the release branch to origin.")]),
+                         "Then I'll push the release branch to origin.")
+
+    def test_a_reply_before_the_newest_ask_is_stale(self):
+        events = [U("go"), A("Next I'll lint the whole package tree."), U("ship it"), C("make", False, "boom")]
+        self.assertEqual(self.next(events), "Fix: make")
+        self.assertEqual(self.next([U("go"), A("Next I'll lint the whole package."), U("ship it"), C("ls", True)]),
+                         "Continue: ship it")
 
     def test_only_the_newest_reply_is_read(self):
         self.assertEqual(self.next([U("go"), A("Next I'll lint."), A("All finished.")]), "Continue: go")
@@ -724,8 +737,8 @@ class Markdown(Base):
         self.assertIn("context 90.0%", lines[2])
         headings = [ln for ln in lines if ln.startswith("## ")]
         self.assertEqual(headings, ["## Goal", "## Where it stopped", "## Next action",
-                                    "## Blockers / dead ends (do not repeat)", "## Commands", "## Files touched", "## Git state"])
-        for line in ("- Add retries", "Next I'll test it.", "- ✗ `pytest -q` — 1 failed", "- `a.txt`", "- dirty:", "  - ` M a.txt`", "- diff: 1 file changed, 1 insertion(+)"):
+                                    "## Blockers / dead ends (do not repeat)", "## Files touched", "## Git state"])
+        for line in ("- Add retries", "Next I'll test it.", "- pytest -q failed: 1 failed", "- `a.txt`", "- dirty:", "  - ` M a.txt`", "- diff: 1 file changed, 1 insertion(+)"):
             self.assertIn(line, lines)
         self.assertTrue(any(ln.startswith("- head: `") for ln in lines))
         self.assertTrue(md.endswith("\n"))

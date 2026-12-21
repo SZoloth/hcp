@@ -1,6 +1,6 @@
-# Harness Continuity Protocol (HCP) v0.1
+# Harness Continuity Protocol (HCP) v0.2
 
-Status: draft for review. Protocol version `0.1`. Envelope schema id `hcp.checkpoint.v1`.
+Status: draft for review. Protocol version `0.2`. Envelope schema id `hcp.checkpoint.v1`.
 
 HCP lets a coding session continue in a different harness, or in a fresh session of the same harness, after a quota limit, a full context window, or a deliberate switch. It has two hard constraints:
 
@@ -25,14 +25,15 @@ The key words MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119.
  │ ~/.claude/projects/*.jsonl│──▶│              │   │ scrub → fit ≤ 500 tok │   │ prompt + launch argv│
  │ ~/.codex/sessions/**      │──▶│  adapters:   │──▶│ hcp.checkpoint.v1     │──▶│ claude / codex /    │
  │ ~/.gemini/tmp/*/chats/*   │──▶│  Ref, Signals│   │ JSON  +  HANDOFF.md   │   │ gemini / opencode   │
- │ opencode.db (sqlite, ro)  │──▶│  Slice       │   └───────────────────────┘   └─────────────────────┘
+ │ opencode.db (sqlite, ro)  │──▶│  Slice       │   └───────────────────────┘   │ / cursor-agent      │
+ │ Cursor state.vscdb (ro)   │──▶│              │                               └─────────────────────┘
  └──────────────────────────┘   └──────┬───────┘
                                        └──▶ status / watch: ok · warn · critical · rate_limited
 ```
 
 ## 2. Terms
 
-- **Harness:** an interactive coding agent with a local session store, such as Claude Code, Codex CLI, Gemini CLI, or OpenCode.
+- **Harness:** an interactive coding agent with a local session store, such as Claude Code, Codex CLI, Gemini CLI, OpenCode, or Cursor.
 - **Store:** the files or database where a harness writes its sessions. A store belongs to its harness. HCP never writes to it.
 - **Producer:** a program that reads stores and emits HCP data. `hcp` is the reference producer.
 - **Consumer:** a person, harness, or script that reads an envelope and continues the work.
@@ -50,16 +51,19 @@ An adapter MUST locate sessions without any setup in the harness. It MUST resolv
 | `codex` | `CODEX_HOME` | `~/.codex` | `sessions/YYYY/MM/DD/rollout-<time>-<session-id>.jsonl`; the cwd is in the first line's `session_meta` |
 | `gemini` | `GEMINI_CLI_HOME` (replaces `~`) | `~/.gemini` | `tmp/<project>/chats/session-*.json` or `.jsonl`; `<project>` matches by its `.project_root` file or by `sha256(cwd)` |
 | `opencode` | `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/opencode` | `~/.local/share/opencode` | `opencode.db` (sqlite), or the legacy `storage/` JSON tree |
+| `cursor` | `CURSOR_DATA_DIR` (the directory holding `User/`) | macOS `~/Library/Application Support/Cursor`, Linux `$XDG_CONFIG_HOME/Cursor` or `~/.config/Cursor`, Windows `%APPDATA%/Cursor` | `User/globalStorage/state.vscdb` (sqlite, table `cursorDiskKV`); a project's chats are listed in `User/workspaceStorage/<hash>/state.vscdb`, and `workspace.json` there names the folder |
 
 A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them.
 
 ### 3.2 Reading
 
-An adapter MUST be read-only. It MUST NOT write, lock, migrate, or truncate a store. It MUST open sqlite stores read-only.
+An adapter MUST be read-only. It MUST NOT write, lock, migrate, or truncate a store. It MUST open sqlite stores read-only. It SHOULD reach sqlite rows through primary-key lookups or key ranges with a size bound and a row limit, never a `LIKE` scan, because a key-value store such as Cursor's can be many gigabytes.
 
 An adapter MUST read append-only transcripts from the end. It MUST bound the bytes it reads per session. The reference budget is 32 MiB, and a typical session needs one 64 KiB chunk. It MUST skip a single line longer than 1 MiB without parsing it, because such lines are attachments or snapshots, never conversation. It MUST treat a malformed line, invalid UTF-8, or a truncated final line as absent data, not as an error.
 
 When a store format can only be parsed whole (Gemini `.json`), the adapter MUST refuse files larger than its budget and report the session as truncated.
+
+The reverse scan keeps only the newest asks, so it can lose the ask that started the session: a sparse session with one ask and 50 MB of tool output runs out of budget long before byte 0. An adapter SHOULD therefore also read the session's **goal**, its first human ask, from a bounded head read: the first 64 KiB of a transcript, or the oldest few rows of a database. Status reads, which need only signals, skip it.
 
 ### 3.3 Pressure signals
 
@@ -104,6 +108,8 @@ A slice is a chronological list of events. A producer MUST keep at most the newe
 
 The scan stops as soon as every kind is full and the signals are found, or when the byte budget runs out.
 
+An `assistant` event's text is folded to 280 characters. When that cut something, the event also carries up to 4,000 characters of the unfolded text, so dead ends and checks stated late in a long reply can still be read (section 4.1).
+
 ## 4. Layer 2: checkpoint envelope (`hcp.checkpoint.v1`)
 
 The normative schema is [`schemas/checkpoint.v1.json`](schemas/checkpoint.v1.json). `hcp schema` prints the same document.
@@ -125,11 +131,12 @@ Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo
 | `dirty_files` | string[] | `git status --porcelain` lines |
 | `diff_stat` | string | `git diff --shortstat HEAD` |
 | `pressure` | object | `level`, and when known `context_pct`, `quota_used_pct`, `note` (the harness's rate-limit message), and `resets_at` (section 3.3). `level` is `rate_limited` exactly when the source harness is blocked by a limit. |
-| `recent_intents` | string[] | `user` events, oldest first |
+| `goal` | string | the session's first human ask (section 3.2), added in protocol 0.2 |
+| `recent_intents` | string[] | `user` events, oldest first, without the one that equals `goal` |
 | `last_assistant_state` | string | newest `assistant` event |
 | `files_touched` | string[] | unique `edit` paths, relative to `repo_root` when inside it |
-| `recent_commands_or_errors` | object[] | `{cmd, ok, error?}`; failures are kept longest when trimming |
-| `open_blockers` | string[] | dead ends: each failed command that no later run of the same command fixed, and each error event that no later successful command followed. A consumer must not repeat these blindly. Quota and context pressure are not blockers here; they live in `pressure`, because they block the source harness, not the one that resumes. |
+| `recent_commands_or_errors` | object[] | `{cmd, ok, error?}`; failures are kept longest when trimming. A failure listed in `open_blockers` is not repeated here. |
+| `open_blockers` | string[] | what a resuming agent must check before retrying, newest first (section 4.6): each failed command that no later run of the same invocation fixed, each error event that no later successful command followed, and each dead end (`dead end: …`), suspected cause (`suspect: …`) or pending check (`to check: …`) the session stated in its own words. A consumer must not repeat a dead end blindly. Quota, rate-limit, overload and dropped-stream errors are not blockers; they block the source harness's model API, not the work, and pressure lives in `pressure`. |
 | `next_action` | string | rule in section 4.4 |
 | `redactions_applied` | integer | count of scrubber replacements made while building this envelope, including in text that was later cut to fit. A non-zero count tells the consumer that the session held secrets or home paths. |
 | `provenance` | object | `truncated` (the scan stopped on its byte budget before the start of the transcript) and `dropped` (items and cuts made to fit the token budget). Every content field is a heuristic extraction from native records. |
@@ -161,15 +168,23 @@ Scrubbing is a safety net, not a guarantee. A consumer that sends an envelope to
 
 `next_action` comes from the first rule that matches:
 
-1. The newest user ask has no assistant reply after it: `Answer: <ask>`.
-2. The newest assistant text has a forward-looking sentence (`next`, `then I'll`, `I will`, `TODO`, `remaining`, `still need`): that sentence.
+1. Nothing happened after the newest user ask, no reply and no command, edit or error: `Answer: <ask>`.
+2. The newest assistant text, written after the newest ask, has a forward-looking sentence (`next`, `then I'll`, `I will`, `I'm going to`, `let me`, `need to`, `TODO`, `remaining`, `still need`): the last such sentence. A sentence shorter than 40 characters keeps the sentence before it, which says what it refers to.
 3. A dead end exists: `Fix: <command>` for the newest one. Its error text is already in `open_blockers`.
 4. A user ask exists: `Continue: <newest ask>`.
 5. Otherwise: `""`.
 
 ### 4.5 Markdown rendering
 
-The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: goal, where it stopped, next action, blockers and dead ends, commands, files touched, and git state. Empty sections are omitted.
+The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: goal (`goal`, then `recent_intents`), where it stopped, next action, blockers and dead ends, commands, files touched, and git state. Empty sections are omitted.
+
+### 4.6 Dead ends and open questions
+
+A failed command is resolved by a later successful run of the same invocation. Two spellings are the same invocation when they differ only in a module or package runner prefix (`python -m`, `npx`, `uv run`, `bundle exec`, and similar), in quoted arguments (a commit message), or in trailing slashes. A command that failed because its program was not found is also resolved when the respelled command later succeeds (`pnmp lint`, then `pnpm lint`). When a failure printed nothing useful, its line borrows the error of an earlier failed run of the same invocation.
+
+A failed tool's error is the most informative line of its output: the tool's own failure marker first (`E   AssertionError`, `FAILED`, `error[E0308]:`, `fatal:`), then the first line with an error word. Progress dots, banners, and exit-code lines never count.
+
+Prose notes come from fixed patterns over user and assistant text (`src/hcp/prose.py`). A sentence counts only when the session states, in its own voice, that an approach failed or was reverted, that it suspects a cause, or that it will check something next. Questions, conditionals, modal guesses, quoted text, inline code, fenced code, and code comments never count. A suspicion or check is dropped once a later sentence says it was confirmed, fixed, or ruled out and shares at least two content words with it.
 
 ## 5. Layer 3: handoff adapters
 
@@ -185,6 +200,9 @@ A handoff turns one envelope into what a target harness needs to continue.
 | `codex` | `codex <prompt>` | `codex resume <id>` |
 | `gemini` | `gemini -i <prompt>` | `gemini --resume <id>` |
 | `opencode` | `opencode --prompt <prompt>` | `opencode --session <id>` |
+| `cursor` | `cursor-agent <prompt>` | `cursor-agent --resume <id>` |
+
+The Cursor desktop IDE has no flag that takes a prompt, so a handoff into the IDE is a paste of the prompt. `cursor-agent --resume` works only for chats the CLI itself started.
 
 Any source can hand off to any target, because the envelope is harness-neutral.
 
@@ -209,9 +227,9 @@ A conforming consumer:
 
 ## 8. Versioning
 
-The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change (`0.2`) and keeps the schema id, because consumers ignore unknown fields. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
+The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
 
-## 9. Out of scope for v0.1
+## 9. Out of scope for v0.2
 
 - Writing a native session file into the target harness. Stores change shape between releases, and HCP stays read-only.
 - Model-written summaries. They cost tokens, which constraint 1 rules out.

@@ -91,13 +91,18 @@
         }
       }
     },
+    "goal": {
+      "type": "string",
+      "maxLength": 400,
+      "description": "the session's first human ask, read from the head of the store"
+    },
     "recent_intents": {
       "type": "array",
       "items": {
         "type": "string",
         "maxLength": 400
       },
-      "description": "the human's recent asks, oldest first, harness noise removed"
+      "description": "the human's recent asks, oldest first, harness noise removed; the ask that equals goal is left out"
     },
     "last_assistant_state": {
       "type": "string",
@@ -140,7 +145,8 @@
       "items": {
         "type": "string",
         "maxLength": 400
-      }
+      },
+      "description": "what to check before retrying, newest first: open failures and the dead ends, suspicions and checks the session stated"
     },
     "next_action": {
       "type": "string",
