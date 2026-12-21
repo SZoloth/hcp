@@ -27,7 +27,7 @@ HCP answers a public request for an open, MCP-like standard for quota management
 ```text
 $ hcp status
 HARNESS      SESSION   AGE  MODEL              CONTEXT  HEADROOM  LEVEL         NOTE
-claude_code  11111111  30s  claude-sonnet-4-5  82%      36k       rate_limited  You've hit your session limit · resets 5pm (Amer
+claude_code  11111111  30s  claude-sonnet-4-5  82%      36k       rate_limited  You've hit your session limit · resets 5pm (UTC)
 codex        22222222  2m   -                  41%      160k      ok
 gemini       33333333  5m   gemini-2.5-pro     33%      703k      ok
 opencode     ses_4444  10m  claude-sonnet-4-5  45%      110k      ok
@@ -48,27 +48,26 @@ opencode     ses_4444  10m  claude-sonnet-4-5  45%      110k      ok
   "pressure": {
     "level": "rate_limited",
     "context_pct": 82.0,
-    "note": "You've hit your session limit · resets 5pm (America/Denver)"
+    "note": "You've hit your session limit · resets 5pm (UTC)"
   },
   "recent_intents": [
-    "Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.",
-    "Great. Run the linter and summarize what changed."
+    "Rerun the login test, then run the linter."
   ],
-  "last_assistant_state": "Lint is clean. I fixed the token check in x.py and added a regression test.",
+  "last_assistant_state": "Lint passes, but test_login still fails on the token expiry…",
   "recent_commands_or_errors": [
     {
       "cmd": "pytest -x tests/test_login.py",
       "ok": false,
-      "error": "FAILED tests/test_login.py::test_login - AssertionError: to…"
+      "error": "FAILED tests/test_login.py::test_login - AssertionError: as…"
     }
   ],
   "open_blockers": [
     "pytest -x tests/test_login.py failed: FAILED tests/test_log…"
   ],
-  "next_action": "Fix: pytest -x tests/test_login.py",
-  "redactions_applied": 11,
+  "next_action": "Next I'll check the token expiry comparison in x.py.",
+  "redactions_applied": 8,
   "provenance": {
-    "dropped": 19
+    "dropped": 27
   }
 }
 ```
@@ -86,41 +85,40 @@ session_id                      41
 repo_root                       16
 branch                          10
 head_sha                        16
-pressure                        70
-recent_intents                  69
-last_assistant_state            43
+pressure                        64
+recent_intents                  31
+last_assistant_state            37
 recent_commands_or_errors       80
 open_blockers                   42
-next_action                     24
+next_action                     31
 redactions_applied              14
 provenance                      19
-total 449 / 500 tokens
+total 403 / 500 tokens
 ```
 <!-- END INSPECT -->
 
-`hcp handoff claude_code --to codex` wraps it as a resume prompt for the target harness (`--format prompt`), its exact launch command (`--format cmd`), or both as JSON. `--format md` gives the Markdown below, which pastes into any harness:
+`hcp handoff claude_code --to codex` wraps it as a resume prompt for the target harness (`--format prompt`), its exact launch command (`--format cmd`), or both as JSON. `hcp checkpoint --format md` gives the Markdown below, which pastes into any harness:
 
 <!-- BEGIN HANDOFF -->
 ```markdown
 # Handoff: app @ main
 
-claude_code, session 11111111-1111-4111-8111-111111111111 | pressure rate_limited, context 82.0%, You've hit your session limit · resets 5pm (America/Denver)
+claude_code, session 11111111-1111-4111-8111-111111111111 | pressure rate_limited, context 82.0%, You've hit your session limit · resets 5pm (UTC)
 
 ## Goal
-- Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.
-- Great. Run the linter and summarize what changed.
+- Rerun the login test, then run the linter.
 
 ## Where it stopped
-Lint is clean. I fixed the token check in x.py and added a regression test.
+Lint passes, but test_login still fails on the token expiry…
 
 ## Next action
-Fix: pytest -x tests/test_login.py
+Next I'll check the token expiry comparison in x.py.
 
 ## Blockers / dead ends (do not repeat)
 - pytest -x tests/test_login.py failed: FAILED tests/test_log…
 
 ## Commands
-- ✗ `pytest -x tests/test_login.py` — FAILED tests/test_login.py::test_login - AssertionError: to…
+- ✗ `pytest -x tests/test_login.py` — FAILED tests/test_login.py::test_login - AssertionError: as…
 
 ## Git state
 - head: `34319638`
@@ -131,14 +129,18 @@ Fix: pytest -x tests/test_login.py
 
 | Command | What it does | Exit codes |
 |---|---|---|
-| `hcp status [--all] [--json] [--harness NAME]` | Context fill, plan quota, and rate-limit state per session | 0 calm, 1 a session is at `warn` or worse |
-| `hcp checkpoint [SOURCE] [--format json\|md] [--out FILE] [--max-tokens N]` | Scrubbed envelope for a harness, a session id, or the newest session (`auto`) | 0, or 1 when the SOURCE you named has no session |
+| `hcp status [--all] [--json] [--harness NAME] [--active-hours 24]` | Context fill, plan quota, and rate-limit state per session | 0 calm, 1 a live session is at `warn` or worse |
+| `hcp checkpoint [SOURCE] [--format json\|md] [--out FILE] [--max-tokens N]` | Scrubbed envelope for a harness, a session id or id prefix, or the newest session (`auto`) | 0, or 1 when the SOURCE you named has no session |
 | `hcp handoff SOURCE --to TARGET [--format prompt\|cmd\|json] [--clipboard]` | Resume prompt and launch command for any harness pair | 0, 2 for an unknown target |
-| `hcp watch [--once \| --interval 5] [--warn-pct 75]` | Writes `.hcp/latest.json` and `.hcp/HANDOFF.md` when a session reaches `warn` | `--once`: 1 when it wrote |
-| `hcp inspect FILE` | Validates an envelope and prints its token cost per field | 0 valid, 1 invalid or over 500 |
+| `hcp watch [--once \| --interval 5] [--warn-pct 75] [--active-hours 24]` | Writes `.hcp/latest.json` and `.hcp/HANDOFF.md` for the newest live session at `warn` or worse | `--once`: 1 when it wrote |
+| `hcp inspect FILE [--json]` | Validates an envelope and prints its token cost per field | 0 valid, 1 invalid or over 500 |
 | `hcp schema`, `hcp guide` | The JSON Schema, and a short guide for agents | 0 |
 
-Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a store or a dependency failed. `hcp watch` is optional: nothing else needs it running. If you leave `hcp watch --interval 5` in a spare terminal, `.hcp/HANDOFF.md` is already written when a limit hits, and any harness can read it without `hcp` installed.
+A SOURCE can be the first 4 or more characters of a session id, as `hcp status` prints them. A prefix that matches more than one session exits 2 and lists the candidates.
+
+Pressure is acted on only for live sessions, meaning sessions written within `--active-hours`. A rate limit expires at its reset time, or after 7 days idle (the longest plan window). Older sessions still show in `status`, marked `stale`.
+
+Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a store failed, a checkpoint could not fit, or `.hcp` is a symlink, which `hcp` refuses to write through. `hcp watch` is optional: nothing else needs it running. If you leave `hcp watch --interval 5` in a spare terminal, `.hcp/HANDOFF.md` is already written when a limit hits, and any harness can read it without `hcp` installed.
 
 ## How it works
 
@@ -186,7 +188,7 @@ Run them with `python3 -m unittest discover -s tests -t .` and `python3 bench/be
 ## Limits
 
 - Extraction is heuristic. `hcp` picks fields from records by rule, so a dead end that never showed up as a failing command is not listed.
-- The token estimator is calibrated, not exact. It over-counts Claude by about 23% on envelopes, so a 450-token envelope is about 365 real Claude tokens.
+- The token estimator is calibrated, not exact. It over-counts Claude by about 16% on envelopes, so a 450-token envelope is about 388 real Claude tokens.
 - A session that typed one request and then ran 30 MB of tools may lose that first request: the scan stops at its 32 MiB budget and says so in `provenance.truncated`.
 - Harness stores are undocumented and change between releases. Each adapter is a single file with fixtures that mirror the record shapes it reads.
 

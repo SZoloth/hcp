@@ -88,6 +88,8 @@ A producer derives one **level** per session from these signals:
 
 The thresholds are producer options. The defaults are 75 and 90.
 
+Pressure is actionable only for a live session, one written within a producer-chosen window (the reference default is 24 hours). A rate limit or quota reading expires at `resets_at` when the store gives one, and otherwise after 7 days idle, the longest plan window in use today. A producer SHOULD still show an older session, marked stale, but MUST NOT act on its pressure.
+
 ### 3.4 Session slice
 
 A slice is a chronological list of events. A producer MUST keep at most the newest N events of each kind. The reference limits follow.
@@ -129,7 +131,7 @@ Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo
 | `recent_commands_or_errors` | object[] | `{cmd, ok, error?}`; failures are kept longest when trimming |
 | `open_blockers` | string[] | dead ends: each failed command that no later run of the same command fixed, and each error event that no later successful command followed. A consumer must not repeat these blindly. Quota and context pressure are not blockers here; they live in `pressure`, because they block the source harness, not the one that resumes. |
 | `next_action` | string | rule in section 4.4 |
-| `redactions_applied` | integer | count of scrubber replacements in this envelope |
+| `redactions_applied` | integer | count of scrubber replacements made while building this envelope, including in text that was later cut to fit. A non-zero count tells the consumer that the session held secrets or home paths. |
 | `provenance` | object | `truncated` (the scan stopped on its byte budget before the start of the transcript) and `dropped` (items and cuts made to fit the token budget). Every content field is a heuristic extraction from native records. |
 
 ### 4.2 Token budget
@@ -144,14 +146,14 @@ A producer MUST fit an envelope by a fixed, ordered list of shrink steps, so the
 
 A producer MUST scrub every string in the envelope before it emits or writes it. The scrubber MUST be deterministic. It MUST replace at least these patterns with `[REDACTED:<kind>]`:
 
-- Anthropic, OpenAI, Google API, GitHub, Slack, and AWS keys
-- `Bearer` tokens and bare JWTs
+- Anthropic, OpenAI, Google API and OAuth, GitHub, GitLab, Slack (tokens and webhook URLs), Stripe secret, npm, Hugging Face, and AWS keys
+- `Bearer` and `Basic` authorization values, and JWTs, including a JWT cut before its signature
 - PEM private key blocks
-- credentials inside URLs (`scheme://user:password@host`)
+- credentials inside URLs (`scheme://user:password@host`) and on command lines (`curl -u user:password`, `--password value`)
 - `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents
 - email addresses
 
-It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements. A scrubbed string MUST scrub to itself.
+It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements the scrubber made, counted before fitting. Fitting MUST NOT cut through a `[REDACTED:<kind>]` marker. A scrubbed string MUST scrub to itself.
 
 Scrubbing is a safety net, not a guarantee. A consumer that sends an envelope to a third-party model should still read it first.
 
@@ -188,7 +190,7 @@ Any source can hand off to any target, because the envelope is harness-neutral.
 
 ## 6. Pressure files
 
-A watcher MAY write the newest envelope to `<repo>/.hcp/latest.json` and its Markdown to `<repo>/.hcp/HANDOFF.md` when a session reaches `warn` or above. It MUST write them atomically, through a temporary file and a rename. It MUST NOT rewrite identical content. It SHOULD write `<repo>/.hcp/.gitignore` containing `*`, so the folder never lands in a commit. Any harness can read these files without HCP installed.
+A watcher MAY write the newest envelope to `<repo>/.hcp/latest.json` and its Markdown to `<repo>/.hcp/HANDOFF.md` when a live session reaches `warn` or above. When several do, it writes the most recently active one. It MUST refuse to write when `.hcp` or a file in it is a symbolic link. It MUST write them atomically, through a temporary file and a rename. It MUST NOT rewrite identical content. It SHOULD write `<repo>/.hcp/.gitignore` containing `*`, so the folder never lands in a commit. Any harness can read these files without HCP installed.
 
 ## 7. Conformance
 
@@ -201,7 +203,7 @@ A conforming producer:
 
 A conforming consumer:
 
-- ignores fields it does not know, so later minor versions stay readable
+- ignores fields it does not know, so later minor versions stay readable. The JSON Schema allows unknown fields for the same reason; only the fields it names are checked
 - treats `open_blockers` as dead ends to check before retrying
 - checks `repo_root`, `branch`, and `head_sha` against the working tree before acting
 

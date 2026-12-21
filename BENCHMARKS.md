@@ -1,6 +1,6 @@
 # Benchmarks
 
-Measured on 2026-12-21 on an Apple M4 running macOS, Python 3.15.3, with a load average of about 3 (other work was running). Each cell is the median of 7 runs, with the minimum and maximum in brackets, in milliseconds. Reproduce with:
+Measured on 2026-12-21 on an Apple M4 running macOS, Python 3.15.3, with a load average of about 3.5 (other work was running). Each cell is the median of 7 runs, with the minimum and maximum in brackets, in milliseconds. Reproduce with:
 
 ```sh
 python3 bench/bench.py            # table
@@ -13,15 +13,15 @@ python3 bench/bench.py --json     # raw numbers
 
 | Transcript | Profile | Scanned (MB) | status, in-process | checkpoint, in-process | `hcp status` CLI | `hcp checkpoint` CLI |
 |---|---|---|---|---|---|---|
-| 1 MB | long | 0.12 | 0.1 [0.0–1.6] | 20.3 [20.0–22.8] | 42.5 [42.0–44.4] | 65.2 [64.5–65.7] |
-| 1 MB | bloated | 0.56 | 0.9 [0.8–1.1] | 21.5 [21.2–22.7] | 43.4 [43.3–44.6] | 65.6 [64.9–69.6] |
-| 1 MB | sparse | 1.0 | 0.0 [0.0–0.1] | 22.2 [21.8–23.1] | 43.1 [42.6–45.1] | 66.8 [65.9–67.6] |
-| 10 MB | long | 0.12 | 0.1 [0.0–0.1] | 20.6 [20.5–22.1] | 43.3 [41.9–49.2] | 64.8 [63.8–69.7] |
-| 10 MB | bloated | 4.06 | 8.1 [8.1–8.3] | 28.8 [28.1–30.3] | 51.7 [51.0–52.9] | 73.9 [72.4–74.4] |
-| 10 MB | sparse | 10.01 | 0.1 [0.0–0.1] | 44.4 [43.7–46.3] | 43.1 [41.8–43.6] | 92.0 [91.0–93.2] |
-| 50 MB | long | 0.12 | 0.0 [0.0–0.1] | 24.2 [22.1–25.3] | 45.1 [43.0–45.6] | 67.7 [67.3–73.1] |
-| 50 MB | bloated | 15.94 | 36.8 [35.9–37.0] | 57.0 [56.7–59.5] | 82.2 [80.8–87.4] | 109.1 [107.6–116.5] |
-| 50 MB | sparse | 32.0 | 0.1 [0.1–0.1] | 101.6 [101.3–120.4] | 45.1 [44.2–51.2] | 154.2 [151.3–160.4] |
+| 1 MB | long | 0.12 | 0.1 [0.0–1.5] | 21.1 [20.5–23.2] | 46.0 [44.9–49.3] | 67.8 [67.2–68.4] |
+| 1 MB | bloated | 0.56 | 0.9 [0.9–0.9] | 22.0 [21.1–22.5] | 47.1 [44.8–48.5] | 70.6 [69.5–72.4] |
+| 1 MB | sparse | 1.0 | 0.0 [0.0–0.1] | 24.4 [24.0–26.7] | 46.2 [45.0–47.9] | 70.1 [68.6–70.4] |
+| 10 MB | long | 0.12 | 0.1 [0.0–0.1] | 20.2 [19.9–21.3] | 45.6 [44.9–47.0] | 68.9 [67.4–81.4] |
+| 10 MB | bloated | 4.06 | 8.1 [8.0–8.3] | 28.6 [28.1–30.2] | 54.8 [53.5–60.4] | 77.2 [76.4–80.4] |
+| 10 MB | sparse | 10.01 | 0.1 [0.0–0.1] | 44.2 [43.7–47.3] | 45.6 [44.7–48.4] | 95.9 [94.1–101.1] |
+| 50 MB | long | 0.12 | 0.0 [0.0–0.1] | 22.9 [21.8–26.3] | 50.3 [46.2–60.3] | 74.7 [72.4–82.3] |
+| 50 MB | bloated | 15.94 | 36.2 [36.0–36.3] | 57.9 [57.4–61.2] | 83.1 [82.2–83.4] | 106.2 [105.7–107.3] |
+| 50 MB | sparse | 32.0 | 0.0 [0.0–0.1] | 98.8 [98.3–103.7] | 46.9 [45.6–47.3] | 154.0 [152.6–155.0] |
 
 The three profiles:
 
@@ -40,8 +40,8 @@ The three profiles:
   | Git snapshot (three `git` processes: `rev-parse`, `status`, `diff --shortstat`) | 15.9 ms |
   | Envelope build, scrub, and fit (27 serializations) | 3.8 ms |
 
-- **CLI time is mostly Python.** `python3 -c pass` takes 13 ms on this machine. Importing `hcp.cli` takes about 24 ms, of which 6.5 ms is the standard library's `_colorize` module pulled in by `argparse`. The store read for `hcp status` costs 0.1 ms of its 43 ms.
-- **bloated reads every byte of the bloat.** Lines over 1 MiB are skipped without parsing, but the reader still has to find their line breaks, and lines under 1 MiB that mention a user turn are parsed. At 50 MB, that means 16 MB read in 37 ms for `status`.
+- **CLI time is mostly Python.** `python3 -c pass` takes 13 ms on this machine. Importing `hcp.cli` takes about 24 ms, of which 6.5 ms is the standard library's `_colorize` module pulled in by `argparse`. The store read for `hcp status` costs 0.1 ms of its 46 ms.
+- **bloated reads every byte of the bloat.** Lines over 1 MiB are skipped without parsing, but the reader still has to find their line breaks, and lines under 1 MiB that mention a user turn are parsed. At 50 MB, that means 16 MB read in 36 ms for `status`.
 - **sparse hits the byte budget.** The scan never finds a sixth user ask, so it reads the 32 MiB budget and stops. The envelope then has `provenance.truncated: true`, and the single user ask at the top of the file is lost. That is the cost of a bounded read.
 
 ## Token budget calibration
@@ -56,8 +56,8 @@ The 500-token ceiling has to hold on the densest tokenizer an envelope is likely
 | Ratio on the corpus | Value |
 |---|---|
 | Claude ÷ `o200k_base`, mean over all samples | 1.55 |
-| HCP estimate ÷ max(Claude, `o200k_base`, `cl100k_base`), lowest sample | 1.03 |
-| HCP estimate ÷ the same max, mean | 1.31 |
-| HCP estimate ÷ Claude, mean over envelope samples | 1.23 |
+| HCP estimate ÷ max(Claude, `o200k_base`, `cl100k_base`), lowest sample | 1.026 |
+| HCP estimate ÷ the same max, mean | 1.30 |
+| HCP estimate ÷ Claude, mean over envelope samples | 1.16 (range 1.03 to 1.36) |
 
-So no sample is under-counted, and a 450-token envelope by the HCP count is about 365 Claude tokens. The older Claude tokenizer (Claude Sonnet 4.6) counted the example envelope within 2% of the uncorrected estimator. The current tokenizer is what forces the 1.65 factor. `tests/test_token_calibration.py` fails if any sample is under-counted, or if the envelope mean drifts above 1.35.
+So no sample is under-counted, and a 450-token envelope by the HCP count is about 388 Claude tokens. The older Claude tokenizer (Claude Sonnet 4.6) counted the example envelope within 2% of the uncorrected estimator. The current tokenizer is what forces the 1.65 factor. `tests/test_token_calibration.py` fails if any sample is under-counted, or if the envelope mean drifts above 1.35.
