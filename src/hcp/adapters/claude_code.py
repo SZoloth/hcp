@@ -268,7 +268,8 @@ def _tool_event(col: Collector, b: dict, results: Dict[str, Tuple[bool, str]]) -
     inp = b.get("input") if isinstance(b.get("input"), dict) else {}
     res = results.get(b.get("id")) if isinstance(b.get("id"), str) else None
     failed = res is not None and res[0]
-    detail = _first_error_line(res[1]) if failed else ""
+    kind = "command" if name in SHELL_TOOLS else "error"
+    detail = _first_error_line(res[1]) if failed and col.wants(kind) else ""
     if name in SHELL_TOOLS:
         cmd = inp.get("command")
         if isinstance(cmd, str):

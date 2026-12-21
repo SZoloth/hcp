@@ -39,7 +39,7 @@ def write(name: str, text: str) -> None:
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
-        s = seed(tmp)
+        s = seed(tmp, cursor=True)
         env = dict(os.environ, **sandbox_env(tmp), PYTHONPATH=os.path.join(ROOT, "src"))
         repo = s["repo"]
         write("status.txt", hcp(["status"], env, repo))

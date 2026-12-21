@@ -52,7 +52,7 @@ _ERROR_WORD = re.compile(r"\b(?:error|errors|fail(?:ed|ure|s)?|fatal|panic|excep
                          r"expected|assert(?:ion)?|undefined|conflict|abort(?:ed)?)\b", re.I)
 _NOISE_LINE = re.compile(r"^(?:Exit code:? -?\d+|Wall time|Process exited|[.sxFEs%\[\]0-9 ]+|[=_\-*#~ ]{3,}.*[=_\-*#~ ]{3,}|"
                          r"[=_\-*#~]{3,})$", re.I)
-ERROR_SCAN = 16384   # characters read from each end of a long output
+ERROR_SCAN = 4096    # characters read from each end of a long output
 
 
 def error_line(text: object, limit: int = 160) -> str:

@@ -230,10 +230,12 @@ class _Scan:
         status = call.get("status")
         if name in SHELL_TOOLS:
             cmd = args.get("command")
-            if isinstance(cmd, str):
+            if isinstance(cmd, str) and self.col.wants("command"):
                 ok, detail = self._outcome(call)
                 self.col.add(Event("command", fold(cmd, 200), ok, detail))
         elif status in FAILED:
+            if not self.col.wants("error"):
+                return
             _, detail = self._outcome(call)
             self.col.add(Event("error", fold("%s: %s" % (name, detail or status), 200)))
         elif name in EDIT_TOOLS:

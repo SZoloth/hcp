@@ -28,9 +28,10 @@ HCP answers a public request for an open, MCP-like standard for quota management
 $ hcp status
 HARNESS      SESSION   AGE  MODEL              CONTEXT  HEADROOM  LEVEL         NOTE
 claude_code  11111111  30s  claude-sonnet-4-5  82%      36k       rate_limited  You've hit your session limit · resets 5pm (UTC)
-codex        22222222  2m   -                  41%      160k      ok
+codex        22222222  2m   gpt-5.1-codex      41%      160k      ok
 gemini       33333333  5m   gemini-2.5-pro     33%      703k      ok
 opencode     ses_4444  10m  claude-sonnet-4-5  45%      110k      ok
+cursor       55555555  15m  claude-4.5-sonnet  52%      96k       ok
 ```
 <!-- END STATUS -->
 
@@ -50,24 +51,19 @@ opencode     ses_4444  10m  claude-sonnet-4-5  45%      110k      ok
     "context_pct": 82.0,
     "note": "You've hit your session limit · resets 5pm (UTC)"
   },
+  "goal": "/review the auth module",
   "recent_intents": [
+    "Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.",
     "Rerun the login test, then run the linter."
   ],
-  "last_assistant_state": "Lint passes, but test_login still fails on the token expiry…",
-  "recent_commands_or_errors": [
-    {
-      "cmd": "pytest -x tests/test_login.py",
-      "ok": false,
-      "error": "FAILED tests/test_login.py::test_login - AssertionError: as…"
-    }
-  ],
+  "last_assistant_state": "Lint passes, but test_login still fails on the token expiry assertion. Next I'll check the token ex…",
   "open_blockers": [
-    "pytest -x tests/test_login.py failed: FAILED tests/test_log…"
+    "pytest -x tests/test_login.py failed: FAILED tests/test_login.py::test_login - AssertionError: assert 1767607200 > 1767607200 (token expires_at is not after no…"
   ],
   "next_action": "Next I'll check the token expiry comparison in x.py.",
   "redactions_applied": 8,
   "provenance": {
-    "dropped": 27
+    "dropped": 17
   }
 }
 ```
@@ -86,14 +82,14 @@ repo_root                       16
 branch                          10
 head_sha                        16
 pressure                        64
-recent_intents                  31
-last_assistant_state            37
-recent_commands_or_errors       80
-open_blockers                   42
+goal                            17
+recent_intents                  66
+last_assistant_state            53
+open_blockers                   95
 next_action                     31
 redactions_applied              14
 provenance                      19
-total 403 / 500 tokens
+total 441 / 500 tokens
 ```
 <!-- END INSPECT -->
 
@@ -106,19 +102,18 @@ total 403 / 500 tokens
 claude_code, session 11111111-1111-4111-8111-111111111111 | pressure rate_limited, context 82.0%, You've hit your session limit · resets 5pm (UTC)
 
 ## Goal
+- /review the auth module
+- Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.
 - Rerun the login test, then run the linter.
 
 ## Where it stopped
-Lint passes, but test_login still fails on the token expiry…
+Lint passes, but test_login still fails on the token expiry assertion. Next I'll check the token ex…
 
 ## Next action
 Next I'll check the token expiry comparison in x.py.
 
 ## Blockers / dead ends (do not repeat)
-- pytest -x tests/test_login.py failed: FAILED tests/test_log…
-
-## Commands
-- ✗ `pytest -x tests/test_login.py` — FAILED tests/test_login.py::test_login - AssertionError: as…
+- pytest -x tests/test_login.py failed: FAILED tests/test_login.py::test_login - AssertionError: assert 1767607200 > 1767607200 (token expires_at is not after no…
 
 ## Git state
 - head: `34319638`

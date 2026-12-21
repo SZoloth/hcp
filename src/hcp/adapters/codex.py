@@ -379,5 +379,7 @@ def _js_string(lit: str) -> str:
 
 
 def _command(col: Collector, cmd: str, output: object, need_exit: bool = False) -> None:
+    if not col.wants("command"):
+        return
     ok, detail = _outcome(output, need_exit) if output is not None else (None, "")
     col.add(Event("command", fold(cmd, 200), ok, detail))

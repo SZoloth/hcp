@@ -1,5 +1,6 @@
 HARNESS      SESSION   AGE  MODEL              CONTEXT  HEADROOM  LEVEL         NOTE
 claude_code  11111111  30s  claude-sonnet-4-5  82%      36k       rate_limited  You've hit your session limit · resets 5pm (UTC)
-codex        22222222  2m   -                  41%      160k      ok
+codex        22222222  2m   gpt-5.1-codex      41%      160k      ok
 gemini       33333333  5m   gemini-2.5-pro     33%      703k      ok
 opencode     ses_4444  10m  claude-sonnet-4-5  45%      110k      ok
+cursor       55555555  15m  claude-4.5-sonnet  52%      96k       ok

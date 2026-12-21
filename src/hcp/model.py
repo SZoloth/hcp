@@ -114,6 +114,10 @@ class Collector:
         self._n[ev.kind] += 1
         self._rev.append(ev)
 
+    def wants(self, kind: str) -> bool:
+        """Whether an event of `kind` would still be kept, so a caller can skip the work of building one."""
+        return self._n.get(kind, 0) < self.want.get(kind, 0)
+
     def full(self) -> bool:
         """Every kind is saturated, or the conversation window is: once the oldest kept user ask and
         the kept assistant turns are found, older commands and edits are stale and the scan can stop."""
