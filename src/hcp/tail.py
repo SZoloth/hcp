@@ -24,7 +24,7 @@ class TailStats:
     lines: int = 0
     skipped_long: int = 0
     bad_json: int = 0
-    exhausted: bool = False  # reached the start of the file
+    exhausted: bool = False
 
     @property
     def truncated(self) -> bool:
@@ -73,10 +73,11 @@ def reverse_lines(path: str, budget: int = DEFAULT_BUDGET, stats: Optional[TailS
 
 
 def parse(line: bytes, stats: Optional[TailStats] = None) -> Optional[dict]:
-    """One JSONL line as a dict, or None. Invalid UTF-8 is replaced, never fatal."""
+    """One JSONL line as a dict, or None. Invalid UTF-8 is replaced and a line nested past the
+    recursion limit is bad JSON; neither is fatal."""
     try:
         obj = json.loads(line.decode("utf-8", errors="replace"))
-    except ValueError:
+    except (ValueError, RecursionError):
         if stats is not None:
             stats.bad_json += 1
         return None

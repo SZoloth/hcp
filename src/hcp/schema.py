@@ -24,7 +24,7 @@ SCHEMA = {
                    "and how much pressure it was under. Built from native stores with zero LLM tokens; "
                    "fits in 500 tokens. Optional fields are omitted when empty.",
     "type": "object",
-    "additionalProperties": False,
+    "additionalProperties": True,
     "required": list(REQUIRED),
     "properties": {
         "schema": {"const": SCHEMA_ID},
@@ -39,7 +39,7 @@ SCHEMA = {
         "diff_stat": {"type": "string", "description": "git diff --shortstat against HEAD"},
         "pressure": {
             "type": "object",
-            "additionalProperties": False,
+            "additionalProperties": True,
             "required": ["level"],
             "properties": {
                 "level": {"enum": ["unknown", "ok", "warn", "critical", "rate_limited"]},
@@ -56,7 +56,7 @@ SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "additionalProperties": False,
+                "additionalProperties": True,
                 "required": ["cmd"],
                 "properties": {
                     "cmd": _SHORT,
@@ -70,7 +70,7 @@ SCHEMA = {
         "redactions_applied": {"type": "integer", "minimum": 0},
         "provenance": {
             "type": "object",
-            "additionalProperties": False,
+            "additionalProperties": True,
             "properties": {
                 "truncated": {"type": "boolean", "description": "the scan stopped before the start of the transcript"},
                 "dropped": {"type": "integer", "minimum": 0, "description": "items cut to fit the token budget"},

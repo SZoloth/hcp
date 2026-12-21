@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -28,6 +29,7 @@ class GeminiCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("HCP_CONTEXT_WINDOW", None)
+        gemini._json_cache.clear()
         self.addCleanup(self.tmp.cleanup)
 
     def write(self, **kw):
@@ -126,6 +128,16 @@ class Discover(GeminiCase):
         self.assertEqual(gemini.by_id(SID2).cwd, "")
         self.assertIsNone(gemini.by_id("00000000-nope"))
         self.assertIsNone(gemini.by_id(""))
+
+    def test_unsafe_session_ids_never_become_refs(self):
+        self.write(session_id=SID, mtime=1_700_000_000)
+        for i, sid in enumerate(("--dangerously-skip-permissions", "x" * 1204, ".hidden")):
+            self.write(session_id=sid, cwd="/Users/alice/work/p%d" % i, mtime=1_700_000_900)
+        refs = gemini.discover(None, 10)
+        self.assertEqual([r.session_id for r in refs], [SID])
+        self.assertEqual([r.session_id for r in gemini.discover(None, 1)], [SID])
+        for bad in ("--dangerously-skip-permissions", "x" * 1204, "a/b", "..", "-x"):
+            self.assertIsNone(gemini.by_id(bad), bad[:20])
 
 
 class LoadJsonl(GeminiCase):
@@ -348,6 +360,35 @@ class LoadJson(GeminiCase):
         s = self.load(path, budget=tail.DEFAULT_BUDGET)
         self.assertFalse(s.truncated)
         self.assertEqual(len(self.kinds(s, "user")), 3)
+
+    def test_unchanged_json_file_is_parsed_once(self):
+        path = self.write(fmt="json")
+        ref = gemini.discover(None, 5)[0]
+        real = json.loads
+        with mock.patch.object(gemini.json, "loads", side_effect=real) as loads:
+            first = gemini.load(ref)
+            second = gemini.load(ref)
+            self.assertEqual(loads.call_count, 1)
+            self.assertEqual(first, second)
+            first.events.clear()
+            first.signals.context_tokens = 1
+            third = gemini.load(ref)
+            self.assertEqual(third, second)
+            self.assertEqual(loads.call_count, 1)
+            gemini.load(ref, want={})
+            self.assertEqual(loads.call_count, 2)
+            data = json.loads(path.read_text())
+            data["messages"].append({"id": "m-new", "type": "user", "content": "one more thing"})
+            path.write_text(json.dumps(data))
+            fresh = gemini.load(ref)
+            self.assertEqual(loads.call_count, 4)
+            self.assertEqual(self.kinds(fresh, "user")[-1].text, "one more thing")
+
+    def test_json_cache_is_bounded(self):
+        for i in range(gemini._CACHE_SIZE + 8):
+            path = self.write(fmt="json", session_id="%08d-0000-4000-8000-000000000000" % i, cwd="/Users/alice/p%d" % i)
+            gemini.load(gemini.discover("/Users/alice/p%d" % i, 1)[0])
+        self.assertEqual(len(gemini._json_cache), gemini._CACHE_SIZE)
 
     def test_json_want_empty(self):
         s = self.load(self.write(fmt="json"), want={})

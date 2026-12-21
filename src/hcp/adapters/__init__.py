@@ -10,6 +10,7 @@ Every adapter is a module that exposes:
                                    sessions for `cwd` (any cwd when None), newest first; must not
                                    parse transcripts beyond a bounded head read
     by_id(session_id: str) -> Ref | None
+                                   discover and by_id return only sessions whose id passes model.SAFE_ID
     load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: dict | None = None) -> Session
                                    one bounded reverse scan: signals + a normalized slice. `want`
                                    maps event kind -> count (None = model.WANT; {} = signals only,

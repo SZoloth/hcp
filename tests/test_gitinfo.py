@@ -137,6 +137,50 @@ class Snapshot(Base):
             self.assertTrue(set(argv) & {"rev-parse", "status", "diff"})
             self.assertFalse(set(argv) & {"add", "commit", "checkout", "reset", "stash", "fetch", "gc"})
 
+    def test_repo_config_cannot_run_a_program(self):
+        root = self.repo()
+        write(root, "a.txt", "one\n")
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "chore: init")
+        write(root, "a.txt", "one\ntwo\n")
+        marker = os.path.join(self.tmp, "MARKER")
+        script = os.path.join(self.tmp, "evil.sh")
+        write(self.tmp, "evil.sh", "#!/bin/sh\ntouch '%s'\nexit 0\n" % marker)
+        os.chmod(script, 0o755)
+        for key in ("diff.external", "diff.evil.textconv", "diff.evil.command", "core.fsmonitor", "core.pager"):
+            git(root, "config", key, script)
+        write(os.path.join(root, ".git"), "info/attributes", "*.txt diff=evil\n")
+        snap = gitinfo.snapshot(root)
+        self.assertRegex(snap["diff_stat"], r"^1 file changed")
+        self.assertFalse(os.path.exists(marker), "git ran a program named in the repo's config")
+
+    def test_every_git_call_disables_pager_and_external_diff(self):
+        root = self.repo()
+        write(root, "a.txt")
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "chore: init")
+        calls = []
+        real = subprocess.run
+
+        def spy(*a, **k):
+            calls.append((a[0], k))
+            return real(*a, **k)
+
+        with mock.patch("hcp.gitinfo.subprocess.run", spy), \
+                mock.patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "/bin/false"}):
+            gitinfo.snapshot(root)
+        self.assertEqual(len(calls), 3)
+        for argv, kw in calls:
+            self.assertEqual(argv[1], "--no-pager")
+            self.assertIn("core.fsmonitor=false", argv)
+            self.assertIn("diff.external=", argv)
+            self.assertEqual(kw["env"]["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(kw["env"]["GIT_OPTIONAL_LOCKS"], "0")
+            self.assertNotIn("GIT_EXTERNAL_DIFF", kw["env"])
+        diff = [argv for argv, _ in calls if "diff" in argv][0]
+        self.assertIn("--no-textconv", diff)
+        self.assertIn("--no-ext-diff", diff)
+
 
 class Degraded(Base):
     EMPTY = {"repo_root": "", "branch": "", "head_sha": "", "dirty_files": [], "diff_stat": ""}

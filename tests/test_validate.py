@@ -49,9 +49,7 @@ class Errors(unittest.TestCase):
     def test_each_keyword_is_enforced_with_a_path(self):
         cases = [
             (["schema"], "hcp.checkpoint.v2", "/schema"),                       # const
-            (["hcp"], "9", "/hcp"),                                             # removed field is now unexpected
             (["pressure", "level"], "panic", "/pressure/level"),                # enum
-            (["provenance", "extractor"], "llm", "/provenance/extractor"),      # removed field is now unexpected
             (["source_harness"], "Claude Code", "/source_harness"),             # pattern
             (["head_sha"], "XYZ", "/head_sha"),                                 # pattern
             (["head_sha"], "abc", "/head_sha"),                                 # pattern (too short)
@@ -62,11 +60,9 @@ class Errors(unittest.TestCase):
             (["provenance", "dropped"], -3, "/provenance/dropped"),             # minimum
             (["redactions_applied"], 1.5, "/redactions_applied"),               # integer
             (["redactions_applied"], True, "/redactions_applied"),              # bool is not an integer
-            (["pressure", "rate_limited"], False, "/pressure/rate_limited"),    # removed field is now unexpected
             (["pressure", "context_pct"], "80", "/pressure/context_pct"),       # number
             (["pressure", "context_pct"], None, "/pressure/context_pct"),       # null is no longer a value
             (["pressure", "resets_at"], None, "/pressure/resets_at"),           # null is no longer a value
-            (["pressure", "headroom_tokens"], 1.5, "/pressure/headroom_tokens"),
             (["dirty_files"], "not a list", "/dirty_files"),                    # array
             (["dirty_files", 0], 5, "/dirty_files/0"),                          # items type
             (["recent_commands_or_errors", 0, "cmd"], 7, "/recent_commands_or_errors/0/cmd"),
@@ -88,12 +84,16 @@ class Errors(unittest.TestCase):
                          ["/recent_commands_or_errors/0/cmd: required"])
         self.assertEqual(validate.errors(mutated(["recent_commands_or_errors", 0, "ok"], KeyError)), [])
 
-    def test_additional_properties_are_rejected(self):
-        for path in (["extra"], ["hcp"], ["pressure", "extra"], ["pressure", "headroom_tokens"], ["pressure", "rate_limited"],
-                     ["provenance", "extractor"], ["provenance", "bytes_scanned"], ["provenance", "extra"], ["recent_commands_or_errors", 0, "extra"]):
+    def test_unknown_fields_are_accepted_for_forward_compatibility(self):
+        # SPEC section 8: a v0.2 optional field keeps the v1 schema id, so v1 consumers must accept it
+        for path in (["future_v02_field"], ["pressure", "future"], ["provenance", "future"], ["recent_commands_or_errors", 0, "future"]):
             with self.subTest(path=path):
-                errs = validate.errors(mutated(path, 1))
-                self.assertEqual(errs, ["/%s: unexpected field" % "/".join(map(str, path))])
+                self.assertEqual(validate.errors(mutated(path, 1)), [])
+
+    def test_known_fields_stay_strict_next_to_unknown_ones(self):
+        doc = mutated(["future_v02_field"], 1)
+        doc["redactions_applied"] = "twelve"
+        self.assertEqual(len(validate.errors(doc)), 1)
 
     def test_optional_error_field_is_allowed(self):
         self.assertEqual(validate.errors(mutated(["recent_commands_or_errors", 0, "error"], "boom")), [])
@@ -114,7 +114,7 @@ class Errors(unittest.TestCase):
 
     def test_every_error_is_reported_not_just_the_first(self):
         obj = mutated(["schema"], "bad")
-        obj["extra"] = 1
+        obj["redactions_applied"] = -1
         del obj["branch"]
         self.assertEqual(len(validate.errors(obj)), 3)
 

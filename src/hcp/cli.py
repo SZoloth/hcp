@@ -7,29 +7,33 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from typing import List, Optional
 
 from hcp import __version__, adapters, core, envelope, handoff, schema, tokens, validate, watch
 from hcp.adapters import generic
 from hcp.model import CRITICAL_PCT, WARN_PCT
+from hcp.scrub import Scrubber
 
 MIN_TOKENS = 220   # build() fits a 36-character session id from 200 tokens; 20 more for a longer harness name or counts
 MAX_STDIN = 1 << 20
 MAX_ERRORS_SHOWN = 20
+MAX_JSON_ERRORS = 100
+MAX_CANDIDATES = 5
 CLIPBOARDS = (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"])
 
 GUIDE = """\
-hcp reads Claude Code, Codex, Gemini CLI and OpenCode session stores, read-only.
-0 LLM tokens: no model calls, network, hooks or store writes.
+hcp reads Claude Code, Codex, Gemini CLI and OpenCode stores, read-only.
+0 LLM tokens, no network, no hooks, no store writes.
 
-hcp status [--all] [--json]        context %, headroom and level per session
+hcp status [--all] [--json]        context %, headroom, level per session
 hcp checkpoint [SOURCE] [--out F]  scrubbed checkpoint, <= 500 tokens (--format md); SOURCE = harness|id|auto
 hcp handoff SOURCE --to TARGET     resume prompt (--format prompt|json|cmd, --clipboard)
-hcp watch [--once]                 write .hcp/latest.json, HANDOFF.md under pressure
-hcp inspect FILE|-                 validate a checkpoint, show its token cost
+hcp watch [--once]                 write .hcp/ handoff files under pressure
+hcp inspect FILE|-                 validate a checkpoint, count tokens
 hcp schema                         the checkpoint JSON Schema
 
-Harnesses: claude_code, codex, gemini, opencode. Flags: --cwd, --warn-pct 75, --critical-pct 90.
+Harnesses: claude_code, codex, gemini, opencode. Flags: --cwd, --warn-pct 75, --critical-pct 90, --active-hours 24.
 Exit: 0 ok, 1 pressure or invalid checkpoint, 2 bad usage, 3 store failed.
 Env: CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME, OPENCODE_DATA_DIR, HCP_CONTEXT_WINDOW.
 """
@@ -37,6 +41,10 @@ Env: CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME, OPENCODE_DATA_DIR, HCP_CONT
 
 class NoSession(Exception):
     pass
+
+
+class StoreFailed(Exception):
+    """Something outside the arguments failed: a session store value or an output path. Exit 3."""
 
 
 class UsageError(Exception):
@@ -61,10 +69,13 @@ def _build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--cwd", metavar="PATH", help="project directory (default: current directory)")
         return sp
 
-    def thresholds(sp: argparse.ArgumentParser) -> None:
+    def thresholds(sp: argparse.ArgumentParser, active: bool = True) -> None:
         sp.add_argument("--warn-pct", type=float, default=WARN_PCT, metavar="N", help="warn at N%% context (default 75)")
         sp.add_argument("--critical-pct", type=float, default=CRITICAL_PCT, metavar="N",
                         help="critical at N%% context (default 90)")
+        if active:
+            sp.add_argument("--active-hours", type=float, default=core.ACTIVE_HOURS, metavar="N",
+                            help="only sessions written in the last N hours count as pressure (default 24)")
 
     sp = add("status", "show context and quota pressure for the sessions of a project")
     thresholds(sp)
@@ -80,14 +91,16 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--format", choices=("json", "md"), default="json")
     sp.add_argument("--out", metavar="FILE", help="write here (atomically) instead of stdout")
     sp.add_argument("--transcript", metavar="FILE", help="read a generic JSONL transcript instead of a harness store")
+    thresholds(sp, active=False)
 
     sp = add("handoff", "print what continues a session in another harness")
     sp.add_argument("source", metavar="SOURCE", help="harness name, session id or auto")
-    sp.add_argument("--to", required=True, metavar="TARGET", dest="target", help="one of: " + ", ".join(handoff.TARGETS))
+    sp.add_argument("--to", required=True, metavar="TARGET", dest="target", help="one of: " + ", ".join(adapters.ADAPTERS))
     sp.add_argument("--from-session", metavar="ID", help="a specific session id of SOURCE")
     sp.add_argument("--max-tokens", type=int, default=schema.DEFAULT_TOKENS, metavar="N")
     sp.add_argument("--format", choices=("prompt", "json", "cmd"), default="prompt")
     sp.add_argument("--clipboard", action="store_true", help="copy the prompt (pbcopy, wl-copy or xclip)")
+    thresholds(sp, active=False)
 
     sp = add("watch", "write .hcp/latest.json and .hcp/HANDOFF.md while a session is under pressure")
     thresholds(sp)
@@ -98,6 +111,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sp = add("inspect", "validate a checkpoint file and show its token cost", cwd=False)
     sp.add_argument("file", metavar="FILE", help="checkpoint JSON, or - for stdin")
+    sp.add_argument("--json", action="store_true", help='print {"valid", "errors", "tokens"} instead of text')
 
     add("schema", "print the checkpoint JSON Schema", cwd=False)
     add("guide", "print a short guide for agents", cwd=False)
@@ -108,9 +122,13 @@ def _out(text: str) -> None:
     sys.stdout.write(text)
 
 
+def _scrub(text: str) -> str:
+    return Scrubber(home=os.path.expanduser("~"))(text)
+
+
 def _err(text: str) -> None:
     try:
-        sys.stderr.write(text + "\n")
+        sys.stderr.write(_scrub(text) + "\n")
     except Exception:
         pass
 
@@ -125,6 +143,8 @@ def _cwd(a: argparse.Namespace) -> str:
 def _thresholds(a: argparse.Namespace) -> None:
     if not (0 < a.warn_pct < a.critical_pct <= 100):
         raise UsageError("need 0 < --warn-pct < --critical-pct <= 100 (got %g and %g)" % (a.warn_pct, a.critical_pct))
+    if "active_hours" in vars(a) and not a.active_hours > 0:
+        raise UsageError("--active-hours must be greater than 0 (got %g)" % a.active_hours)
 
 
 def _budget(n: int) -> None:
@@ -161,17 +181,20 @@ def cmd_status(a: argparse.Namespace) -> int:
     refs = core.sessions(cwd, a.harness, a.limit, errors)
     for e in errors:
         _err("hcp: store failed: " + e)
-    rows = core.status_rows(refs, a.warn_pct, a.critical_pct)
+    rows = core.status_rows(refs, a.warn_pct, a.critical_pct, a.active_hours)
     if a.json:
         _out(core.dump_json({"sessions": rows}))
     elif not rows:
-        _out("no sessions found%s\n" % ("" if a.all else " for %s (try --all)" % cwd))
+        _out(_scrub("no sessions found%s\n" % ("" if a.all else " for %s (try --all)" % cwd)))
     else:
         head = ["HARNESS", "SESSION", "AGE", "MODEL", "CONTEXT", "HEADROOM", "LEVEL", "NOTE"]
         body = [[r["harness"], r["session_id"][:8], _age(r["age_s"]), r["model"][:24] or "-",
                  "%.0f%%" % r["context_pct"] if r["context_pct"] is not None else "-",
-                 _human_tokens(r["headroom_tokens"]), r["level"], r["note"][:48]] for r in rows]
+                 _human_tokens(r["headroom_tokens"]),
+                 r["level"] + (" (stale)" if r["stale"] else ""), r["note"][:48]] for r in rows]
         _out(_table([head] + body))
+    if errors and not rows:
+        return 3
     return 1 if any(core.is_pressure(r) for r in rows) else 0
 
 
@@ -184,10 +207,12 @@ def _find_session(source: Optional[str], cwd: str):
         _err("hcp: no session found for %s; emitting a git-only checkpoint" % cwd)
         return None, cwd
     session = adapters.get(ref.harness).load(ref)
+    session.signals = core.live_signals(session.signals, ref.mtime, time.time())   # same expiry rule as status
     return session, (ref.cwd if ref.cwd and os.path.isdir(ref.cwd) else cwd)
 
 
-def _checkpoint(source: Optional[str], cwd: str, max_tokens: int, transcript: Optional[str] = None) -> dict:
+def _checkpoint(a: argparse.Namespace, source: Optional[str], cwd: str, transcript: Optional[str] = None) -> dict:
+    max_tokens = a.max_tokens
     if transcript:
         if not os.path.isfile(transcript):
             raise UsageError("--transcript %s is not a file" % transcript)
@@ -195,20 +220,23 @@ def _checkpoint(source: Optional[str], cwd: str, max_tokens: int, transcript: Op
     else:
         session, where = _find_session(source, cwd)
     try:
-        return envelope.build(session, where, max_tokens=max_tokens)
-    except ValueError as e:
-        raise UsageError("--max-tokens %d is too small: %s" % (max_tokens, e))
+        return envelope.build(session, where, max_tokens=max_tokens, warn_pct=a.warn_pct, critical_pct=a.critical_pct)
+    except envelope.SkeletonTooLarge as e:
+        if max_tokens < MIN_TOKENS:
+            raise UsageError("--max-tokens %d is too small: %s" % (max_tokens, e))
+        raise StoreFailed("the session's own fields do not fit %d tokens (%s); a value in its store is oversized" % (max_tokens, e))
 
 
 def cmd_checkpoint(a: argparse.Namespace) -> int:
     _budget(a.max_tokens)
+    _thresholds(a)
     if a.transcript and a.source:
         raise UsageError("give SOURCE or --transcript, not both")
-    cp = _checkpoint(a.source, _cwd(a), a.max_tokens, a.transcript)
+    cp = _checkpoint(a, a.source, _cwd(a), a.transcript)
     text = core.dump_json(cp) if a.format == "json" else envelope.render_md(cp).rstrip("\n") + "\n"
     if a.out:
         core.write_atomic(a.out, text)
-        _out("wrote %s (%d tokens)\n" % (a.out, tokens.count_json(cp)))
+        _out(_scrub("wrote %s (%d tokens)\n" % (a.out, tokens.count_json(cp))))
     else:
         _out(text)
     return 0
@@ -226,12 +254,36 @@ def _copy(text: str) -> bool:
     return False
 
 
+def _check_source(source: str, from_session: str, cwd: str) -> None:
+    """With --from-session, SOURCE must be auto, the harness of that session, or that session itself."""
+    key = source.strip()
+    if key.lower() == "auto":
+        return
+    ref = core.resolve(from_session, cwd)
+    if ref is None:
+        return
+    mod = adapters.get(key)
+    if mod is not None:
+        if mod.NAME != ref.harness:
+            raise UsageError("--from-session %s is a %s session, not %s" % (from_session, ref.harness, mod.NAME))
+        return
+    named = core.resolve(key, cwd)
+    if named is None:
+        raise UsageError("SOURCE %r is not a harness name (%s), a session id or auto" % (source, ", ".join(adapters.ADAPTERS)))
+    if (named.harness, named.session_id) != (ref.harness, ref.session_id):
+        raise UsageError("--from-session %s is not the session SOURCE %r names" % (from_session, source))
+
+
 def cmd_handoff(a: argparse.Namespace) -> int:
     _budget(a.max_tokens)
     target = handoff.target_name(a.target)
     if target is None:
-        raise UsageError("unknown target %r; valid targets: %s" % (a.target, ", ".join(handoff.TARGETS)))
-    cp = _checkpoint(a.from_session or a.source, _cwd(a), a.max_tokens)
+        raise UsageError("unknown target %r; valid targets: %s" % (a.target, ", ".join(adapters.ADAPTERS)))
+    _thresholds(a)
+    cwd = _cwd(a)
+    if a.from_session:
+        _check_source(a.source, a.from_session, cwd)
+    cp = _checkpoint(a, a.from_session or a.source, cwd)
     text = handoff.prompt(cp)
     argv = handoff.launch(target, text)
     if a.format == "prompt":
@@ -265,7 +317,11 @@ def cmd_watch(a: argparse.Namespace) -> int:
         _out(line + "\n")
         sys.stdout.flush()
 
-    return watch.run(_cwd(a), a.warn_pct, a.critical_pct, a.once, a.interval, a.duration, emit)
+    try:
+        return watch.run(_cwd(a), a.warn_pct, a.critical_pct, a.once, a.interval, a.duration, emit,
+                         active_hours=a.active_hours)
+    except core.UnsafePath as e:
+        raise StoreFailed("refusing to write: %s" % e)
 
 
 def _read_stdin() -> Optional[bytes]:
@@ -291,23 +347,38 @@ def cmd_inspect(a: argparse.Namespace) -> int:
         except OSError as e:
             _err("hcp: cannot read %s: %s" % (a.file, e.strerror or e))
             return 3
+    obj: object = None
+    errs: List[str] = []
     if len(raw) > MAX_STDIN:
-        _out("invalid: input is larger than %d bytes\n" % MAX_STDIN)
-        return 1
-    try:
-        obj = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError) as e:
-        _out("invalid: not JSON (%s)\n" % (str(e)[:80] or type(e).__name__))
-        return 1
+        errs = ["input is larger than %d bytes" % MAX_STDIN]
+    else:
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError) as e:
+            errs = ["not JSON (%s)" % (str(e)[:80] or type(e).__name__)]
+    if errs:
+        return _inspect_report(a, errs, 0, [], False, "invalid: " + errs[0])
     errs = validate.errors(obj)
-    total = tokens.count_json(obj)
-    lines = ["valid" if not errs else "invalid: %d error%s" % (len(errs), "" if len(errs) == 1 else "s")]
+    fields = validate.breakdown(obj) if isinstance(obj, dict) else []
+    head = "valid" if not errs else "invalid: %d error%s" % (len(errs), "" if len(errs) == 1 else "s")
+    return _inspect_report(a, errs, tokens.count_json(obj), fields, True, head)
+
+
+def _inspect_report(a: argparse.Namespace, errs: List[str], total: int, fields: List[tuple], parsed: bool, head: str) -> int:
+    over = total > schema.MAX_TOKENS
+    if a.json:
+        doc = {"valid": not errs, "errors": [e[:200] for e in errs[:MAX_JSON_ERRORS]],
+               "tokens": {"total": total, "limit": schema.MAX_TOKENS, "fields": dict(fields)}}
+        _out(core.dump_json(doc))
+        return 1 if errs or over else 0
+    if not parsed:
+        _out(head + "\n")
+        return 1
+    lines = [head]
     lines += ["  " + e[:200] for e in errs[:MAX_ERRORS_SHOWN]]
     if len(errs) > MAX_ERRORS_SHOWN:
         lines.append("  ... %d more" % (len(errs) - MAX_ERRORS_SHOWN))
-    if isinstance(obj, dict):
-        lines += ["%-28s %5d" % (k[:28], n) for k, n in validate.breakdown(obj)]
-    over = total > schema.MAX_TOKENS
+    lines += ["%-28s %5d" % (k[:28], n) for k, n in fields]
     lines.append("total %d / %d tokens%s" % (total, schema.MAX_TOKENS, " (over budget)" if over else ""))
     _out("\n".join(lines) + "\n")
     return 1 if errs or over else 0
@@ -337,6 +408,14 @@ def _run(argv: Optional[List[str]]) -> int:
     except NoSession as e:
         _err("hcp %s: %s" % (a.cmd, e))
         return 1
+    except core.AmbiguousSession as e:
+        shown = "\n".join("  %s %s" % (r.harness, r.session_id) for r in e.candidates[:MAX_CANDIDATES])
+        more = "\n  ... %d more" % (len(e.candidates) - MAX_CANDIDATES) if len(e.candidates) > MAX_CANDIDATES else ""
+        _err("hcp %s: %s\n%s%s\nGive more of the id." % (a.cmd, e, shown, more))
+        return 2
+    except StoreFailed as e:
+        _err("hcp %s: %s" % (a.cmd, e))
+        return 3
 
 
 def _quiet_stdout() -> None:

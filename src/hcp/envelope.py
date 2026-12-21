@@ -12,7 +12,7 @@ import re
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from hcp import SCHEMA_ID, gitinfo, schema, tokens
-from hcp.model import WANT, Event, Session, fold
+from hcp.model import CRITICAL_PCT, WANT, WARN_PCT, Event, Session, fold
 from hcp.scrub import Scrubber
 
 SCRUB_LIMIT = 2000        # longer strings are cut before scrubbing so a 1 MB tool output costs nothing
@@ -20,6 +20,7 @@ HARD_STR = 400            # schema maxLength for every free-text field
 FORWARD = re.compile(r"\b(next|then i['’]ll|i['’]ll|i will|todo|remaining|still need)\b", re.I)
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 HARNESS_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+MARKER = re.compile(r"\[REDACTED:[a-z_]+\]")
 FRACTION = re.compile(r"\.\d+(?=Z|[+-]\d\d:?\d\d$)")
 # The full internal shape. An emitted envelope omits every optional field whose value is empty
 # (None, "", [], {}, False or 0), so the budget is spent on data, not on keys.
@@ -34,8 +35,8 @@ CAPS = {"recent_intents": WANT["user"], "files_touched": WANT["edit"],
         "recent_commands_or_errors": WANT["command"] + WANT["error"], "open_blockers": 8, "dirty_files": gitinfo.MAX_DIRTY}
 
 
-def _norm(cmd: str) -> str:
-    return " ".join(cmd.split())
+class SkeletonTooLarge(ValueError):
+    """The fields that cannot be cut (ids, harness name, counts) alone exceed the token budget."""
 
 
 def _roots(repo_root: str, *cwds: str) -> List[str]:
@@ -76,7 +77,7 @@ def _commands(events: List[Event]) -> List[dict]:
         if e.kind == "command":
             item = {"cmd": fold(e.text)}
             if e.ok is not None:
-                item["ok"] = e.ok   # absent: no result was seen
+                item["ok"] = e.ok
             if e.ok is False and e.detail:
                 item["error"] = fold(e.detail)
             out.append(item)
@@ -96,12 +97,12 @@ def _dead_ends(events: List[Event]) -> List[Tuple[str, str]]:
     errors: List[int] = []
     for i, e in enumerate(events):
         if e.kind == "command" and e.ok is not None:
-            (last_ok if e.ok else last_fail)[_norm(e.text)] = i
+            (last_ok if e.ok else last_fail)[fold(e.text)] = i
         elif e.kind == "error":
             errors.append(i)
     newest_ok = max(last_ok.values(), default=-1)
     open_ = [i for key, i in last_fail.items() if i > last_ok.get(key, -1)] + [i for i in errors if i > newest_ok]
-    return [(_norm(events[i].text) if events[i].kind == "command" else "(error)",
+    return [(fold(events[i].text) if events[i].kind == "command" else "(error)",
              fold(events[i].detail if events[i].kind == "command" else events[i].text)) for i in sorted(open_, reverse=True)]
 
 
@@ -133,11 +134,11 @@ def _next_action(events: List[Event], dead_ends: List[Tuple[str, str]]) -> str:
     return "Continue: " + ask if ask else ""
 
 
-def _pressure(session: Optional[Session]) -> dict:
+def _pressure(session: Optional[Session], warn_pct: float, critical_pct: float) -> dict:
     sig = session.signals if session else None
     if sig is None:
         return dict(EMPTY["pressure"])
-    return {"level": sig.level(), "context_pct": sig.context_pct, "quota_used_pct": sig.quota_used_pct, "note": fold(sig.rate_limit_note) if sig.rate_limited else "",
+    return {"level": sig.level(warn_pct, critical_pct), "context_pct": sig.context_pct, "quota_used_pct": sig.quota_used_pct, "note": fold(sig.rate_limit_note) if sig.rate_limited else "",
             "resets_at": sig.resets_at}
 
 
@@ -146,10 +147,10 @@ def _harness(session: Optional[Session]) -> str:
     return name if HARNESS_NAME.match(name) else "generic"
 
 
-def _assemble(session: Optional[Session], cwd: str) -> dict:
+def _assemble(session: Optional[Session], cwd: str, warn_pct: float, critical_pct: float) -> dict:
     where = cwd or (session.ref.cwd if session else "")
     snap = gitinfo.snapshot(where)
-    root = snap["repo_root"] or (os.path.abspath(where) if where else "")   # outside a repo: the working directory
+    root = snap["repo_root"] or (os.path.abspath(where) if where else "")
     roots = _roots(root, where, session.ref.cwd if session else "")
     events = [e for e in (session.events if session else []) if e.text]
     texts = lambda kind: [fold(e.text) for e in events if e.kind == kind]  # noqa: E731
@@ -169,7 +170,7 @@ def _assemble(session: Optional[Session], cwd: str) -> dict:
         "head_sha": snap["head_sha"][:8],
         "dirty_files": list(snap["dirty_files"]),
         "diff_stat": snap["diff_stat"],
-        "pressure": _pressure(session),
+        "pressure": _pressure(session, warn_pct, critical_pct),
         "recent_intents": texts("user"),
         "last_assistant_state": (texts("assistant") or [""])[-1],
         "files_touched": [_relative(p, roots) for p in edits],
@@ -202,14 +203,23 @@ def _slots(cp: dict) -> Iterator[Slot]:
                 yield item, key, False
 
 
+def _cut_text(s: str, limit: int, left: bool) -> str:
+    """`s` cut to `limit` characters with an ellipsis, from the right (or from the left for paths).
+    A redaction marker is dropped whole rather than cut in two."""
+    at = limit - 1 if not left else len(s) - (limit - 1)
+    for m in MARKER.finditer(s):
+        if m.start() < at < m.end():
+            at = m.end() if left else m.start()
+    return "…" + s[at:].lstrip() if left else s[:at].rstrip() + "…"
+
+
 def _cut(limit: int) -> Step:
     def step(cp: dict) -> bool:
         over = [(len(c[k]), c, k, left) for c, k, left in _slots(cp) if len(c[k]) > limit]
         if not over:
             return False
         _, container, key, left = max(over, key=lambda o: o[0])
-        s = container[key]
-        container[key] = "…" + s[-(limit - 1):].lstrip() if left else s[: limit - 1].rstrip() + "…"
+        container[key] = _cut_text(container[key], limit, left)
         return True
     return step
 
@@ -319,7 +329,7 @@ def _fit(cp: dict, max_tokens: int) -> None:
         provenance["dropped"] += _run(step, cp, need)
         if fits(cp):
             return
-    raise ValueError("the checkpoint skeleton alone needs %d tokens, over the %d budget" % (tokens.count_json(compact(cp)), max_tokens))
+    raise SkeletonTooLarge("the checkpoint skeleton alone needs %d tokens, over the %d budget" % (tokens.count_json(compact(cp)), max_tokens))
 
 
 def _cap(cp: dict) -> None:
@@ -335,10 +345,11 @@ def _applied(step: Step, cp: dict, units: int) -> dict:
     return trial
 
 
-def build(session: Optional[Session], cwd: str, *, max_tokens: int = schema.DEFAULT_TOKENS) -> dict:
+def build(session: Optional[Session], cwd: str, *, max_tokens: int = schema.DEFAULT_TOKENS,
+          warn_pct: float = WARN_PCT, critical_pct: float = CRITICAL_PCT) -> dict:
     """A scrubbed envelope valid against `schema.SCHEMA`, at most `max_tokens` (capped at 500) by `tokens.count_json`."""
     scrubber = Scrubber(home=os.path.expanduser("~"))
-    cp = _assemble(session, cwd)
+    cp = _assemble(session, cwd, warn_pct, critical_pct)
     _cap(cp)
     _run(_cut(SCRUB_LIMIT), cp, 1 << 30)
     cp = scrubber.walk(cp)

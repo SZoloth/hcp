@@ -34,6 +34,33 @@ LEAKS = [
     ("secret", "client_secret: Zm9vYmFyYmF6MTIz", "Zm9vYmFyYmF6MTIz"),
     ("secret", 'esc \\"auth_token\\": \\"tok_live_51Habcdef\\"', "tok_live_51Habcdef"),
     ("secret", "DB_PASSWORD='p@ssw0rd!'", "p@ssw0rd"),
+    ("secret", "PASSWORD=abc12", "abc12"),
+    ("secret", "export DB_PASS_TOKEN=a1b2", "a1b2"),
+    ("aws_secret", "aws_secret_access_key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"),
+    ("aws_secret", "AWS_SECRET_ACCESS_KEY = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"),
+    ("aws_secret", "AWS_SECRET_ACCESS_KEY: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"),
+    ("slack_token", "xapp-1-A0123456789-1234567890123-abcdef0123456789abcdef", "xapp-1-A0123"),
+    ("slack_webhook", "curl -X POST https://hooks.slack.com/services/" + "T00000000/B00000000/" + "X" * 24, "T00000000"),
+    ("basic_auth", 'curl -H "Authorization: Basic YWRtaW46aHVudGVyMjAyNg==" https://api.x.io', "YWRtaW46"),
+    ("basic_auth", "authorization: basic QWxhZGRpbjpvcGVuIHNlc2FtZQ", "QWxhZGRpbjpvcGVu"),
+    ("cli_password", "curl -u admin:Hunter2Hunter2 https://api.x.io/v1", "Hunter2Hunter2"),
+    ("cli_password", "curl -sS --user svc:pa55w0rd https://api.x.io/v1", "pa55w0rd"),
+    ("cli_password", "curl --user='svc:pa55 w0rd' https://x.io", "pa55 w0rd"),
+    ("cli_password", "mysql --host db --password Hunter2xyz -u root", "Hunter2xyz"),
+    ("cli_password", "tool --password=Hunter2xyz run", "Hunter2xyz"),
+    ("cli_password", "tool --password 'two words' run", "two words"),
+    ("cli_password", "mysql -u root -pHunter2xyz mydb", "Hunter2xyz"),
+    ("stripe_key", "sk_live_" + "51HqLyjWDarjtT1zdp7dcXYZ", "51HqLyjWDarjtT1z"),
+    ("stripe_key", "sk_test_" + "4eC39HqLyjWDarjtT1zdp7dc", "4eC39HqLyjW"),
+    ("stripe_key", "rk_live_" + "4eC39HqLyjWDarjtT1zdp7dc", "4eC39HqLyjW"),
+    ("gitlab_token", "glpat-" + "xY7aB9cD1eF3gH5iJ7kL", "glpat-xY7a"),
+    ("npm_token", "//registry.npmjs.org/:_authToken=npm_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5", "npm_aB3d"),
+    ("huggingface_token", "HF hf_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3x", "hf_aB3d"),
+    ("google_oauth", "token ya29." + "a0AfH6SMBx3j7Q9kLmN0pQrStUvWxYz1234567890", "ya29.a0AfH6"),
+    ("url_password", "postgres://app:p@ss1234@db.internal:5432/x", "ss1234"),
+    ("jwt", "cut eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZUBleC5jb20iLCJyb2xlIjoiYWRtaW4ifQ end", "eyJzdWIiOiJhbGljZUBleC5jb20i"),
+    ("jwt", "cut eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZUBleC5jb20iLCJyb2xlIjoiYWRt…", "eyJzdWIiOiJhbGljZUBleC5jb20i"),
+    ("jwt", "cut eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZUBleC5jb20iLCJyb2xlIjoiYWRtaW4ifQ.", "eyJzdWIiOiJhbGljZUBleC5jb20i"),
 ]
 
 # Text that looks a little like a secret but is ordinary and must come through byte for byte.
@@ -59,6 +86,20 @@ CLEAN = [
     "eyJ is how base64 JSON starts",
     "sk-learn and sk-ant and ask-me-anything-about-everything",
     "-----BEGIN is how a PEM block starts",
+    "PASSWORD=$DB_PASS and PASSWORD=${DB_PASS} and password=<your-password> and secret=*** and token=xxxx",
+    "secret=true and password=none and max_tokens=100 and token_count=1024",
+    "aws secret access key rotation, aws_secret_access_key is required, AWS_SECRET_ACCESS_KEY=$KEY",
+    "Authorization: Basic Authentication and authorization: basic realm and Authorization: Basic",
+    "see https://hooks.slack.com/services and https://slack.com/help/articles/hooks and xapp- prefix",
+    "pk_live_" + "51HqLyjWDarjtT1zdp7dcXYZ is public, sk_live_short and rk_test_",
+    "glpat-short, npm_config_cache, npm_package_name_x, hf_hub_download, hf_short, ya29.short",
+    "curl -u $USER:$PASS https://x.io and git push -u origin main and docker run -u 1000:1000 img",
+    "curl -u admin:$PASSWORD https://x.io and curl -u admin https://x.io and curl --user-agent x https://x.io",
+    "tool --password-stdin and tool --password-file ./pw and tool --password $PW and tool --password --next",
+    "mysql -u root -p mydb and ssh -p 8080 host and docker run -p 8080:80 nginx and nc -p8080 host",
+    "docker run --name mysql -p3306:3306 mysql:8 and mysql -h db -P3306",
+    "a.b.c and eyJ is how base64 JSON starts and eyJhbGciOiJIUzI1NiJ9 alone and x.eyJ.y",
+    "http://host:8080/path?e=a&n=b#x@y and http://host:8080/a@b and https://example.com:443/x and ssh://git@host:2222/r",
     "ghp is short and ghp_short",
     "~/projects/hcp and ~ and /Users and /home",
     "{\"recent_intents\":[\"fix it\"],\"next_action\":\"Continue: ship\"}",
@@ -86,6 +127,17 @@ class Leaks(unittest.TestCase):
         self.assertEqual(out, "postgres://app:[REDACTED:url_password]@db.internal:5432/prod")
         out = Scrubber()('{"password": "correct-horse-9", "user": "bob"}')
         self.assertEqual(out, '{"password": "[REDACTED:secret]", "user": "bob"}')
+
+    def test_url_password_with_an_at_sign_keeps_only_the_host(self):
+        out = Scrubber()("postgres://app:p@ss@w0rd!@db.internal:5432/x and mail bob@corp.example.com")
+        self.assertEqual(out, "postgres://app:[REDACTED:url_password]@db.internal:5432/x and mail [REDACTED:email]")
+
+    def test_cli_secrets_keep_the_command_around_them(self):
+        s = Scrubber()
+        self.assertEqual(s("curl -u admin:Hunter2Hunter2 -s https://api.x.io"), "curl -u [REDACTED:cli_password] -s https://api.x.io")
+        self.assertEqual(s("tool --password=Hunter2xyz --verbose"), "tool --password=[REDACTED:cli_password] --verbose")
+        self.assertEqual(s("mysql -u root -pHunter2xyz mydb"), "mysql -u root -p[REDACTED:cli_password] mydb")
+        self.assertEqual(s('curl -H "Authorization: Basic YWRtaW46aHVudGVy" x'), 'curl -H "Authorization: Basic [REDACTED:basic_auth]" x')
 
     def test_each_match_counts_once(self):
         s = Scrubber()

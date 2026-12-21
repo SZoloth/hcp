@@ -10,8 +10,9 @@ import os
 import re
 from typing import Any, Callable, List, NamedTuple, Optional, Pattern
 
+_KEY_PREFIXES = r"sk-|sk_|rk_|gh[pousr]_|github_pat_|xox|xapp-|AKIA|ASIA|AIza|eyJ|glpat-|npm_|hf_|ya29\."
 _TOKEN_TAIL = (
-    r"(?:(?:\r?\n[ \t]*|[ \t])(?!(?:sk-|gh[pousr]_|github_pat_|xox|AKIA|ASIA|AIza|eyJ))"
+    r"(?:(?:\r?\n[ \t]*|[ \t])(?!(?:" + _KEY_PREFIXES + r"))"
     r"(?=[A-Za-z0-9_-]*[0-9A-Z])[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-]))*"
 )  # a key wrapped onto the next line, or folded to "key tail" by whitespace collapsing
 _NOT_REDACTED = r"(?!\[?REDACTED)"
@@ -25,19 +26,55 @@ class Rule(NamedTuple):
     accept: Optional[Callable[["re.Match[str]"], bool]] = None
 
 
+_WORDS = frozenset(("true", "false", "null", "none", "nil", "undefined", "yes", "no", "on", "off"))
+_ENV_START = "$<{[(%"
+
+
+def _placeholder(val: str) -> bool:
+    """A value that stands for a secret instead of being one: a variable reference, `***`, `xxxx`, `true`."""
+    v = val.strip("\"'").lower()
+    return not v or v[0] in _ENV_START or v in _WORDS or len(set(v)) == 1
+
+
 def _looks_secret(m: "re.Match[str]") -> bool:
-    """Generic assignments: `=` always counts; `:` needs a value that is not a plain word."""
+    """Generic assignments: `=` always counts; `:` needs a longer value that is not a plain word."""
     val = m.group("val")
     if m.group("kw").lower().startswith("token") and val.replace(".", "").isdigit():
         return False
+    if _placeholder(val):
+        return False
     if m.group("sep") == "=":
         return True
-    return len(val) >= 16 or any(c.isdigit() for c in val) or any(not (c.isalnum() or c in "-_") for c in val)
+    return len(val) >= 6 and (len(val) >= 16 or any(c.isdigit() for c in val) or any(not (c.isalnum() or c in "-_") for c in val))
+
+
+def _argument_secret(m: "re.Match[str]") -> bool:
+    val = m.group("val").strip("\"'\\")
+    return not _placeholder(val) and not val.startswith("-")
+
+
+def _credential_pair(m: "re.Match[str]") -> bool:
+    """`user:password` where the password is not a variable reference."""
+    user, sep, pw = m.group("val").strip("\"'\\").partition(":")
+    return bool(sep) and bool(pw) and not _placeholder(pw)
+
+
+def _port_mapping(m: "re.Match[str]") -> bool:
+    return re.fullmatch(r"\d{1,5}(?::\d{1,5})?", m.group("val")) is None
+
+
+def _encoded(m: "re.Match[str]") -> bool:
+    """Base64 of `user:password` has a digit, padding, or several capitals; the word "Authentication" has none."""
+    val = m.group("val")
+    return bool(re.search(r"[0-9+/=]", val)) or sum(c.isupper() for c in val) >= 2
 
 
 def _rule(name: str, pattern: str, flags: int = 0, accept=None) -> Rule:
     return Rule(name, re.compile(pattern, flags), accept)
 
+
+_ARG = r"(?:\\?\"[^\"\\\n]*\\?\"|'[^'\n]*'|[^\s\"'\\]+)"   # one shell word, quoted or not
+_SAME_COMMAND = r"[^\n|;&]*?"
 
 RULES: List[Rule] = [
     _rule("private_key", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----", re.S),
@@ -45,21 +82,39 @@ RULES: List[Rule] = [
     _rule("anthropic_key", r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{8,}" + _TOKEN_TAIL),
     _rule("openai_key", r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{16,}" + _TOKEN_TAIL),
     _rule("openai_key", r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}" + _TOKEN_TAIL),
+    _rule("stripe_key", r"(?<![A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}" + _TOKEN_TAIL),
     _rule("google_key", r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35,}" + _TOKEN_TAIL),
+    _rule("google_oauth", r"(?<![A-Za-z0-9])ya29\.[A-Za-z0-9_-]{20,}" + _TOKEN_TAIL),
     _rule("github_token", r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255})" + _TOKEN_TAIL),
+    _rule("gitlab_token", r"(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}" + _TOKEN_TAIL),
+    _rule("npm_token", r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}" + _TOKEN_TAIL),
+    _rule("huggingface_token", r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}" + _TOKEN_TAIL),
     _rule("aws_access_key", r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])"),
-    _rule("aws_secret", r"(?P<keep>aws_?secret_?access_?key\\?[\"']?\s*[:=]\s*\\?[\"']?)" + _NOT_REDACTED + r"[A-Za-z0-9/+=]{40,}", re.I),
-    _rule("slack_token", r"(?<![A-Za-z0-9])xox[abpors]-[A-Za-z0-9-]{10,}" + _TOKEN_TAIL),
+    _rule("aws_secret",
+          r"(?P<keep>aws[_ -]?secret[_ -]?(?:access[_ -]?)?key\\?[\"']?(?:\s*[:=]\s*|\s+)\\?[\"']?)" + _NOT_REDACTED
+          + r"(?=[A-Za-z0-9/+=]*(?-i:[0-9A-Z/+]))[A-Za-z0-9/+=]{20,}", re.I),
+    _rule("slack_token", r"(?<![A-Za-z0-9])(?:xox[abpors]|xapp)-[A-Za-z0-9-]{10,}" + _TOKEN_TAIL),
+    _rule("slack_webhook", r"https?://hooks\.slack\.com/(?:services|triggers|workflows)/[A-Za-z0-9/_-]{8,}"),
+    _rule("basic_auth", r"(?P<keep>\bauthorization\\?[\"']?\s*[:=]\s*\\?[\"']?basic\s+)(?P<val>[A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])",
+          re.I, _encoded),
     _rule("bearer", r"(?P<keep>\b(?i:bearer)\s+)(?=[A-Za-z0-9._~+/=-]*[0-9A-Z._/+=])[A-Za-z0-9._~+/=-]{16,}"),
-    _rule("jwt", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"),
-    _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:)" + _NOT_REDACTED + r"[^\s@/]+(?=@)"),
+    # header and payload alone are enough to leak the claims: a JWT cut before its signature still counts
+    _rule("jwt", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?…?"),
+    # the password may hold "@"; the userinfo ends at the last "@" before the host
+    _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:)" + _NOT_REDACTED + r"[^\s/?#]+(?=@)"),
+    _rule("cli_password", r"(?P<keep>\bcurl\b" + _SAME_COMMAND + r"\s(?:-u|--user)(?:\s+|=))" + _NOT_REDACTED
+          + r"(?P<val>" + _ARG + ")", 0, _credential_pair),
+    _rule("cli_password", r"(?P<keep>(?<![\w-])--(?:password|passwd|pwd)(?:=|[ \t]+))" + _NOT_REDACTED
+          + r"(?P<val>" + _ARG + ")", 0, _argument_secret),
+    _rule("cli_password", r"(?P<keep>\b(?:mysql(?:admin|dump|check|import|show|slap)?|mariadb(?:-[a-z]+)?)\b" + _SAME_COMMAND + r"\s-p)"
+          + _NOT_REDACTED + r"(?P<val>[^\s\"'\\-][^\s\"'\\]*)", 0, _port_mapping),
     _rule("email", r"(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])(?!:[A-Za-z0-9_~./-])"),
     _rule(
         "secret",
         r"(?P<keep>(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*"
         r"(?P<kw>api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|secret|token|passw(?:or)?d|credential)s?"
         r"[A-Za-z0-9_.-]*\\?[\"']?\s*(?P<sep>[:=])\s*\\?[\"']?)"
-        r"(?P<val>" + _NOT_REDACTED + _ENV_REF_START + r"(?![^\s\"',;&\\]*\()" + _VALUE + r"{6,})",
+        r"(?P<val>" + _NOT_REDACTED + _ENV_REF_START + r"(?![^\s\"',;&\\]*\()" + _VALUE + r"{3,})",
         re.I,
         _looks_secret,
     ),

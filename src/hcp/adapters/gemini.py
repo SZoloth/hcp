@@ -10,11 +10,14 @@ import hashlib
 import json
 import os
 import re
+from collections import OrderedDict
+from dataclasses import replace
 from typing import List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters.generic import RATE_LIMIT, env_window, first_line, text_of, user_text
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, first_line,
+                                  session_files, text_of, user_text)
+from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
 
 NAME = "gemini"
 LABEL = "Gemini CLI"
@@ -30,6 +33,8 @@ _SESSION_ID = re.compile(rb'"sessionId"\s*:\s*"([^"\\]+)"')
 _EXIT_CODE = re.compile(r"Exit Code:\s*(-?\d+)")
 _REFERENCED = "--- Content from referenced files ---"
 _RESULT_CAP = 4000
+_CACHE_SIZE = 32
+_json_cache: "OrderedDict[tuple, Session]" = OrderedDict()
 
 
 def root() -> str:
@@ -72,18 +77,7 @@ def _projects(cwd: Optional[str]) -> List[Tuple[str, str]]:
 
 
 def _chat_files(project: str) -> List[Tuple[float, str]]:
-    out = []
-    try:
-        with os.scandir(os.path.join(project, "chats")) as it:
-            for e in it:
-                if e.name.startswith("session-") and e.name.endswith((".json", ".jsonl")) and e.is_file():
-                    try:
-                        out.append((e.stat().st_mtime, e.path))
-                    except OSError:
-                        continue
-    except OSError:
-        pass
-    return out
+    return session_files(os.path.join(project, "chats"), (".json", ".jsonl"), "session-")
 
 
 def _stem(path: str) -> str:
@@ -101,11 +95,18 @@ def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
         for mtime, path in _chat_files(project):
             found.append((mtime, path, pcwd))
     found.sort(reverse=True)
-    return [Ref(NAME, _session_id(p), p, c, m) for m, p, c in found[:limit]]
+    refs = []
+    for mtime, path, pcwd in found:
+        sid = _session_id(path)
+        if safe_id(sid):
+            refs.append(Ref(NAME, sid, path, pcwd, mtime))
+            if len(refs) >= limit:
+                break
+    return refs
 
 
 def by_id(session_id: str) -> Optional[Ref]:
-    if not session_id:
+    if not safe_id(session_id):
         return None
     everything = []
     for project, pcwd in _projects(None):
@@ -118,10 +119,6 @@ def by_id(session_id: str) -> Optional[Ref]:
         if _session_id(path) == session_id or _stem(path) == session_id:
             return Ref(NAME, session_id, path, pcwd, mtime)
     return None
-
-
-def _int(v: object) -> int:
-    return v if isinstance(v, int) and not isinstance(v, bool) else 0
 
 
 def _strings(obj: object, out: List[str], depth: int = 0) -> None:
@@ -190,7 +187,7 @@ class _Scan:
             self.model = m["model"]
         tokens = m.get("tokens")
         if self.ctx is None and isinstance(tokens, dict):
-            total = _int(tokens.get("input")) + _int(tokens.get("output"))
+            total = as_int(tokens.get("input")) + as_int(tokens.get("output"))
             if total:
                 self.ctx = total
         calls = m.get("toolCalls")
@@ -245,7 +242,7 @@ class _Scan:
 def _finish(ref: Ref, scan: _Scan, scanned: int, truncated: bool) -> Session:
     sig = Signals(
         context_tokens=scan.ctx,
-        context_window=env_window() or DEFAULT_WINDOW,
+        context_window=context_window_override() or DEFAULT_WINDOW,
         rate_limited=scan.limited,
         rate_limit_note=scan.note,
     )
@@ -260,22 +257,44 @@ def _finish(ref: Ref, scan: _Scan, scanned: int, truncated: bool) -> Session:
     )
 
 
+def _feed(scan: _Scan, m: object, stats: Optional[tail.TailStats] = None) -> None:
+    if not isinstance(m, dict):
+        return
+    try:
+        scan.feed(m)
+    except HOSTILE:
+        if stats is not None:
+            stats.bad_json += 1
+
+
+def _cache_key(ref: Ref, budget: int, want: Optional[dict], st: os.stat_result) -> tuple:
+    return (ref.path, st.st_size, st.st_mtime_ns, budget, None if want is None else tuple(sorted(want.items())))
+
+
 def _load_json(ref: Ref, budget: int, want: Optional[dict]) -> Session:
+    st = os.stat(ref.path)
+    key = _cache_key(ref, budget, want, st)
+    hit = _json_cache.get(key)
+    if hit is not None:
+        _json_cache.move_to_end(key)
+        return replace(hit, ref=ref, signals=replace(hit.signals), events=list(hit.events))
     scan = _Scan(want)
-    size = os.path.getsize(ref.path)
-    if size > budget:
+    if st.st_size > budget:
         return _finish(ref, scan, 0, True)
     with open(ref.path, "rb") as f:
         data = json.loads(f.read().decode("utf-8", errors="replace"))
     messages = data.get("messages") if isinstance(data, dict) else None
     for m in reversed(messages if isinstance(messages, list) else []):
-        if isinstance(m, dict):
-            scan.feed(m)
-            if scan.done:
-                break
+        _feed(scan, m)
+        if scan.done:
+            break
     if isinstance(data, dict) and not scan.last_active and isinstance(data.get("lastUpdated"), str):
         scan.last_active = data["lastUpdated"]
-    return _finish(ref, scan, size, False)
+    out = _finish(ref, scan, st.st_size, False)
+    _json_cache[key] = out
+    while len(_json_cache) > _CACHE_SIZE:
+        _json_cache.popitem(last=False)
+    return replace(out, signals=replace(out.signals), events=list(out.events))
 
 
 def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
@@ -292,10 +311,9 @@ def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
         if isinstance(patch, dict):
             msgs = patch.get("messages")
             for m in reversed(msgs if isinstance(msgs, list) else []):
-                if isinstance(m, dict):
-                    scan.feed(m)
+                _feed(scan, m, stats)
         elif rec.get("type") in KINDS:
-            scan.feed(rec)
+            _feed(scan, rec, stats)
         if scan.done:
             broke = True
             break
@@ -306,7 +324,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     loader = _load_json if ref.path.endswith(".json") else _load_jsonl
     try:
         return loader(ref, budget, want)
-    except (OSError, ValueError, RecursionError):
+    except (OSError,) + HOSTILE:
         return _finish(ref, _Scan(want), 0, False)
 
 

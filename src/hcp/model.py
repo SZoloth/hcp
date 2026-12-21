@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from typing import List, Optional
 
 # A pressure level, from calm to blocked. Order matters: consumers compare indexes.
@@ -10,14 +11,14 @@ LEVELS = ("unknown", "ok", "warn", "critical", "rate_limited")
 WARN_PCT = 75.0
 CRITICAL_PCT = 90.0
 
-# Event kinds in a normalized session slice, and how many of each a checkpoint keeps (newest first).
-WANT = {
-    "user": 6,        # what the human asked, harness noise removed
-    "assistant": 3,   # what the agent last said
-    "command": 12,    # shell commands with outcome
-    "edit": 20,       # files the agent wrote
-    "error": 4,       # tool or API errors not tied to a command
-}
+# Newest events kept per kind (SPEC section 3.4).
+WANT = {"user": 6, "assistant": 3, "command": 12, "edit": 20, "error": 4}
+
+# A session id that may reach an argv or a filename: no leading "-" or ".", no separators.
+SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+
+# C0 and C1 controls that str.split() does not already treat as whitespace.
+_CONTROL = re.compile("[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f]")
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,10 @@ class Collector:
     def add(self, ev: Event) -> None:
         if not ev.text or self._n.get(ev.kind, 0) >= self.want.get(ev.kind, 0):
             return
+        if _CONTROL.search(ev.text) or _CONTROL.search(ev.detail):
+            ev = replace(ev, text=_CONTROL.sub("", ev.text), detail=_CONTROL.sub("", ev.detail))
+            if not ev.text:
+                return
         self._n[ev.kind] += 1
         self._rev.append(ev)
 
@@ -131,9 +136,26 @@ def home() -> str:
     return os.path.expanduser("~")
 
 
+def safe_id(session_id: object) -> bool:
+    return isinstance(session_id, str) and SAFE_ID.match(session_id) is not None
+
+
+_TAIL_FRACTION = 0.4
+
+
 def fold(text: object, limit: int = 0) -> str:
-    """Collapse whitespace; cut to `limit` characters with an ellipsis when limit > 0."""
-    s = " ".join(str(text or "").split())
-    if limit and len(s) > limit:
-        return s[: max(0, limit - 1)].rstrip() + "…"
-    return s
+    """Drop control characters, collapse whitespace, and cut to `limit` characters with an ellipsis.
+
+    A cut falls on a word boundary when one lies in the last 40% of `limit`, so a token is never
+    split in two.
+    """
+    s = " ".join(_CONTROL.sub("", str(text or "")).split())
+    if not limit or len(s) <= limit:
+        return s
+    cut = max(0, limit - 1)
+    head = s[:cut]
+    if s[cut] != " ":
+        space = head.rfind(" ")
+        if space >= cut - int(limit * _TAIL_FRACTION):
+            head = head[:space]
+    return head.rstrip() + "…"

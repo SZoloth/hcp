@@ -1,0 +1,101 @@
+"""Helpers the adapters share."""
+from __future__ import annotations
+
+import json
+import os
+import re
+from datetime import datetime, timezone
+from typing import List, Optional, Tuple, Union
+
+from hcp.model import env_path, fold
+
+# What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
+HOSTILE = (TypeError, AttributeError, ValueError, KeyError, RecursionError)
+
+USER_NOISE = ("<", "Caveat:", "This session is being continued", "[Request interrupted", "# AGENTS.md instructions")
+RATE_LIMIT = re.compile(r"\b429\b|RESOURCE_EXHAUSTED|quota|rate[\s_-]?limit|too many requests", re.I)
+TEXT_TYPES = (None, "text", "input_text", "output_text")
+
+
+def text_of(content: object) -> str:
+    """The visible text of a message `content`: a string, a {text} part, or a list of those."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        content = [content]
+    if not isinstance(content, list):
+        return ""
+    out = []
+    for part in content:
+        if isinstance(part, str):
+            out.append(part)
+        elif isinstance(part, dict) and part.get("type") in TEXT_TYPES and isinstance(part.get("text"), str):
+            out.append(part["text"])
+    return "\n".join(t for t in out if t)
+
+
+def user_text(text: str) -> str:
+    """What the human typed, folded to 280 characters; "" when `text` is empty or harness-injected."""
+    t = (text or "").strip()
+    if not t or t.startswith(USER_NOISE):
+        return ""
+    return fold(t, 280)
+
+
+def first_line(text: object, limit: int = 160) -> str:
+    for line in str(text or "").splitlines():
+        if line.strip():
+            return fold(line, limit)
+    return ""
+
+
+def as_int(v: object) -> int:
+    """`v` when it is a real integer (not a bool), else 0."""
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+def context_window_override() -> Optional[int]:
+    """HCP_CONTEXT_WINDOW as a positive integer, or None when unset or invalid."""
+    raw = env_path("HCP_CONTEXT_WINDOW")
+    try:
+        n = int(raw) if raw else 0
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+def unquote_json(raw: Union[bytes, str]) -> str:
+    """The text of a JSON string body (the bytes between its quotes), "" when it does not decode."""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    try:
+        return json.loads('"' + raw + '"')
+    except ValueError:
+        return ""
+
+
+def iso_ms(ms: object) -> str:
+    """Epoch milliseconds as an ISO 8601 UTC string, "" when not a usable number."""
+    if isinstance(ms, bool) or not isinstance(ms, (int, float)):
+        return ""
+    try:
+        dt = datetime.fromtimestamp(ms / 1000.0, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return ""
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def session_files(directory: str, suffixes: Tuple[str, ...] = (".jsonl",), prefix: str = "") -> List[Tuple[float, str]]:
+    """(mtime, path) for each regular file in `directory` named `prefix`*`suffixes`; [] when unreadable."""
+    out: List[Tuple[float, str]] = []
+    try:
+        with os.scandir(directory) as it:
+            for e in it:
+                if e.name.startswith(prefix) and e.name.endswith(suffixes) and e.is_file():
+                    try:
+                        out.append((e.stat().st_mtime, e.path))
+                    except OSError:
+                        continue
+    except OSError:
+        pass
+    return out

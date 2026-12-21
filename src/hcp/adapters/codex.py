@@ -5,28 +5,27 @@ import json
 import os
 import re
 import shlex
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home
+from hcp.adapters._common import HOSTILE, context_window_override, iso_ms, unquote_json, user_text
+from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
 
 NAME = "codex"
 LABEL = "Codex CLI"
 ENV = ("CODEX_HOME",)
 
 DEFAULT_WINDOW = 272_000
-MAX_FILES = 500
+MAX_HEADS = 2000
 
 SHELL_FUNCTIONS = ("shell", "shell_command", "exec_command", "container.exec", "local_shell")
-USER_NOISE = ("<", "Caveat:", "This session is being continued", "[Request interrupted", "# AGENTS.md instructions")
 
 _STEM = re.compile(r"^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-(.+)$")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _STR = rb'"((?:[^"\\]|\\.)*)"'
-_CWD = re.compile(rb'"cwd":' + _STR)
-_ORIGINATOR = re.compile(rb'"originator":' + _STR)
-_BRANCH = re.compile(rb'"branch":' + _STR)
+_CWD = re.compile(rb'"cwd"\s*:\s*' + _STR)
+_ORIGINATOR = re.compile(rb'"originator"\s*:\s*' + _STR)
+_BRANCH = re.compile(rb'"branch"\s*:\s*' + _STR)
 _SOURCE_OBJ = re.compile(rb'"source":\s*\{')
 _EXIT = re.compile(r'(?:Exit code:|Process exited with code|"exit_code":)\s*(-?\d+)')
 _BOILERPLATE = re.compile(r"^(?:Exit code|Wall time|Chunk ID|Output:?|Process exited|Process running|Original token count)", re.I)
@@ -39,16 +38,9 @@ def root() -> str:
     return env_path(*ENV) or os.path.join(home(), ".codex")
 
 
-def _unquote(raw: bytes) -> str:
-    try:
-        return json.loads('"' + raw.decode("utf-8", errors="replace") + '"')
-    except ValueError:
-        return ""
-
-
 def _first(rx: "re.Pattern[bytes]", data: bytes) -> str:
     m = rx.search(data)
-    return _unquote(m.group(1)) if m else ""
+    return unquote_json(m.group(1)) if m else ""
 
 
 def _session_id(path: str) -> str:
@@ -67,8 +59,8 @@ def _meta(path: str) -> Optional[dict]:
     return {"cwd": _first(_CWD, first), "branch": _first(_BRANCH, first)}
 
 
-def _rollouts(sessions: str, cap: int = MAX_FILES) -> List[str]:
-    """Rollout file paths newest first by date directory and filename, at most `cap`."""
+def _rollouts(sessions: str) -> Iterator[str]:
+    """Rollout file paths newest first by date directory and filename, listed one day at a time."""
     def names(d: str, dirs: bool) -> List[str]:
         try:
             with os.scandir(d) as it:
@@ -77,15 +69,12 @@ def _rollouts(sessions: str, cap: int = MAX_FILES) -> List[str]:
             return []
         return sorted(got, reverse=True)
 
-    out: List[str] = []
     for y in names(sessions, True):
         for m in names(os.path.join(sessions, y), True):
             for d in names(os.path.join(sessions, y, m), True):
                 day = os.path.join(sessions, y, m, d)
-                out.extend(os.path.join(day, f) for f in names(day, False))
-                if len(out) >= cap:
-                    return out[:cap]
-    return out
+                for f in names(day, False):
+                    yield os.path.join(day, f)
 
 
 def _mtime(path: str) -> float:
@@ -101,22 +90,27 @@ def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
         p = os.path.abspath(cwd)
         wanted = {p, os.path.realpath(p)}
     refs: List[Ref] = []
+    heads = 0
     for path in _rollouts(os.path.join(root(), "sessions")):
-        if len(refs) >= limit:
+        if len(refs) >= limit or heads >= MAX_HEADS:
             break
+        sid = _session_id(path)
+        if not safe_id(sid):
+            continue
+        heads += 1
         meta = _meta(path)
         if meta is None:
             continue
         if wanted and not (meta["cwd"] and ({meta["cwd"], os.path.realpath(meta["cwd"])} & wanted)):
             continue
-        refs.append(Ref(NAME, _session_id(path), path, meta["cwd"], _mtime(path)))
+        refs.append(Ref(NAME, sid, path, meta["cwd"], _mtime(path)))
     return refs
 
 
 def by_id(session_id: str) -> Optional[Ref]:
-    if not session_id or "/" in session_id or os.sep in session_id:
+    if not safe_id(session_id):
         return None
-    for path in _rollouts(os.path.join(root(), "sessions"), cap=1 << 30):
+    for path in _rollouts(os.path.join(root(), "sessions")):
         if _session_id(path) == session_id:
             meta = _meta(path)
             return Ref(NAME, session_id, path, meta["cwd"] if meta else "", _mtime(path))
@@ -146,7 +140,7 @@ def _outcome(output: object) -> Tuple[Optional[bool], str]:
     if text.lstrip().startswith("{"):
         try:
             j = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             j = None
         if isinstance(j, dict) and "output" in j:
             body = str(j["output"])
@@ -176,15 +170,6 @@ def _argv_command(argv: object) -> str:
     return shlex.join(parts)
 
 
-def _iso(epoch: object) -> Optional[str]:
-    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)):
-        return None
-    try:
-        return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
 def _quota(rl: dict, sig: Signals, may_limit: bool) -> None:
     windows = [(n, rl.get(n)) for n in ("primary", "secondary") if isinstance(rl.get(n), dict)]
     pcts = [w.get("used_percent") for _, w in windows if isinstance(w.get("used_percent"), (int, float))]
@@ -206,21 +191,7 @@ def _quota(rl: dict, sig: Signals, may_limit: bool) -> None:
         notes.append("%s limit %s%% used%s" % (n, shown, " (%s min window)" % mins if mins else ""))
     sig.rate_limit_note = fold("; ".join(notes), 160)
     resets = [w.get("resets_at") for _, w in exhausted if isinstance(w.get("resets_at"), (int, float))]
-    sig.resets_at = _iso(max(resets)) if resets else None
-
-
-def _window_override() -> Optional[int]:
-    raw = env_path("HCP_CONTEXT_WINDOW")
-    try:
-        n = int(raw) if raw else 0
-    except ValueError:
-        return None
-    return n if n > 0 else None
-
-
-def _user_text(parts: List[str]) -> str:
-    kept = [t.strip() for t in parts if t.strip() and not t.strip().startswith(USER_NOISE)]
-    return fold(" ".join(kept), 280)
+    sig.resets_at = (iso_ms(max(resets) * 1000) or None) if resets else None
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:
@@ -246,47 +217,50 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             p = o.get("payload") if o else None
             if not isinstance(p, dict):
                 continue
-            if not out.last_active and isinstance(o.get("timestamp"), str):
-                out.last_active = o["timestamp"]
-            kind, ptype = o.get("type"), p.get("type")
-            if kind == "event_msg":
-                if ptype == "token_count":
-                    info = p.get("info") if isinstance(p.get("info"), dict) else None
-                    rl = p.get("rate_limits") if isinstance(p.get("rate_limits"), dict) else None
-                    if rl and not quota_done:
-                        quota_done = True
-                        _quota(rl, sig, may_limit=not assistant_seen)
-                    if info and not have_ctx:
-                        last = info.get("last_token_usage")
-                        total = last.get("total_tokens") if isinstance(last, dict) else None
-                        if isinstance(total, int) and not isinstance(total, bool):
-                            sig.context_tokens, have_ctx = total, True
-                            w = info.get("model_context_window")
-                            window = w if isinstance(w, int) and w > 0 else None
-                elif ptype == "task_complete":
-                    msg = p.get("last_agent_message")
-                    if isinstance(msg, str) and fold(msg, 280):
-                        complete_texts.add(fold(msg, 280))
-                        col.add(Event("assistant", fold(msg, 280)))
-                elif ptype == "error" and isinstance(p.get("message"), str):
-                    text = fold(p["message"], 200)
-                    col.add(Event("error", text))
-                    if not assistant_seen and not sig.rate_limited and _LIMIT_MSG.search(text):
-                        sig.rate_limited, sig.rate_limit_note = True, fold(text, 160)
-            elif kind == "turn_context":
-                if not out.model and isinstance(p.get("model"), str):
-                    out.model = p["model"]
-            elif kind == "response_item":
-                _item(col, p, ptype, outputs, complete_texts)
-                if ptype == "message" and p.get("role") == "assistant":
-                    assistant_seen = True
-            if col.full() and have_ctx:
-                early = True
-                break
+            try:
+                if not out.last_active and isinstance(o.get("timestamp"), str):
+                    out.last_active = o["timestamp"]
+                kind, ptype = o.get("type"), p.get("type")
+                if kind == "event_msg":
+                    if ptype == "token_count":
+                        info = p.get("info") if isinstance(p.get("info"), dict) else None
+                        rl = p.get("rate_limits") if isinstance(p.get("rate_limits"), dict) else None
+                        if rl and not quota_done:
+                            quota_done = True
+                            _quota(rl, sig, may_limit=not assistant_seen)
+                        if info and not have_ctx:
+                            last = info.get("last_token_usage")
+                            total = last.get("total_tokens") if isinstance(last, dict) else None
+                            if isinstance(total, int) and not isinstance(total, bool):
+                                sig.context_tokens, have_ctx = total, True
+                                w = info.get("model_context_window")
+                                window = w if isinstance(w, int) and w > 0 else None
+                    elif ptype == "task_complete":
+                        msg = p.get("last_agent_message")
+                        if isinstance(msg, str) and fold(msg, 280):
+                            complete_texts.add(fold(msg, 280))
+                            col.add(Event("assistant", fold(msg, 280)))
+                    elif ptype == "error" and isinstance(p.get("message"), str):
+                        text = fold(p["message"], 200)
+                        col.add(Event("error", text))
+                        if not assistant_seen and not sig.rate_limited and _LIMIT_MSG.search(text):
+                            sig.rate_limited, sig.rate_limit_note = True, fold(text, 160)
+                elif kind == "turn_context":
+                    if not out.model and isinstance(p.get("model"), str):
+                        out.model = p["model"]
+                elif kind == "response_item":
+                    _item(col, p, ptype, outputs, complete_texts)
+                    if ptype == "message" and p.get("role") == "assistant":
+                        assistant_seen = True
+                if col.full() and have_ctx:
+                    early = True
+                    break
+            except HOSTILE:
+                stats.bad_json += 1
     except OSError:
         pass
     if have_ctx:
-        sig.context_window = _window_override() or window or DEFAULT_WINDOW
+        sig.context_window = context_window_override() or window or DEFAULT_WINDOW
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
     out.truncated = stats.truncated and not early
@@ -294,11 +268,12 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
 
 
 def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], complete_texts: set) -> None:
-    cid = p.get("call_id")
+    cid = p.get("call_id") if isinstance(p.get("call_id"), str) else None
     if ptype == "message":
-        parts = [c["text"] for c in p.get("content") or [] if isinstance(c, dict) and isinstance(c.get("text"), str)]
+        content = p.get("content") if isinstance(p.get("content"), list) else []
+        parts = [c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str)]
         if p.get("role") == "user":
-            text = _user_text(parts)
+            text = fold(" ".join(t for t in map(user_text, parts) if t), 280)
             if text:
                 col.add(Event("user", text))
         elif p.get("role") == "assistant":
@@ -306,13 +281,15 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
             if text and text not in complete_texts:
                 col.add(Event("assistant", text))
     elif ptype in ("function_call_output", "custom_tool_call_output"):
-        if isinstance(cid, str):
+        if cid is not None:
             outputs[cid] = p.get("output")
     elif ptype == "function_call" and p.get("name") in SHELL_FUNCTIONS:
-        try:
-            args = json.loads(p.get("arguments") or "{}")
-        except ValueError:
-            return
+        args = p.get("arguments") or "{}"
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except (ValueError, RecursionError):
+                return
         if isinstance(args, dict):
             cmd = _argv_command(args.get("command") if args.get("command") is not None else args.get("cmd"))
             if cmd:
@@ -329,7 +306,7 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
                     col.add(Event("edit", path))
         elif p.get("name") == "exec":
             for lit in reversed(_EXEC_CMD.findall(text)):
-                cmd = _unquote(lit[1:-1].encode("utf-8"))
+                cmd = unquote_json(lit[1:-1])
                 if cmd:
                     _command(col, cmd, outputs.get(cid))
 

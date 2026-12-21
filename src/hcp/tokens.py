@@ -2,7 +2,8 @@
 
 No tokenizer ships with the stdlib, so `count` estimates, and it must never fall below the densest
 mainstream tokenizer: the protocol's 500-token ceiling has to hold for Claude, whose tokenizer is
-about 1.3x denser than cl100k and o200k on this kind of text.
+1.55x denser than o200k on average (mean of the 94 samples in
+tests/data/token_calibration.json).
 
 `count(text)` is `ceil(base(text) * 1.65)`. `base` splits the text with one regex into letter runs,
 digit groups of up to 3, whitespace runs, ASCII punctuation runs and single non-ASCII characters.
@@ -25,8 +26,8 @@ Calibration: `tests/data/token_calibration.json` pins 94 samples (spec prose and
 envelopes and envelope fields, shell, errors, paths, ids, unicode) with real counts. The Claude
 counts (`claude_opus_5_5`) come from Anthropic's count_tokens API with the 1-token baseline message
 overhead subtracted; o200k_base and cl100k_base come from tiktoken. Against the highest of the three
-real counts the estimate's lowest ratio is 1.03 and its mean 1.31; against Claude alone, envelope
-samples average 1.23 (range 1.09 to 1.37). `base` alone under-counted Claude on 91 of 94 samples,
+real counts the estimate's lowest ratio is 1.026 and its mean 1.30; against Claude alone, envelope
+samples average 1.16 (range 1.03 to 1.36). `base` alone under-counted Claude on 91 of 94 samples,
 worst ratio 0.62, which is why the 1.65 factor exists.
 `tests/test_token_calibration.py` enforces both bounds.
 """

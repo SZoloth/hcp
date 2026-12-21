@@ -81,6 +81,13 @@ class Parse(unittest.TestCase):
         obj = tail.parse(b'{"t":"caf\xff\xfe"}')
         self.assertEqual(obj["t"], "caf\ufffd\ufffd")
 
+    def test_line_nested_past_the_recursion_limit_is_bad_json_not_a_crash(self):
+        st = tail.TailStats()
+        deep = b'{"x":' + b"[" * 200000 + b"]" * 200000 + b"}"
+        self.assertLess(len(deep), tail.MAX_LINE)
+        self.assertIsNone(tail.parse(deep, st))
+        self.assertEqual(st.bad_json, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

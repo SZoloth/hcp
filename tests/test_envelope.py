@@ -1,6 +1,7 @@
 import json
 import os
 import random
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -239,6 +240,28 @@ class Fit(Base):
         cp = self.build(session([E(deep)]), max_tokens=500)
         self.assertTrue(cp["files_touched"][0].endswith("final_name.py"))
         self.assertTrue(cp["files_touched"][0].startswith("…"))
+
+    def test_a_cut_never_lands_inside_a_redaction_marker(self):
+        marker = "[REDACTED:github_token]"
+        text = "a" * 10 + marker + "b" * 10
+        for limit in range(5, len(text)):
+            for left in (False, True):
+                cut = envelope._cut_text(text, limit, left)
+                rest = cut.replace(marker, "")
+                self.assertNotIn("REDACT", rest, (limit, left, cut))
+                self.assertNotIn("[", rest, (limit, left, cut))
+                self.assertLessEqual(len(cut), limit)
+
+    def test_built_checkpoints_hold_only_whole_markers(self):
+        secret = "ghp_" + "b" * 36
+        for pad in range(60, 340, 3):
+            for budget in (FLOOR + 40, FLOOR + 120, 500):
+                events = [U("w" * pad + " " + secret + " tail words"), A("v" * pad + " " + secret),
+                          E("/" + "d" * pad + "/" + secret + "/f.py")]
+                cp = self.build(session(events), max_tokens=budget)
+                for value in json.dumps(cp).replace("\\u2026", "").split('"'):
+                    rest = re.sub(r"\[REDACTED:[a-z_]+\]", "", value)
+                    self.assertNotIn("REDACT", rest, (pad, budget, value))
 
     def test_deterministic(self):
         a = json.dumps(self.build(noisy(3)), ensure_ascii=False)

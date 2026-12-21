@@ -7,7 +7,8 @@ from typing import Dict, List, Union
 
 TIMEOUT_S = 2.0
 MAX_DIRTY = 20
-_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.quotepath=off"]
+# A repo's own config must not run anything: no pager, fsmonitor or external diff driver.
+_GIT = ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.quotepath=off"]
 
 Snapshot = Dict[str, Union[str, List[str]]]
 
@@ -18,6 +19,7 @@ def _empty() -> Snapshot:
 
 def _git(cwd: str, *args: str) -> str:
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C", GIT_TERMINAL_PROMPT="0")
+    env.pop("GIT_EXTERNAL_DIFF", None)
     try:
         done = subprocess.run(
             _GIT + ["-C", cwd] + list(args),
@@ -54,5 +56,5 @@ def snapshot(cwd: str) -> Snapshot:
         snap["branch"] = _branch(lines[0])
         lines = lines[1:]
     snap["dirty_files"] = [ln for ln in lines if ln.strip()][:MAX_DIRTY]
-    snap["diff_stat"] = _git(cwd, "diff", "--shortstat", "HEAD").strip()
+    snap["diff_stat"] = _git(cwd, "diff", "--no-textconv", "--no-ext-diff", "--shortstat", "HEAD").strip()
     return snap

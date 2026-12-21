@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hcp import validate, watch
+from hcp import core, validate, watch
 from tests.fixtures import claude_code, cli_env, codex, run_cli, sandbox_env, seed
 
 
@@ -63,12 +63,31 @@ class Tick(unittest.TestCase):
         self.assertTrue(wrote)
         self.assertIn("rename the helper", (self.out / "latest.json").read_text(encoding="utf-8"))
 
-    def test_the_most_pressured_session_wins(self):
+    def test_the_newest_session_under_pressure_wins(self):
         os.remove(self.box["paths"]["claude_code"])
         watch.tick(self.box["repo"], 40, 90)
         cp = json.loads((self.out / "latest.json").read_text(encoding="utf-8"))
-        self.assertEqual(cp["source_harness"], "opencode")
-        self.assertAlmostEqual(cp["pressure"]["context_pct"], 45.0, delta=1.0)
+        self.assertEqual(cp["source_harness"], "codex")
+        self.assertAlmostEqual(cp["pressure"]["context_pct"], 41.0, delta=1.0)
+
+    def test_the_written_level_follows_the_thresholds_watch_used(self):
+        with tempfile.TemporaryDirectory() as d:
+            calm = calm_sandbox(d, pct=30.0)
+            with mock.patch.dict(os.environ, calm["store"]):
+                worst, wrote = watch.tick(calm["repo"], 20, 25)
+            self.assertEqual((worst, wrote), ("critical", True))
+            cp = json.loads((Path(calm["repo"]) / ".hcp" / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(cp["pressure"]["level"], "critical")
+
+    def test_an_expired_limit_is_not_written_into_the_handoff(self):
+        with tempfile.TemporaryDirectory() as d:
+            box = two_sessions(d, (codex, "reset-limited", 95.0, True, 0))
+            with mock.patch.dict(os.environ, box["store"]):
+                worst, _ = watch.tick(box["repo"], 75, 90, now=codex.RESET_EPOCH + 100)
+            self.assertEqual(worst, "critical")
+            cp = json.loads((Path(box["repo"]) / ".hcp" / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(cp["pressure"]["level"], "critical")
+            self.assertNotIn("note", cp["pressure"])
 
     def test_calm_sessions_write_nothing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -81,6 +100,155 @@ class Tick(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(watch.tick(d, 75, 90), ("unknown", False))
             self.assertEqual(os.listdir(d), [])
+
+
+DAY = 86400
+
+
+def two_sessions(directory: str, *specs) -> dict:
+    """A repo (no git) with one session per spec: (writer module, id, context %, rate limited, age in seconds)."""
+    root = Path(os.path.realpath(directory))
+    repo = root / "home" / "code" / "app"
+    repo.mkdir(parents=True)
+    now = time.time()
+    for writer, sid, pct, limited, age in specs:
+        writer.write_session(root / "home", str(repo), session_id=sid, context_pct=pct, rate_limited=limited,
+                             mtime=now - age)
+    return {"repo": str(repo), "env": cli_env(root), "store": sandbox_env(root)}
+
+
+class LivePressure(unittest.TestCase):
+    """Pressure counts only for a live session: a limit that reset, or a session left alone for days, does not."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_an_old_rate_limited_session_does_not_beat_a_live_one(self):
+        box = two_sessions(self.tmp.name,
+                           (claude_code, "old-limited", 30.0, True, 3 * DAY),
+                           (codex, "live-93", 93.0, False, 60))
+        with mock.patch.dict(os.environ, box["store"]):
+            worst, wrote = watch.tick(box["repo"], 75, 90)
+        self.assertEqual((worst, wrote), ("critical", True))
+        cp = json.loads((Path(box["repo"]) / ".hcp" / "latest.json").read_text(encoding="utf-8"))
+        self.assertEqual((cp["source_harness"], cp["session_id"]), ("codex", "live-93"))
+
+    def test_the_newest_pressured_session_wins_over_a_higher_level(self):
+        box = two_sessions(self.tmp.name,
+                           (codex, "older-95", 95.0, False, 600),
+                           (claude_code, "newer-80", 80.0, False, 30))
+        with mock.patch.dict(os.environ, box["store"]):
+            watch.tick(box["repo"], 75, 90)
+        cp = json.loads((Path(box["repo"]) / ".hcp" / "latest.json").read_text(encoding="utf-8"))
+        self.assertEqual(cp["session_id"], "newer-80")
+
+    def test_only_stale_pressure_writes_nothing_and_exits_0(self):
+        box = two_sessions(self.tmp.name, (claude_code, "idle-limited", 30.0, True, 3 * DAY))
+        with mock.patch.dict(os.environ, box["store"]):
+            self.assertEqual(watch.tick(box["repo"], 75, 90), ("unknown", False))
+        self.assertFalse(os.path.exists(os.path.join(box["repo"], ".hcp")))
+        r = run_cli(["watch", "--once"], env=box["env"], cwd=box["repo"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = run_cli(["watch", "--once", "--active-hours", "100"], env=box["env"], cwd=box["repo"])
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(box["repo"], ".hcp", "latest.json")))
+
+    def test_a_rate_limit_that_has_reset_stops_counting(self):
+        reset = codex.RESET_EPOCH
+        box = two_sessions(self.tmp.name, (codex, "limited-1", 30.0, True, 0))
+        with mock.patch.dict(os.environ, box["store"]):
+            refs = core.sessions(box["repo"])
+            before = core.status_rows(refs, 75, 90, now=reset - 100)[0]
+            after = core.status_rows(refs, 75, 90, now=reset + 100)[0]
+        self.assertEqual((before["level"], before["rate_limited"]), ("rate_limited", True))
+        self.assertIn("limit", before["note"])
+        self.assertEqual((after["level"], after["rate_limited"], after["quota_used_pct"], after["note"]),
+                         ("ok", False, None, ""))
+        self.assertEqual(after["resets_at"], before["resets_at"])
+
+    def test_a_session_idle_over_seven_days_is_not_rate_limited(self):
+        box = two_sessions(self.tmp.name, (claude_code, "idle-8d", 30.0, True, 8 * DAY),
+                           (claude_code, "idle-6d", 30.0, True, 6 * DAY))
+        with mock.patch.dict(os.environ, box["store"]):
+            rows = {r["session_id"]: r for r in core.status_rows(core.sessions(box["repo"]), 75, 90, active_hours=24 * 30)}
+        self.assertEqual(rows["idle-8d"]["level"], "ok")
+        self.assertEqual(rows["idle-6d"]["level"], "rate_limited")
+        self.assertFalse(rows["idle-6d"]["stale"])
+
+    def test_staleness_follows_active_hours_and_an_injected_clock(self):
+        box = two_sessions(self.tmp.name, (claude_code, "s-1", 95.0, False, 2 * 3600))
+        with mock.patch.dict(os.environ, box["store"]):
+            refs = core.sessions(box["repo"])
+            row = lambda hours, now=None: core.status_rows(refs, 75, 90, active_hours=hours, now=now)[0]  # noqa: E731
+            self.assertFalse(row(3)["stale"])
+            self.assertTrue(row(1)["stale"])
+            self.assertEqual(row(1)["level"], "critical")
+            self.assertFalse(core.is_pressure(row(1)))
+            self.assertTrue(core.is_pressure(row(3)))
+            self.assertEqual(core.worst_level([row(1)]), "unknown")
+            self.assertEqual(core.most_pressured([row(1)]), -1)
+            self.assertTrue(row(3, now=time.time() + 5 * 3600)["stale"])
+
+    def test_status_marks_stale_sessions_and_does_not_exit_1_for_them(self):
+        box = two_sessions(self.tmp.name, (claude_code, "idle-limited", 30.0, True, 3 * DAY),
+                           (codex, "live-ok", 30.0, False, 60))
+        r = run_cli(["status"], env=box["env"], cwd=box["repo"])
+        out = r.stdout.decode()
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("rate_limited (stale)", out)
+        rows = {s["session_id"]: s for s in json.loads(run_cli(["status", "--json"], env=box["env"], cwd=box["repo"]).stdout)["sessions"]}
+        self.assertEqual((rows["idle-limited"]["level"], rows["idle-limited"]["stale"]), ("rate_limited", True))
+        self.assertFalse(rows["live-ok"]["stale"])
+        r = run_cli(["status", "--active-hours", "100"], env=box["env"], cwd=box["repo"])
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("(stale)", r.stdout.decode())
+
+    def test_active_hours_must_be_positive(self):
+        for bad in ("0", "-3", "nan"):
+            for cmd in ("status", "watch"):
+                r = run_cli([cmd, "--active-hours", bad], env=cli_env(self.tmp.name), cwd=self.tmp.name)
+                self.assertEqual(r.returncode, 2, (cmd, bad, r.stderr))
+                self.assertIn("--active-hours", r.stderr.decode())
+
+
+class Symlinks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.box = seed(self.tmp.name)
+        self.outside = Path(self.tmp.name) / "outside"
+        self.outside.mkdir()
+
+    def test_a_symlinked_hcp_dir_is_refused_and_nothing_is_written_through_it(self):
+        os.symlink(self.outside, Path(self.box["repo"]) / ".hcp")
+        r = run_cli(["watch", "--once"], env=cli_env(self.tmp.name), cwd=self.box["repo"])
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("symlink", r.stderr.decode())
+        self.assertEqual(os.listdir(self.outside), [])
+        self.assertNotIn(b"Traceback", r.stderr)
+
+    def test_a_dangling_symlinked_hcp_dir_is_refused(self):
+        os.symlink(self.outside / "nowhere", Path(self.box["repo"]) / ".hcp")
+        r = run_cli(["watch", "--once"], env=cli_env(self.tmp.name), cwd=self.box["repo"])
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertFalse((self.outside / "nowhere").exists())
+
+    def test_a_symlinked_output_file_is_refused_and_its_target_is_untouched(self):
+        out = Path(self.box["repo"]) / ".hcp"
+        out.mkdir()
+        victim = self.outside / "victim.txt"
+        victim.write_text("keep me")
+        os.symlink(victim, out / ".gitignore")
+        r = run_cli(["watch", "--once"], env=cli_env(self.tmp.name), cwd=self.box["repo"])
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertEqual(victim.read_text(), "keep me")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), [".gitignore"])
+
+    def test_write_handoff_files_raises_unsafe_path(self):
+        os.symlink(self.outside, Path(self.box["repo"]) / ".hcp")
+        with self.assertRaises(core.UnsafePath):
+            watch.write_handoff_files({"schema": "x"}, self.box["repo"])
 
 
 class Run(unittest.TestCase):

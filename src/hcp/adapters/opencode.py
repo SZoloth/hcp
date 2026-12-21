@@ -14,8 +14,9 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote
 
 from hcp import tail
-from hcp.adapters.generic import RATE_LIMIT, env_window, first_line, iso_ms, user_text
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, first_line, iso_ms,
+                                  user_text)
+from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
 
 NAME = "opencode"
 LABEL = "OpenCode"
@@ -29,6 +30,8 @@ SIGNAL_MESSAGES = 40
 LEGACY_SCAN = 500
 MAX_ROW = tail.MAX_LINE
 ABORTED = "MessageAbortedError"
+# model.SAFE_ID as SQL, so ids that fail it do not use up a query's LIMIT.
+_SAFE_ID_SQL = "(length(id) <= 128 AND id GLOB '[A-Za-z0-9]*' AND id NOT GLOB '*[^A-Za-z0-9._:-]*')"
 
 
 @dataclass(frozen=True)
@@ -72,17 +75,25 @@ def _obj(raw: object) -> dict:
         raw = bytes(raw).decode("utf-8", errors="replace")
     try:
         data = json.loads(raw) if isinstance(raw, str) else None
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _cwd_variants(cwd: Optional[str]) -> Optional[List[str]]:
+    """The absolute `cwd` and its realpath (a symlinked directory is recorded under either); None for no filter."""
+    if cwd is None:
+        return None
+    p = os.path.abspath(cwd)
+    return sorted({p, os.path.realpath(p)})
 
 
 def _num(v: object) -> float:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
 
-def _int(v: object) -> int:
-    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+def _size(raw: object) -> int:
+    return len(raw) if isinstance(raw, (str, bytes, bytearray)) else 0
 
 
 def _dict(v: object) -> dict:
@@ -100,7 +111,6 @@ class _Db:
             self.conn.close()
             raise
         self.schemas = [s for s in SCHEMAS if {s.session, s.message, s.part} <= names]
-        self.bytes = 0
 
     def close(self) -> None:
         self.conn.close()
@@ -108,16 +118,17 @@ class _Db:
     def _columns(self, table: str) -> set:
         return {r[1] for r in self.conn.execute("PRAGMA table_info(%s)" % table)}
 
-    def sessions(self, s: Schema, cwd: Optional[str], limit: int, sid: Optional[str] = None) -> List[Ref]:
+    def sessions(self, s: Schema, cwds: Optional[List[str]], limit: int, sid: Optional[str] = None) -> List[Ref]:
         cols = self._columns(s.session)
-        where, args = [], []  # type: List[str], list
+        where: List[str] = [_SAFE_ID_SQL]
+        args: list = []
         if "parent_id" in cols:
             where.append("(parent_id IS NULL OR parent_id = '')")
         if "time_archived" in cols:
             where.append("(time_archived IS NULL OR time_archived = 0)")
-        if cwd is not None:
-            where.append("directory = ?")
-            args.append(cwd)
+        if cwds is not None:
+            where.append("directory IN (%s)" % ",".join("?" * len(cwds)))
+            args.extend(cwds)
         if sid is not None:
             where.append("id = ?")
             args.append(sid)
@@ -125,7 +136,7 @@ class _Db:
             s.session, " WHERE " + " AND ".join(where) if where else "")
         rows = self.conn.execute(sql, args + [limit]).fetchall()
         return [Ref(NAME, str(r[0]), self.path, r[1] if isinstance(r[1], str) else "", _num(r[2]) / 1000.0)
-                for r in rows]
+                for r in rows if safe_id(str(r[0]))]
 
     def owner(self, sid: str) -> Optional[Schema]:
         for s in self.schemas:
@@ -137,6 +148,7 @@ class _Db:
 class _SqlStore:
     def __init__(self, db: _Db, schema: Schema):
         self.db, self.s = db, schema
+        self.bytes = 0
 
     def messages(self, sid: str, limit: int) -> Tuple[List[Msg], bool]:
         s = self.s
@@ -145,7 +157,7 @@ class _SqlStore:
         rows = self.db.conn.execute(sql, (sid, MAX_ROW, limit + 1)).fetchall()
         out = []
         for mid, role, created, raw in rows[:limit]:
-            self.db.bytes += len(raw or "")
+            self.bytes += _size(raw)
             data = _obj(raw)
             out.append(Msg(str(mid), role if isinstance(role, str) else str(data.get("role") or ""),
                            _num(created), data))
@@ -160,16 +172,12 @@ class _SqlStore:
                                                       ",".join("?" * len(ids)), s.part_order)
         out = {}  # type: Dict[str, List[dict]]
         for mid, ptype, raw in self.db.conn.execute(sql, [sid] + ids + [MAX_ROW]):
-            self.db.bytes += len(raw or "")
+            self.bytes += _size(raw)
             data = _obj(raw)
             if "type" not in data and isinstance(ptype, str):
                 data["type"] = ptype
             out.setdefault(str(mid), []).append(data)
         return out
-
-    @property
-    def bytes(self) -> int:
-        return self.db.bytes
 
 
 class _FileStore:
@@ -216,7 +224,7 @@ class _FileStore:
 
 
 def _window(model: str) -> Optional[int]:
-    override = env_window()
+    override = context_window_override()
     if override:
         return override
     low = model.lower()
@@ -276,8 +284,8 @@ class _Scan:
         tokens = _dict(data.get("tokens"))
         if self.ctx is None:
             cache = _dict(tokens.get("cache"))
-            total = (_int(tokens.get("input")) + _int(tokens.get("output"))
-                     + _int(cache.get("read")) + _int(cache.get("write")))
+            total = (as_int(tokens.get("input")) + as_int(tokens.get("output"))
+                     + as_int(cache.get("read")) + as_int(cache.get("write")))
             if total:
                 self.ctx = total
         for p in reversed(parts):
@@ -329,7 +337,10 @@ def _run(ref: Ref, store, want: Optional[dict]) -> Session:
     parts = store.parts(ref.session_id, [m.id for m in msgs]) if scan.col.want else {}
     broke = False
     for m in msgs:
-        scan.feed(m, parts.get(m.id, []))
+        try:
+            scan.feed(m, parts.get(m.id, []))
+        except HOSTILE:
+            pass
         if scan.done:
             broke = True
             break
@@ -355,6 +366,7 @@ def _legacy_storage() -> str:
 
 
 def _legacy_sessions(cwd: Optional[str], limit: int, sid: Optional[str] = None) -> List[Ref]:
+    wanted = _cwd_variants(cwd)
     base = os.path.join(_legacy_storage(), "session")
     files = []
     try:
@@ -382,10 +394,13 @@ def _legacy_sessions(cwd: Optional[str], limit: int, sid: Optional[str] = None) 
         if data.get("parentID") or data.get("parent_id") or t.get("archived"):
             continue
         directory = data.get("directory") if isinstance(data.get("directory"), str) else ""
-        if cwd is not None and directory != cwd:
+        if wanted is not None and directory not in wanted:
             continue
         mtime = _num(t.get("updated")) / 1000.0 or fmtime
-        out.append(Ref(NAME, str(data.get("id") or os.path.basename(path)[:-5]), path, directory, mtime))
+        session_id = str(data.get("id") or os.path.basename(path)[:-5])
+        if not safe_id(session_id):
+            continue
+        out.append(Ref(NAME, session_id, path, directory, mtime))
         if len(out) >= limit:
             break
     out.sort(key=lambda r: r.mtime, reverse=True)
@@ -393,10 +408,11 @@ def _legacy_sessions(cwd: Optional[str], limit: int, sid: Optional[str] = None) 
 
 
 def _sql_sessions(cwd: Optional[str], limit: int, sid: Optional[str] = None) -> List[Ref]:
+    wanted = _cwd_variants(cwd)
     try:
         with closing(_Db(_db_path())) as db:
-            refs = [r for s in db.schemas for r in db.sessions(s, cwd, limit, sid)]
-    except (sqlite3.Error, OSError, ValueError):
+            refs = [r for s in db.schemas for r in db.sessions(s, wanted, limit, sid)]
+    except (sqlite3.Error, OSError) + HOSTILE:
         return []
     refs.sort(key=lambda r: r.mtime, reverse=True)
     return refs[:limit]
@@ -409,7 +425,7 @@ def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
 
 
 def by_id(session_id: str) -> Optional[Ref]:
-    if not session_id:
+    if not safe_id(session_id):
         return None
     if os.path.isfile(_db_path()):
         found = _sql_sessions(None, 1, session_id)
@@ -428,7 +444,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             if schema is None:
                 return Session(ref=ref)
             return _run(ref, _SqlStore(db, schema), want)
-    except (sqlite3.Error, OSError, ValueError):
+    except (sqlite3.Error, OSError) + HOSTILE:
         return Session(ref=ref)
 
 

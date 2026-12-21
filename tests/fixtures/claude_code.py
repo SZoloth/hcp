@@ -141,8 +141,6 @@ def write_session(home: Path, cwd: str, *, session_id: str, context_pct: float =
     write = r.tool("Write", {"file_path": "/Users/alice/secret-project/tests/test_regression.py",
                              "content": "def test_it():\n    assert True\n"}, 23_000)
     recs += [write, r.result(tool_id(write), "File created successfully")]
-    ok = r.tool("Bash", {"command": "pytest -q"}, 24_000)
-    recs += [ok, r.result(tool_id(ok), "2 passed in 0.12s")]
     recs.append(r.user("Why did the header say %s earlier? Do not leak it." % bearer))
     recs.append(r.user("This session is being continued from a previous conversation that ran out of context. "
                        "The summary below covers the earlier part.", isCompactSummary=True))
@@ -151,13 +149,16 @@ def write_session(home: Path, cwd: str, *, session_id: str, context_pct: float =
     lead = b"".join(line(x) for x in recs)
     noise = b"".join(line(x) for x in _noise(r, pad_bytes))
 
-    final: List[dict] = [r.user("Great. Run the linter and summarize what changed.")]
+    final: List[dict] = [r.user("Rerun the login test, then run the linter.")]
+    rerun = r.tool("Bash", {"command": "pytest -x tests/test_login.py", "description": "Rerun test"}, tokens)
+    final += [rerun, r.result(tool_id(rerun), "Exit code 1\nFAILED tests/test_login.py::test_login - AssertionError: "
+                              "assert 1767607200 > 1767607200 (token expires_at is not after now)", True)]
     lint = r.tool("Bash", {"command": "ruff check ."}, tokens)
     final += [lint, r.result(tool_id(lint), "All checks passed!")]
-    final.append(r.assistant([text_block("Lint is clean. I fixed the token check in x.py and added a regression test.")],
-                             tokens))
+    final.append(r.assistant([text_block("Lint passes, but test_login still fails on the token expiry assertion. "
+                                         "Next I'll check the token expiry comparison in x.py.")], tokens))
     if rate_limited:
-        final.append(r.api_error("rate_limit", "You've hit your session limit · resets 5pm (America/Denver)"))
+        final.append(r.api_error("rate_limit", "You've hit your session limit · resets 5pm (UTC)"))
     trailing = b""
     if pad_bytes:
         trailing = b"".join(line({"type": "attachment", "uuid": "t%d" % i, "timestamp": _BASE.isoformat(),

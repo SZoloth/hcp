@@ -116,6 +116,20 @@ class Discover(OpenCodeCase):
                 self.assertEqual({r.session_id for r in opencode.discover(None)}, {"ses_a", "ses_b"})
                 self.assertEqual(opencode.discover("/Users/alice/nowhere"), [])
 
+    def test_symlinked_cwd_finds_sessions_recorded_under_the_real_path(self):
+        real = Path(os.path.realpath(self.home)) / "work" / "proj"
+        real.mkdir(parents=True)
+        link = Path(os.path.realpath(self.home)) / "link"
+        link.symlink_to(real)
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                self.setUp()
+                self.write(cwd=str(real), schema=schema)
+                self.write(sid="ses_b", cwd=OTHER, schema=schema)
+                for given in (str(link), str(real), str(link) + "/"):
+                    refs = opencode.discover(given)
+                    self.assertEqual([(r.session_id, r.cwd) for r in refs], [("ses_a", str(real))], given)
+
     def test_newest_first_and_limit(self):
         for schema in SCHEMAS:
             with self.subTest(schema=schema):
@@ -146,6 +160,20 @@ class Discover(OpenCodeCase):
                 self.assertEqual((ref.session_id, ref.cwd, ref.path), ("ses_a", CWD, str(path)))
                 self.assertIsNone(opencode.by_id("ses_nope"))
                 self.assertIsNone(opencode.by_id(""))
+
+    def test_unsafe_session_ids_never_become_refs(self):
+        for schema, bad in (("v1", ("--evil", "x" * 1204, "a/b", "..")), ("v2", ("--evil", "x" * 1204, "a/b", "..")),
+                            ("legacy", ("--evil", "x" * 129, ".hidden"))):
+            with self.subTest(schema=schema):
+                self.setUp()
+                self.write(sid="ses_ok", schema=schema, mtime=1_700_000_000)
+                for sid in bad:
+                    self.write(sid=sid, schema=schema, mtime=1_700_000_900)
+                for cwd in (CWD, None):
+                    self.assertEqual([r.session_id for r in opencode.discover(cwd, 1)], ["ses_ok"])
+                    self.assertEqual([r.session_id for r in opencode.discover(cwd)], ["ses_ok"])
+                for sid in bad + ("",):
+                    self.assertIsNone(opencode.by_id(sid), sid[:20])
 
     def test_both_schema_generations_in_one_db(self):
         self.write(sid="ses_old", schema="v1", mtime=1_700_000_000)

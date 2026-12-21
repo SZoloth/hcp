@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from hcp import tail
 from hcp.adapters import codex
@@ -82,30 +83,72 @@ class DiscoverTests(Base):
         self.assertEqual([r.session_id for r in codex.discover(CWD, 10)], [UUID_B, UUID_A])
         self.assertEqual(codex.by_id(UUID_A).path, str(p))
 
+    def test_meta_with_spaced_json_separators(self):
+        # json.dumps defaults put a space after every colon; the head regexes must allow it.
+        d = self.home / ".codex" / "sessions" / "2026" / "02" / "01"
+        d.mkdir(parents=True)
+        meta = {"type": "session_meta", "payload": {"id": UUID_A, "cwd": CWD, "originator": "codex_cli_rs",
+                                                     "source": "cli", "git": {"branch": "feature/x"}}}
+        path = d / ("rollout-2026-02-01T10-00-00-%s.jsonl" % UUID_A)
+        path.write_text(json.dumps(meta) + "\n")
+        self.assertIn('"cwd": "', path.read_text())
+        refs = codex.discover(CWD)
+        self.assertEqual([(r.session_id, r.cwd) for r in refs], [(UUID_A, CWD)])
+        self.assertEqual(codex._meta(str(path)), {"cwd": CWD, "branch": "feature/x"})
+        self.assertEqual(codex.by_id(UUID_A).cwd, CWD)
+        exec_path = d / ("rollout-2026-02-01T10-00-01-%s.jsonl" % UUID_B)
+        meta["payload"]["originator"] = "codex_exec"
+        exec_path.write_text(json.dumps(meta) + "\n")
+        self.assertIsNone(codex._meta(str(exec_path)))
+        self.assertEqual([r.session_id for r in codex.discover(CWD)], [UUID_A])
+
     def test_head_read_is_bounded_with_huge_first_line(self):
         p = self.write()
         first = p.read_bytes().split(b"\n", 1)[0]
         self.assertGreater(len(first), 20_000)
         self.assertEqual(codex.discover(CWD)[0].cwd, CWD)
 
-    def test_cap_on_files_listed(self):
-        for i in range(codex.MAX_FILES + 5):
-            d = self.home / ".codex" / "sessions" / "2026" / "01" / "05"
-            d.mkdir(parents=True, exist_ok=True)
-            (d / ("rollout-2026-01-05T10-00-00-%036d.jsonl" % i)).write_text("")
-        self.assertEqual(len(codex._rollouts(os.path.join(codex.root(), "sessions"))), codex.MAX_FILES)
-        self.assertEqual(codex.discover(CWD), [])
+    def other_project_rollouts(self, day, n):
+        d = self.home / ".codex" / "sessions" / "2026" / "02" / day
+        d.mkdir(parents=True, exist_ok=True)
+        meta = {"type": "session_meta", "payload": {"id": "x", "cwd": "/elsewhere", "originator": "codex_cli_rs",
+                                                     "source": "cli"}}
+        for i in range(n):
+            (d / ("rollout-2026-02-%sT10-00-00-%036d.jsonl" % (day, i))).write_text(json.dumps(meta) + "\n")
 
-    def test_by_id_finds_beyond_the_discovery_cap_and_rejects_bad_ids(self):
+    def test_newer_sessions_of_other_projects_do_not_hide_this_one(self):
+        self.write(UUID_A, mtime=1_767_600_000)
+        self.other_project_rollouts("01", 600)
+        self.assertEqual([r.session_id for r in codex.discover(CWD)], [UUID_A])
+
+    def test_head_reads_per_call_are_capped(self):
         self.write(UUID_A, mtime=1_767_600_000)
         d = self.home / ".codex" / "sessions" / "2026" / "02" / "01"
         d.mkdir(parents=True)
-        for i in range(codex.MAX_FILES + 5):
+        for i in range(codex.MAX_HEADS + 5):
             (d / ("rollout-2026-02-01T10-00-00-%036d.jsonl" % i)).write_text("")
-        self.assertEqual(codex.discover(CWD), [])
+        with mock.patch.object(codex, "_meta", wraps=codex._meta) as meta:
+            self.assertEqual(codex.discover(CWD), [])
+        self.assertEqual(meta.call_count, codex.MAX_HEADS)
         self.assertEqual(codex.by_id(UUID_A).session_id, UUID_A)
-        for bad in ("", "../x", UUID_A + "/x"):
-            self.assertIsNone(codex.by_id(bad))
+
+    def test_discover_stops_at_limit_without_reading_older_heads(self):
+        self.write(UUID_A, mtime=1_767_700_000)
+        self.write(UUID_B, mtime=1_767_600_000)
+        with mock.patch.object(codex, "_meta", wraps=codex._meta) as meta:
+            self.assertEqual([r.session_id for r in codex.discover(CWD, 1)], [UUID_A])
+        self.assertEqual(meta.call_count, 1)
+
+    def test_unsafe_ids_never_become_refs(self):
+        good = self.write(UUID_A, mtime=1_767_600_000).read_bytes()
+        day = self.home / ".codex" / "sessions" / "2026" / "02" / "01"
+        day.mkdir(parents=True)
+        for stem in ("--evil", "-x", "x" * 200):
+            (day / ("rollout-2026-02-01T10-00-00-%s.jsonl" % stem)).write_bytes(good)
+        self.assertEqual([r.session_id for r in codex.discover(CWD)], [UUID_A])
+        self.assertEqual([r.session_id for r in codex.discover(None)], [UUID_A])
+        for bad in ("", "../x", UUID_A + "/x", "--evil", "-x", "x" * 200, UUID_A + "\n"):
+            self.assertIsNone(codex.by_id(bad), repr(bad))
 
     def test_argv_and_env(self):
         self.assertEqual(codex.resume("abc"), ["codex", "resume", "abc"])

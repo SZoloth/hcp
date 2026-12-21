@@ -1,13 +1,13 @@
 """Claude Code adapter: <root>/projects/<slug>/<session-uuid>.jsonl, one JSON record per line."""
 from __future__ import annotations
 
-import json
 import os
 import re
 from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home
+from hcp.adapters._common import HOSTILE, as_int, context_window_override, session_files, unquote_json, user_text
+from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
 
 NAME = "claude_code"
 LABEL = "Claude Code"
@@ -18,13 +18,11 @@ LARGE_WINDOW = 1_000_000
 
 SHELL_TOOLS = ("Bash",)
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-USER_NOISE = ("<", "Caveat:", "This session is being continued", "[Request interrupted", "# AGENTS.md instructions")
 
-_CWD = re.compile(rb'"cwd":"((?:[^"\\]|\\.)*)"')
+_CWD = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _CMD_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 _CMD_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 _EXIT_LINE = re.compile(r"^Exit code \d+$")
-_SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def root() -> str:
@@ -37,12 +35,7 @@ def slug(cwd: str) -> str:
 
 def _head_cwd(path: str) -> str:
     m = _CWD.search(tail.head(path))
-    if not m:
-        return ""
-    try:
-        return json.loads('"' + m.group(1).decode("utf-8", errors="replace") + '"')
-    except ValueError:
-        return ""
+    return unquote_json(m.group(1)) if m else ""
 
 
 def _cwd_variants(cwd: str) -> set:
@@ -50,23 +43,11 @@ def _cwd_variants(cwd: str) -> set:
     return {p, os.path.realpath(p)}
 
 
-def _ref(path: str, mtime: float, cwd: str = "") -> Ref:
-    return Ref(NAME, os.path.basename(path)[: -len(".jsonl")], path, _head_cwd(path) or cwd, mtime)
-
-
-def _jsonl_files(directory: str) -> List[Tuple[float, str]]:
-    out: List[Tuple[float, str]] = []
-    try:
-        with os.scandir(directory) as it:
-            for e in it:
-                if e.name.endswith(".jsonl") and e.is_file():
-                    try:
-                        out.append((e.stat().st_mtime, e.path))
-                    except OSError:
-                        continue
-    except OSError:
-        pass
-    return out
+def _ref(path: str, mtime: float, cwd: str = "") -> Optional[Ref]:
+    sid = os.path.basename(path)[: -len(".jsonl")]
+    if not safe_id(sid):
+        return None
+    return Ref(NAME, sid, path, _head_cwd(path) or cwd, mtime)
 
 
 def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
@@ -82,13 +63,15 @@ def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
             return []
     files: List[Tuple[float, str]] = []
     for d in dirs:
-        files.extend(_jsonl_files(d))
+        files.extend(session_files(d))
     files.sort(key=lambda f: (f[0], f[1]), reverse=True)
     refs: List[Ref] = []
     for mtime, path in files:
         if len(refs) >= limit:
             break
         ref = _ref(path, mtime, os.path.abspath(cwd) if cwd else "")
+        if ref is None:
+            continue
         if cwd and ref.cwd and not (_cwd_variants(ref.cwd) & wanted):
             continue
         refs.append(ref)
@@ -96,7 +79,7 @@ def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
 
 
 def by_id(session_id: str) -> Optional[Ref]:
-    if not session_id or not _SAFE_ID.match(session_id) or session_id.startswith("."):
+    if not safe_id(session_id):
         return None
     projects = os.path.join(root(), "projects")
     try:
@@ -112,7 +95,7 @@ def by_id(session_id: str) -> Optional[Ref]:
         except OSError:
             continue
         if best is None or mtime > best.mtime:
-            best = _ref(path, mtime)
+            best = _ref(path, mtime) or best
     return best
 
 
@@ -148,26 +131,11 @@ def _first_error_line(text: str) -> str:
 
 def _user_text(text: str) -> str:
     t = text.strip()
-    if t.startswith("<command-") and _CMD_NAME.search(t):
-        name = _CMD_NAME.search(t).group(1).strip()
+    name = _CMD_NAME.search(t) if t.startswith("<command-") else None
+    if name:
         args = _CMD_ARGS.search(t)
-        return fold((name + " " + args.group(1)).strip() if args else name, 280)
-    if not t or t.startswith(USER_NOISE):
-        return ""
-    return fold(t, 280)
-
-
-def _int(v: object) -> int:
-    return v if isinstance(v, int) and not isinstance(v, bool) else 0
-
-
-def _window_override() -> Optional[int]:
-    raw = env_path("HCP_CONTEXT_WINDOW")
-    try:
-        n = int(raw) if raw else 0
-    except ValueError:
-        return None
-    return n if n > 0 else None
+        return fold((name.group(1).strip() + " " + args.group(1)).strip() if args else name.group(1).strip(), 280)
+    return user_text(t)
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:
@@ -187,51 +155,54 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             o = tail.parse(line, stats)
             if o is None or o.get("isSidechain"):
                 continue
-            kind = o.get("type")
-            msg = o.get("message") if isinstance(o.get("message"), dict) else {}
-            if kind not in ("user", "assistant"):
-                continue
-            if not out.last_active and isinstance(o.get("timestamp"), str):
-                out.last_active = o["timestamp"]
-            if not out.branch and isinstance(o.get("gitBranch"), str):
-                out.branch = o["gitBranch"]
-            content = msg.get("content")
-            blocks = content if isinstance(content, list) else []
-            if kind == "assistant":
-                model = msg.get("model") if isinstance(msg.get("model"), str) else ""
-                if model and "[1m]" in model.lower():
-                    saw_1m = True
-                if o.get("isApiErrorMessage"):
-                    err = str(o.get("error") or "")
-                    text = _text(content)
-                    if err == "rate_limit":
+            try:
+                kind = o.get("type")
+                msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+                if kind not in ("user", "assistant"):
+                    continue
+                if not out.last_active and isinstance(o.get("timestamp"), str):
+                    out.last_active = o["timestamp"]
+                if not out.branch and isinstance(o.get("gitBranch"), str):
+                    out.branch = o["gitBranch"]
+                content = msg.get("content")
+                blocks = content if isinstance(content, list) else []
+                if kind == "assistant":
+                    model = msg.get("model") if isinstance(msg.get("model"), str) else ""
+                    if model and "[1m]" in model.lower():
+                        saw_1m = True
+                    if o.get("isApiErrorMessage"):
+                        err = str(o.get("error") or "")
+                        text = _text(content)
+                        if err == "rate_limit":
+                            if limit_state is None:
+                                limit_state = True
+                                sig.rate_limited = True
+                                sig.rate_limit_note = fold(text or "rate limit", 160)
+                        else:
+                            col.add(Event("error", fold(text or err, 200)))
+                    elif model != "<synthetic>":
                         if limit_state is None:
-                            limit_state = True
-                            sig.rate_limited = True
-                            sig.rate_limit_note = fold(text or "rate limit", 160)
-                    else:
-                        col.add(Event("error", fold(text or err, 200)))
-                elif model != "<synthetic>":
-                    if limit_state is None:
-                        limit_state = False
-                    usage = msg.get("usage")
-                    if not have_ctx and isinstance(usage, dict):
-                        total = (_int(usage.get("input_tokens")) + _int(usage.get("cache_read_input_tokens"))
-                                 + _int(usage.get("cache_creation_input_tokens")) + _int(usage.get("output_tokens")))
-                        if total:
-                            sig.context_tokens, have_ctx = total, True
-                            out.model = model
-                    _assistant_events(col, blocks, results)
-            else:
-                if not (o.get("isMeta") or o.get("isCompactSummary")):
-                    _user_events(col, content, results)
-            if col.full() and have_ctx and limit_state is not None:
-                early = True
-                break
+                            limit_state = False
+                        usage = msg.get("usage")
+                        if not have_ctx and isinstance(usage, dict):
+                            total = (as_int(usage.get("input_tokens")) + as_int(usage.get("cache_read_input_tokens"))
+                                     + as_int(usage.get("cache_creation_input_tokens")) + as_int(usage.get("output_tokens")))
+                            if total:
+                                sig.context_tokens, have_ctx = total, True
+                                out.model = model
+                        _assistant_events(col, blocks, results)
+                else:
+                    if not (o.get("isMeta") or o.get("isCompactSummary")):
+                        _user_events(col, content, results)
+                if col.full() and have_ctx and limit_state is not None:
+                    early = True
+                    break
+            except HOSTILE:
+                stats.bad_json += 1
     except OSError:
         pass
     if have_ctx:
-        window = _window_override()
+        window = context_window_override()
         if window is None:
             window = LARGE_WINDOW if saw_1m or (sig.context_tokens or 0) > DEFAULT_WINDOW else DEFAULT_WINDOW
         sig.context_window = window
@@ -276,7 +247,7 @@ def _assistant_events(col: Collector, blocks: list, results: Dict[str, Tuple[boo
 def _tool_event(col: Collector, b: dict, results: Dict[str, Tuple[bool, str]]) -> None:
     name = b.get("name")
     inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-    res = results.get(b.get("id"))
+    res = results.get(b.get("id")) if isinstance(b.get("id"), str) else None
     failed = res is not None and res[0]
     detail = _first_error_line(res[1]) if failed else ""
     if name in SHELL_TOOLS:

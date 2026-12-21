@@ -4,7 +4,7 @@
   "title": "hcp.checkpoint.v1",
   "description": "Portable checkpoint of one coding-agent session: what it was doing, where it stopped, and how much pressure it was under. Built from native stores with zero LLM tokens; fits in 500 tokens. Optional fields are omitted when empty.",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": [
     "schema",
     "source_harness",
@@ -58,7 +58,7 @@
     },
     "pressure": {
       "type": "object",
-      "additionalProperties": false,
+      "additionalProperties": true,
       "required": [
         "level"
       ],
@@ -115,7 +115,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "additionalProperties": false,
+        "additionalProperties": true,
         "required": [
           "cmd"
         ],
@@ -152,7 +152,7 @@
     },
     "provenance": {
       "type": "object",
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
         "truncated": {
           "type": "boolean",

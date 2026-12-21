@@ -19,6 +19,7 @@ Preconditions:
 
 - **Once.** Run `evidence.sh watch -- hcpx watch --once --warn-pct 75`. Exit `1` (pressure found).
 - **Files.** Run `python3 -m json.tool .hcp/latest.json` and `head -1 .hcp/HANDOFF.md`. JSON parses; Markdown starts with `# Handoff`.
+- **Symlink refusal.** Replace `.hcp` with a symlink (`rm -rf .hcp && ln -s "$SANDBOX/evidence" .hcp`), run `evidence.sh watch-symlink -- hcpx watch --once`. Exit `3`; stderr says it refuses to write through the symlink; nothing new appears in the link target. Remove the link afterwards.
 
 ## Gotchas
 

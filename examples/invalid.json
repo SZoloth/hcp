@@ -7,26 +7,25 @@
   "pressure": {
     "level": "rate_limited",
     "context_pct": 82.0,
-    "note": "You've hit your session limit · resets 5pm (America/Denver)"
+    "note": "You've hit your session limit · resets 5pm (UTC)"
   },
   "recent_intents": [
-    "Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.",
-    "Great. Run the linter and summarize what changed."
+    "Rerun the login test, then run the linter."
   ],
-  "last_assistant_state": "Lint is clean. I fixed the token check in x.py and added a regression test.",
+  "last_assistant_state": "Lint passes, but test_login still fails on the token expiry…",
   "recent_commands_or_errors": [
     {
       "cmd": "pytest -x tests/test_login.py",
       "ok": false,
-      "error": "FAILED tests/test_login.py::test_login - AssertionError: to…"
+      "error": "FAILED tests/test_login.py::test_login - AssertionError: as…"
     }
   ],
   "open_blockers": [
     "pytest -x tests/test_login.py failed: FAILED tests/test_log…"
   ],
-  "next_action": "Fix: pytest -x tests/test_login.py",
+  "next_action": "Next I'll check the token expiry comparison in x.py.",
   "redactions_applied": "twelve",
   "provenance": {
-    "dropped": 19
+    "dropped": 27
   }
 }

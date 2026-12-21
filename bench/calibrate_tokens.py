@@ -41,7 +41,7 @@ extra = [
  ("error", "error[E0502]: cannot borrow `self.buf` as mutable because it is also borrowed as immutable\n  --> src/reader.rs:142:17"),
  ("paths", "src/components/LoginForm.tsx, src/hooks/useSession.ts, tests/e2e/login.spec.ts, packages/api-client/src/index.ts"),
  ("ids", "session 0b8f2c1e-5d1a-4c3e-9f7a-2b6d8e4f1a90 head 4f9c2a1b7e3d branch feature/JIRA-4412-retry-backoff"),
- ("unicode", "Café résumé naïve — “quoted” · 5pm (America/Denver) · 日本語のテキスト · emoji ✅🚀"),
+ ("unicode", "Café résumé naïve — “quoted” · 5pm (UTC) · 日本語のテキスト · emoji ✅🚀"),
 ]
 for k, t in extra: add(k, t)
 encs = {n: tiktoken.get_encoding(n) for n in ("o200k_base", "cl100k_base")}

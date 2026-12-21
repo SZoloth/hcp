@@ -1,16 +1,20 @@
 """The CLI through a real subprocess against a seeded sandbox of harness stores."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
-from hcp import adapters, core, schema, tokens, validate
-from tests.fixtures import cli_env, run_cli, seed
+from hcp import adapters, cli, core, schema, tokens, validate
+from hcp.model import Event, Ref, Session, Signals
+from tests.fixtures import claude_code, cli_env, codex, run_cli, seed
 
 SECRETS = ("sk-ant-", "ghp_", "AKIA", "/Users/alice", "eyJhbGci")
 
@@ -229,6 +233,19 @@ class Checkpoint(SandboxCase):
         self.assertIn("--max-tokens", text(r.stderr))
         self.assertIn("--help", text(r.stderr))
 
+    def test_a_value_that_cannot_fit_is_a_store_failure_not_a_usage_error(self):
+        sid = "x" * 2000
+        sess = Session(Ref("claude_code", sid, "/x/t.jsonl", self.repo, 0.0), Signals(), [Event("user", "ask")])
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, self.box["env"]), \
+                mock.patch.object(adapters.claude_code, "load", return_value=sess), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = cli.main(["checkpoint", "claude_code", "--cwd", self.repo, "--max-tokens", "500"])
+            handoff_code = cli.main(["handoff", "claude_code", "--to", "codex", "--cwd", self.repo])
+        self.assertEqual((code, handoff_code), (3, 3), err.getvalue())
+        self.assertIn("do not fit 500 tokens", err.getvalue())
+        self.assertNotIn("--max-tokens 500 is too small", err.getvalue())
+
     def test_markdown(self):
         r = self.hcp("checkpoint", "codex", "--format", "md")
         out = text(r.stdout)
@@ -275,6 +292,135 @@ class Checkpoint(SandboxCase):
             self.assertIn("Add a retry to fetch()", cp["recent_intents"])
 
 
+class SessionIds(SandboxCase):
+    def test_the_prefix_status_shows_resolves_everywhere(self):
+        full = self.box["ids"]["claude_code"]
+        out = text(self.hcp("status").stdout)
+        self.assertIn(full[:8], out)
+        r = self.hcp("checkpoint", full[:8])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["session_id"], full)
+        r = self.hcp("handoff", full[:8], "--to", "codex", "--format", "json")
+        self.assertEqual((r.returncode, json.loads(r.stdout)["checkpoint"]["session_id"]), (0, full), r.stderr)
+        self.assertEqual(self.hcp("checkpoint", full[:4]).returncode, 0)
+
+    def test_a_prefix_finds_a_session_of_another_project(self):
+        with tempfile.TemporaryDirectory() as other:
+            r = self.hcp("checkpoint", self.box["ids"]["codex"][:8], cwd=other)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout)["session_id"], self.box["ids"]["codex"])
+
+    def test_too_short_or_unknown_prefixes_are_not_found(self):
+        for source in (self.box["ids"]["claude_code"][:3], "zzzz9999", "1111-no-such"):
+            r = self.hcp("checkpoint", source)
+            self.assertEqual(r.returncode, 1, (source, r.stderr))
+            self.assertIn("no session with id", text(r.stderr))
+
+    def test_an_ambiguous_prefix_lists_candidates_and_exits_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            from pathlib import Path
+            root = Path(os.path.realpath(d))
+            repo = root / "home" / "code" / "app"
+            repo.mkdir(parents=True)
+            now = time.time()
+            for i in range(7):
+                (claude_code if i % 2 else codex).write_session(root / "home", str(repo), session_id="abcd000%d-x" % i,
+                                                                mtime=now - i * 10)
+            env = cli_env(d)
+            r = run_cli(["checkpoint", "abcd"], env=env, cwd=repo)
+            err = text(r.stderr)
+            self.assertEqual(r.returncode, 2, err)
+            self.assertEqual(err.count("abcd000"), 5)
+            self.assertIn("... 2 more", err)
+            self.assertIn("claude_code abcd0001-x", err)
+            self.assertEqual(run_cli(["checkpoint", "abcd0003"], env=env, cwd=repo).returncode, 0)
+            self.assertEqual(run_cli(["handoff", "abcd", "--to", "codex"], env=env, cwd=repo).returncode, 2)
+
+
+class HandoffSource(SandboxCase):
+    def test_from_session_must_belong_to_source(self):
+        ids = self.box["ids"]
+        r = self.hcp("handoff", "bogus_harness", "--from-session", ids["claude_code"], "--to", "codex")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("SOURCE", text(r.stderr))
+        r = self.hcp("handoff", "codex", "--from-session", ids["claude_code"], "--to", "gemini")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("claude_code", text(r.stderr))
+        r = self.hcp("handoff", ids["codex"], "--from-session", ids["claude_code"], "--to", "gemini")
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_matching_or_auto_source_is_accepted(self):
+        ids = self.box["ids"]
+        for source in ("claude_code", "claude", "auto", ids["claude_code"], ids["claude_code"][:8]):
+            r = self.hcp("handoff", source, "--from-session", ids["claude_code"], "--to", "codex", "--format", "json")
+            self.assertEqual(r.returncode, 0, (source, r.stderr))
+            self.assertEqual(json.loads(r.stdout)["checkpoint"]["session_id"], ids["claude_code"])
+
+    def test_an_unknown_source_alone_is_a_finding(self):
+        r = self.hcp("handoff", "bogus_harness", "--to", "codex")
+        self.assertEqual(r.returncode, 1)
+
+
+class Thresholds(SandboxCase):
+    def test_checkpoint_and_handoff_take_the_same_thresholds_as_status(self):
+        cp = json.loads(self.hcp("checkpoint", "codex", "--warn-pct", "30", "--critical-pct", "40").stdout)
+        self.assertEqual(cp["pressure"]["level"], "critical")
+        cp = json.loads(self.hcp("checkpoint", "codex").stdout)
+        self.assertEqual(cp["pressure"]["level"], "ok")
+        doc = json.loads(self.hcp("handoff", "codex", "--to", "claude_code", "--format", "json",
+                                  "--warn-pct", "30", "--critical-pct", "40").stdout)
+        self.assertEqual(doc["checkpoint"]["pressure"]["level"], "critical")
+        for cmd in (("checkpoint",), ("handoff", "codex", "--to", "codex")):
+            self.assertEqual(self.hcp(*cmd, "--warn-pct", "90", "--critical-pct", "80").returncode, 2)
+
+
+class Messages(SandboxCase):
+    def test_paths_in_messages_are_scrubbed_of_the_home_directory(self):
+        project = os.path.join(self.box["home"], "emptyproj")
+        os.makedirs(project, exist_ok=True)
+        r = self.hcp("status", cwd=project)
+        self.assertIn("no sessions found for ~/emptyproj", text(r.stdout))
+        self.assertNotIn(self.box["home"], text(r.stdout))
+        r = self.hcp("checkpoint", cwd=project)
+        self.assertIn("~/emptyproj", text(r.stderr))
+        self.assertNotIn(self.box["home"], text(r.stderr))
+        r = self.hcp("checkpoint", "codex", cwd=project)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("~/emptyproj", text(r.stderr))
+        self.assertNotIn(self.box["home"], text(r.stderr))
+        r = self.hcp("status", "--cwd", os.path.join(project, "missing"))
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn(self.box["home"], text(r.stderr))
+
+
+class StoreFailure(SandboxCase):
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.box["env"]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(list(argv) + ["--cwd", self.repo])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_status_exits_3_when_a_requested_store_failed_and_nothing_was_read(self):
+        with mock.patch.object(adapters.codex, "discover", side_effect=RuntimeError("boom")):
+            code, out, err = self.run_main("status", "--harness", "codex", "--json")
+        self.assertEqual(code, 3, err)
+        self.assertIn("store failed", err)
+        self.assertEqual(json.loads(out), {"sessions": []})
+
+    def test_status_keeps_its_normal_exit_code_when_other_stores_gave_rows(self):
+        with mock.patch.object(adapters.codex, "discover", side_effect=RuntimeError("boom")):
+            code, out, err = self.run_main("status")
+        self.assertEqual(code, 1, err)
+        self.assertIn("store failed", err)
+        self.assertNotIn("codex ", out)
+
+    def test_every_store_failing_is_exit_3_in_table_mode_too(self):
+        with mock.patch.object(core, "sessions", side_effect=lambda cwd, h=None, limit=20, errors=None: (errors.append("x: boom"), [])[1]):
+            code, out, err = self.run_main("status")
+        self.assertEqual(code, 3, err)
+        self.assertIn("no sessions found", out)
+
+
 class Inspect(SandboxCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -305,6 +451,27 @@ class Inspect(SandboxCase):
         r = self.hcp("inspect", "-", input=json.dumps(fat).encode())
         self.assertEqual(r.returncode, 1)
         self.assertIn("over budget", text(r.stdout))
+
+    def test_json_report(self):
+        r = self.hcp("inspect", self.good, "--json")
+        doc = json.loads(r.stdout)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(set(doc), {"valid", "errors", "tokens"})
+        self.assertEqual((doc["valid"], doc["errors"]), (True, []))
+        self.assertEqual(doc["tokens"]["limit"], 500)
+        self.assertEqual(doc["tokens"]["fields"]["pressure"] > 0, True)
+        self.assertGreater(doc["tokens"]["total"], sum(1 for _ in doc["tokens"]["fields"]))
+        with open(self.good, encoding="utf-8") as f:
+            cp = json.load(f)
+        del cp["pressure"]
+        r = self.hcp("inspect", "-", "--json", input=json.dumps(cp).encode())
+        doc = json.loads(r.stdout)
+        self.assertEqual((r.returncode, doc["valid"]), (1, False))
+        self.assertTrue(doc["errors"])
+        r = self.hcp("inspect", "-", "--json", input=b"not json")
+        doc = json.loads(r.stdout)
+        self.assertEqual((r.returncode, doc["valid"], doc["tokens"]["fields"]), (1, False, {}))
+        self.assertIn("not JSON", doc["errors"][0])
 
     def test_garbage_input_is_a_finding_not_a_traceback(self):
         for blob in (b"\xff\xfe\x00{", b"not json at all", b"", b"[1, 2", b"[" * 100000):
@@ -378,6 +545,62 @@ class Core(SandboxCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("boom", errors[0])
 
+    def test_status_rows_scrub_the_id_model_and_note(self):
+        token = "ghp_" + "b" * 36
+        home = os.path.expanduser("~")
+        sig = Signals(rate_limited=True, rate_limit_note="limit hit, key %s" % token)
+        sess = Session(Ref("claude_code", token, "/x/t.jsonl", "", 0.0), sig, [], model="%s/models/x" % home)
+        ref = Ref("claude_code", token, "/x/t.jsonl", "", time.time())
+        with mock.patch.object(adapters.claude_code, "load", return_value=sess):
+            row = core.status_rows([ref], 75, 90)[0]
+        for field in ("session_id", "model", "note"):
+            self.assertNotIn("ghp_", row[field], field)
+        self.assertEqual(row["session_id"], "[REDACTED:github_token]")
+        self.assertEqual(row["model"], "~/models/x")
+        self.assertNotIn(token, core.dump_json({"sessions": [row]}))
+
+    def test_status_never_prints_a_secret_shaped_session_id(self):
+        token = "ghp_" + "c" * 36
+        path = os.path.join(self.box["home"], ".claude", "projects", "-x", token + ".jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path, "w") as f:
+                f.write(json.dumps({"type": "user", "sessionId": token, "cwd": self.repo, "timestamp": "2026-02-01T00:00:00.000Z",
+                                    "message": {"role": "user", "content": "hi"}}) + "\n")
+            for args in (("status", "--all"), ("status", "--all", "--json")):
+                r = self.hcp(*args)
+                self.assertNotIn(token, text(r.stdout))
+                self.assertNotIn("ghp_" + "c" * 8, text(r.stdout))
+        finally:
+            os.remove(path)
+
+    def test_write_atomic_never_follows_a_planted_temp_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            victim = os.path.join(d, "victim.txt")
+            with open(victim, "w") as f:
+                f.write("keep me")
+            os.symlink(victim, os.path.join(d, ".f.txt.%d.tmp" % os.getpid()))
+            core.write_atomic(os.path.join(d, "f.txt"), "new")
+            with open(victim) as f:
+                self.assertEqual(f.read(), "keep me")
+            with open(os.path.join(d, "f.txt")) as f:
+                self.assertEqual(f.read(), "new")
+
+    def test_write_atomic_removes_its_temp_file_on_failure_and_honours_umask(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "f.txt")
+            with mock.patch("hcp.core.os.replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    core.write_atomic(path, "a")
+            self.assertEqual(os.listdir(d), [])
+            old = os.umask(0o027)
+            try:
+                core.write_atomic(path, "a")
+            finally:
+                os.umask(old)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
+            self.assertEqual(os.listdir(d), ["f.txt"])
+
     def test_write_atomic(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "f.txt")
@@ -390,3 +613,19 @@ class Core(SandboxCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExpiredPressure(unittest.TestCase):
+    def test_checkpoint_does_not_report_a_rate_limit_that_status_calls_expired(self):
+        with tempfile.TemporaryDirectory() as d:
+            box = seed(d)
+            path = claude_code.write_session(__import__("pathlib").Path(box["home"]), box["repo"],
+                                             session_id="99999999-9999-4999-8999-999999999999",
+                                             rate_limited=True, mtime=time.time() - 9 * 86400)
+            self.assertTrue(os.path.isfile(path))
+            env = cli_env(d)
+            cp = json.loads(run_cli(["checkpoint", "99999999"], env=env, cwd=box["repo"]).stdout)
+            self.assertNotEqual(cp["pressure"]["level"], "rate_limited")
+            rows = json.loads(run_cli(["status", "--json"], env=env, cwd=box["repo"]).stdout)["sessions"]
+            old = [r for r in rows if r["session_id"].startswith("99999999")][0]
+            self.assertNotEqual(old["level"], "rate_limited")

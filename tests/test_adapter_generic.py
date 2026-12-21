@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from hcp import tail
-from hcp.adapters import generic
+from hcp.adapters import _common, generic
 
 
 def jl(*records) -> bytes:
@@ -119,26 +119,26 @@ class Helpers(unittest.TestCase):
     def test_user_text_filters_harness_noise(self):
         for noisy in ("<command-name>x</command-name>", "Caveat: do not", "This session is being continued from",
                       "[Request interrupted by user]", "# AGENTS.md instructions for /x", "", "  \n "):
-            self.assertEqual(generic.user_text(noisy), "")
-        self.assertEqual(generic.user_text("  fix   it\nnow "), "fix it now")
-        self.assertEqual(len(generic.user_text("y" * 1000)), 280)
+            self.assertEqual(_common.user_text(noisy), "")
+        self.assertEqual(_common.user_text("  fix   it\nnow "), "fix it now")
+        self.assertEqual(len(_common.user_text("y" * 1000)), 280)
 
     def test_iso_ms(self):
-        self.assertEqual(generic.iso_ms(1_767_600_000_000), "2026-01-05T08:00:00Z")
-        self.assertEqual(generic.iso_ms(None), "")
-        self.assertEqual(generic.iso_ms("x"), "")
-        self.assertEqual(generic.iso_ms(1e30), "")
+        self.assertEqual(_common.iso_ms(1_767_600_000_000), "2026-01-05T08:00:00Z")
+        self.assertEqual(_common.iso_ms(None), "")
+        self.assertEqual(_common.iso_ms("x"), "")
+        self.assertEqual(_common.iso_ms(1e30), "")
 
-    def test_env_window(self):
+    def test_context_window_override(self):
         for raw, want in (("123456", 123456), ("0", None), ("-5", None), ("abc", None), ("", None)):
             with self.subTest(raw=raw), mock.patch.dict(os.environ, {"HCP_CONTEXT_WINDOW": raw}):
-                self.assertEqual(generic.env_window(), want)
+                self.assertEqual(_common.context_window_override(), want)
 
     def test_rate_limit_pattern(self):
         for text in ("HTTP 429", "RESOURCE_EXHAUSTED", "quota exceeded", "Rate limit", "rate_limit_error", "too many requests"):
-            self.assertTrue(generic.RATE_LIMIT.search(text), text)
+            self.assertTrue(_common.RATE_LIMIT.search(text), text)
         for text in ("port 14290 busy", "all good"):
-            self.assertFalse(generic.RATE_LIMIT.search(text), text)
+            self.assertFalse(_common.RATE_LIMIT.search(text), text)
 
 
 if __name__ == "__main__":

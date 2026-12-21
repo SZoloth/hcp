@@ -1,4 +1,4 @@
-"""Generic JSONL transcript reader, plus the text helpers the Gemini and OpenCode adapters share.
+"""Generic JSONL transcript reader.
 
 Not registered in ADAPTERS: it has no store to discover. Callers hand it a file with `load_file`.
 Records are OpenAI-chat style, {"role": "user"|"assistant"|"tool", "content": str | [{type, text}]},
@@ -7,70 +7,14 @@ and optional {"type": "command", "command": str, "exit_code": int, "stderr": str
 from __future__ import annotations
 
 import os
-import re
-from datetime import datetime, timezone
 from typing import Optional
 
 from hcp import tail
-from hcp.model import Collector, Event, Ref, Session, env_path, fold
+from hcp.adapters._common import HOSTILE, first_line, text_of, user_text
+from hcp.model import Collector, Event, Ref, Session, fold
 
 NAME = "generic"
 LABEL = "Generic transcript"
-
-USER_NOISE = ("<", "Caveat:", "This session is being continued", "[Request interrupted", "# AGENTS.md instructions")
-RATE_LIMIT = re.compile(r"\b429\b|RESOURCE_EXHAUSTED|quota|rate[\s_-]?limit|too many requests", re.I)
-TEXT_TYPES = (None, "text", "input_text", "output_text")
-
-
-def text_of(content: object) -> str:
-    """The visible text of a message `content`: a string, a {text} part, or a list of those."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, dict):
-        content = [content]
-    if not isinstance(content, list):
-        return ""
-    out = []
-    for part in content:
-        if isinstance(part, str):
-            out.append(part)
-        elif isinstance(part, dict) and part.get("type") in TEXT_TYPES and isinstance(part.get("text"), str):
-            out.append(part["text"])
-    return "\n".join(t for t in out if t)
-
-
-def user_text(text: str) -> str:
-    """What the human typed, folded to 280 characters; "" when `text` is empty or harness-injected."""
-    t = (text or "").strip()
-    if not t or t.startswith(USER_NOISE):
-        return ""
-    return fold(t, 280)
-
-
-def first_line(text: object, limit: int = 160) -> str:
-    for line in str(text or "").splitlines():
-        if line.strip():
-            return fold(line, limit)
-    return ""
-
-
-def env_window() -> Optional[int]:
-    """HCP_CONTEXT_WINDOW as a positive integer, or None when unset or invalid."""
-    raw = env_path("HCP_CONTEXT_WINDOW")
-    try:
-        n = int(raw) if raw else 0
-    except ValueError:
-        return None
-    return n if n > 0 else None
-
-
-def iso_ms(ms: object) -> str:
-    """Epoch milliseconds as an ISO 8601 UTC string, "" when not a usable number."""
-    try:
-        dt = datetime.fromtimestamp(float(ms) / 1000.0, timezone.utc)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return ""
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _command(rec: dict, col: Collector) -> None:
@@ -104,15 +48,18 @@ def load_file(path: str, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict]
             rec = tail.parse(line, stats)
             if rec is None:
                 continue
-            if not last_active and isinstance(rec.get("timestamp"), str):
-                last_active = rec["timestamp"]
-            role = rec.get("role")
-            if rec.get("type") == "command":
-                _command(rec, col)
-            elif role == "assistant":
-                col.add(Event("assistant", fold(text_of(rec.get("content")), 280)))
-            elif role == "user":
-                col.add(Event("user", user_text(text_of(rec.get("content")))))
+            try:
+                if not last_active and isinstance(rec.get("timestamp"), str):
+                    last_active = rec["timestamp"]
+                role = rec.get("role")
+                if rec.get("type") == "command":
+                    _command(rec, col)
+                elif role == "assistant":
+                    col.add(Event("assistant", fold(text_of(rec.get("content")), 280)))
+                elif role == "user":
+                    col.add(Event("user", user_text(text_of(rec.get("content")))))
+            except HOSTILE:
+                stats.bad_json += 1
     except OSError:
         pass
     return Session(

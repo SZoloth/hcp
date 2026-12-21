@@ -16,16 +16,17 @@ SECRETS = ("sk-ant-", "ghp_", "AKIA", "/Users/alice", "eyJhbGci")
 
 
 class Registry(unittest.TestCase):
-    def test_every_adapter_has_a_target_and_the_templates_agree_with_it(self):
-        self.assertEqual(set(handoff.TARGETS), set(adapters.ADAPTERS))
-        for name, row in handoff.TARGETS.items():
-            self.assertTrue(row["label"])
+    def test_every_adapter_is_a_target_and_handoff_uses_its_own_launch_and_resume(self):
+        for name, mod in adapters.ADAPTERS.items():
+            self.assertEqual(handoff.target_name(name), name)
+            self.assertEqual(handoff.label(name), mod.LABEL)
             launch = handoff.launch(name, "do the thing")
-            self.assertEqual(launch[0], row["launch"][0], name)
+            self.assertEqual(launch, mod.launch("do the thing"))
             self.assertIn("do the thing", launch)
             resume = handoff.resume(name, "abc123")
-            self.assertEqual(resume[0], row["resume"][0], name)
+            self.assertEqual(resume, mod.resume("abc123"))
             self.assertIn("abc123", resume)
+        self.assertEqual([hasattr(handoff, n) for n in ("TARGETS", "_fill")], [False, False])
 
     def test_aliases_resolve(self):
         self.assertEqual(handoff.target_name("claude"), "claude_code")
@@ -91,11 +92,11 @@ class Cli(unittest.TestCase):
             self.assertNotIn(secret, out)
 
     def test_cmd_is_a_launch_line_for_each_target(self):
-        for target in handoff.TARGETS:
+        for target, mod in adapters.ADAPTERS.items():
             r = self.hcp("claude_code", "--to", target, "--format", "cmd")
             self.assertEqual(r.returncode, 0)
             argv = shlex.split(r.stdout.decode())
-            self.assertEqual(argv[0], handoff.TARGETS[target]["launch"][0])
+            self.assertEqual(argv[0], mod.launch("x")[0])
             self.assertIn("Continue work from", " ".join(argv))
             self.assertTrue(r.stdout.decode().endswith("\n"))
 

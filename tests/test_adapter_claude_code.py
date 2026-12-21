@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -73,6 +74,21 @@ class DiscoverTests(Base):
         self.assertEqual(clash.parent.name, "-Users-alice-a-b")
         self.assertEqual([r.session_id for r in cc.discover("/Users/alice/a-b")], ["c", "a"])
 
+    def test_head_cwd_with_spaced_json_separators(self):
+        # json.dumps defaults put a space after the colon; a compact-only regex finds no cwd.
+        d = self.home / ".claude" / "projects" / fx.slug(CWD)
+        d.mkdir(parents=True)
+        head = {"type": "user", "cwd": CWD, "sessionId": "spaced",
+                "message": {"role": "user", "content": "hi"}}
+        (d / "spaced.jsonl").write_text(json.dumps(head) + "\n")
+        self.assertIn('"cwd": "', (d / "spaced.jsonl").read_text())
+        self.assertEqual(cc.by_id("spaced").cwd, CWD)
+        self.assertEqual(cc.discover(CWD)[0].cwd, CWD)
+        # same slug, different cwd: only the head cwd can tell them apart
+        self.assertEqual(fx.slug("/Users/alice/secret/project"), fx.slug(CWD))
+        (d / "clash.jsonl").write_text(json.dumps(dict(head, cwd="/Users/alice/secret/project")) + "\n")
+        self.assertEqual([r.session_id for r in cc.discover(CWD)], ["spaced"])
+
     def test_by_id(self):
         p = self.write("abc-123")
         ref = cc.by_id("abc-123")
@@ -80,6 +96,16 @@ class DiscoverTests(Base):
         self.assertEqual(ref.cwd, CWD)
         for bad in ("", "../x", "a/b", ".hidden"):
             self.assertIsNone(cc.by_id(bad))
+
+    def test_unsafe_session_ids_never_become_refs(self):
+        self.write("good", mtime=1_700_000_000)
+        for sid in ("--dangerously-skip-permissions", "-x", ".hidden", "x" * 200, "a b"):
+            self.write(sid, mtime=1_700_000_500)
+        for cwd in (CWD, None):
+            self.assertEqual([r.session_id for r in cc.discover(cwd, 10)], ["good"])
+        for bad in ("--dangerously-skip-permissions", "-x", "x" * 200, "a b", "good\n"):
+            self.assertIsNone(cc.by_id(bad), repr(bad))
+        self.assertEqual(cc.by_id("good").session_id, "good")
 
     def test_argv_and_env(self):
         self.assertEqual(cc.resume("abc"), ["claude", "--resume", "abc"])
@@ -90,30 +116,58 @@ class DiscoverTests(Base):
 
 
 class LoadTests(Base):
+    def test_terminal_escapes_in_text_and_paths_do_not_reach_events(self):
+        path = self.write()
+        r = fx._Rec(CWD, "s1")
+        r.n = 900
+        edit = r.tool("Write", {"file_path": "/tmp/\x1b[31mred.py", "content": "x"})
+        fx.append(path, r.user("evil \x1b]52;c;ZWNobw==\x07 \x1b[2Jclear"), edit, r.result(fx.tool_id(edit), "ok"))
+        sess = self.load(path)
+        for e in sess.events:
+            self.assertNotRegex(e.text + e.detail, "[\x00-\x08\x0e-\x1f\x7f-\x9f]")
+        self.assertIn("evil ]52;c;ZWNobw== [2Jclear", [e.text for e in self.kinds(sess, "user")])
+        self.assertIn("/tmp/[31mred.py", [e.text for e in self.kinds(sess, "edit")])
+
     def test_events_filter_noise_and_match_commands(self):
         sess = self.load(self.write())
         users = [e.text for e in self.kinds(sess, "user")]
         self.assertEqual(len(users), 5)
         self.assertTrue(users[0].startswith("/review the auth module"))
         self.assertTrue(users[1].startswith("Please fix the failing login test"))
-        self.assertEqual(users[-1], "Great. Run the linter and summarize what changed.")
+        self.assertEqual(users[-1], "Rerun the login test, then run the linter.")
         blob = " ".join(users)
         for noise in ("Caveat", "local-command", "system-reminder", "continued from a previous"):
             self.assertNotIn(noise, blob)
         asst = [e.text for e in self.kinds(sess, "assistant")]
-        self.assertTrue(asst[-1].startswith("Lint is clean"))
+        self.assertTrue(asst[-1].startswith("Lint passes, but test_login still fails"))
+        self.assertIn("Next I'll check the token expiry comparison in x.py.", asst[-1])
         self.assertNotIn("internal reasoning", " ".join(asst))
         cmds = self.kinds(sess, "command")
         self.assertEqual([(c.text, c.ok) for c in cmds],
-                         [("pytest -x tests/test_login.py", False), ("pytest -q", True), ("ruff check .", True)])
-        self.assertTrue(cmds[0].detail.startswith("FAILED tests/test_login.py::test_login"))
-        self.assertEqual(cmds[1].detail, "")
+                         [("pytest -x tests/test_login.py", False), ("pytest -x tests/test_login.py", False),
+                          ("ruff check .", True)])
+        self.assertTrue(cmds[0].detail.startswith("FAILED tests/test_login.py::test_login - AssertionError: token"))
+        self.assertTrue(cmds[1].detail.startswith("FAILED tests/test_login.py::test_login - AssertionError: assert"))
+        self.assertEqual(cmds[2].detail, "")
         self.assertEqual([e.text for e in self.kinds(sess, "edit")],
                          ["/Users/alice/secret-project/x.py", "/Users/alice/secret-project/tests/test_regression.py"])
         self.assertEqual(sess.model, "claude-sonnet-4-5")
         self.assertEqual(sess.branch, "feature/login-fix")
         self.assertTrue(sess.last_active.startswith("2026-01-05"))
         self.assertFalse(sess.truncated)
+
+    def test_fixture_ends_in_a_coherent_mid_task_stop(self):
+        sess = self.load(self.write(rate_limited=True))
+        cmds = self.kinds(sess, "command")
+        pytest_runs = [c for c in cmds if c.text.startswith("pytest")]
+        self.assertTrue(pytest_runs and all(c.ok is False for c in pytest_runs), "the login test never passes")
+        self.assertIn("AssertionError", pytest_runs[-1].detail)
+        last = self.kinds(sess, "assistant")[-1].text
+        self.assertIn("still fails", last)
+        self.assertRegex(last, r"Next I'll \w+")
+        self.assertNotRegex(last, r"(?i)lint is clean|\bfixed\b|all tests pass")
+        self.assertIn("(UTC)", sess.signals.rate_limit_note)
+        self.assertNotIn("America/", sess.signals.rate_limit_note)
 
     def test_event_text_is_folded_and_capped(self):
         p = self.write()
@@ -211,7 +265,7 @@ class SignalTests(Base):
         p = self.write()
         r = fx._Rec(CWD, "s1")
         r.n = 900
-        fx.append(p, r.api_error("rate_limit", "You've hit your weekly limit · resets Nov 12 at 11pm (America/Denver)"))
+        fx.append(p, r.api_error("rate_limit", "You've hit your weekly limit · resets Nov 12 at 11pm (UTC)"))
         sig = self.load(p).signals
         self.assertTrue(sig.rate_limited)
         self.assertIn("weekly limit", sig.rate_limit_note)
@@ -272,7 +326,7 @@ class ChaosTests(Base):
         p = self.write(pad_bytes=6_000_000)
         self.assertGreater(p.stat().st_size, 7_000_000)
         sess = cc.load(cc.by_id("s1"))
-        self.assertEqual(self.kinds(sess, "user")[-1].text, "Great. Run the linter and summarize what changed.")
+        self.assertEqual(self.kinds(sess, "user")[-1].text, "Rerun the login test, then run the linter.")
         self.assertEqual(self.kinds(sess, "command")[-1].text, "ruff check .")
         self.assertEqual(sess.signals.context_tokens, 80_000)
         self.assertEqual(len(self.kinds(sess, "user")), 5)

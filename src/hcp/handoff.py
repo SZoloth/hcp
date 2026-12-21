@@ -3,51 +3,36 @@ from __future__ import annotations
 
 import os
 import shlex
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from hcp import adapters, envelope
 
-# argv templates are the fallback; an adapter's own launch()/resume() wins when it has one.
-TARGETS: Dict[str, dict] = {
-    "claude_code": {"label": "Claude Code", "launch": ["claude", "{prompt}"], "resume": ["claude", "--resume", "{id}"]},
-    "codex": {"label": "Codex CLI", "launch": ["codex", "{prompt}"], "resume": ["codex", "resume", "{id}"]},
-    "gemini": {"label": "Gemini CLI", "launch": ["gemini", "-i", "{prompt}"], "resume": ["gemini", "--resume", "{id}"]},
-    "opencode": {"label": "OpenCode", "launch": ["opencode", "--prompt", "{prompt}"],
-                 "resume": ["opencode", "--session", "{id}"]},
-}
-
 
 def target_name(name: str) -> Optional[str]:
-    """The canonical TARGETS key for a name or alias, or None."""
+    """The canonical harness name for a name or alias, or None."""
     mod = adapters.get(name)
-    return mod.NAME if mod and mod.NAME in TARGETS else None
+    return mod.NAME if mod else None
 
 
 def label(name: str) -> str:
-    key = target_name(name)
-    return TARGETS[key]["label"] if key else name
-
-
-def _fill(template: List[str], **values: str) -> List[str]:
-    return [part.format(**values) if "{" in part else part for part in template]
+    mod = adapters.get(name)
+    return mod.LABEL if mod else name
 
 
 def launch(target: str, prompt: str) -> List[str]:
-    key = target_name(target)
-    if key is None:
+    """argv that starts `target` with `prompt`. Raises KeyError for an unknown target."""
+    mod = adapters.get(target)
+    if mod is None:
         raise KeyError(target)
-    mod = adapters.get(key)
-    fn = getattr(mod, "launch", None)
-    return list(fn(prompt)) if fn else _fill(TARGETS[key]["launch"], prompt=prompt)
+    return list(mod.launch(prompt))
 
 
 def resume(target: str, session_id: str) -> List[str]:
-    key = target_name(target)
-    if key is None:
+    """argv that resumes one of `target`'s own sessions. Raises KeyError for an unknown target."""
+    mod = adapters.get(target)
+    if mod is None:
         raise KeyError(target)
-    mod = adapters.get(key)
-    fn = getattr(mod, "resume", None)
-    return list(fn(session_id)) if fn else _fill(TARGETS[key]["resume"], id=session_id)
+    return list(mod.resume(session_id))
 
 
 def prompt(cp: dict) -> str:
