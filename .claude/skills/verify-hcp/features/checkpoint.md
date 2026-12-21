@@ -1,0 +1,30 @@
+# Checkpoint
+
+`hcp checkpoint` turns the newest session for a repo into a scrubbed `hcp.checkpoint.v1` envelope under a token budget, as JSON or Markdown. `hcp inspect` validates one and prints its token breakdown.
+
+## Sub-features
+
+- `cp-json` emits the envelope as JSON.
+- `cp-md` emits the Markdown handoff.
+- `cp-scrub` removes planted secrets and home paths and counts them.
+- `cp-inspect` validates and prints the budget.
+
+## How to get to it (user POV)
+
+- Run `hcp checkpoint [harness|session-id] [--format json|md] [--out FILE]`.
+- Run `hcp inspect FILE`.
+
+## Driving it with evidence.sh
+
+Preconditions:
+
+- Sandbox env loaded, cwd `$SANDBOX/repo`.
+
+- **JSON.** Run `evidence.sh cp -- hcpx checkpoint claude_code --format json --out "$SANDBOX/evidence/cp.json"`. Exit `0`; the file exists.
+- **Inspect.** Run `evidence.sh inspect -- hcpx inspect "$SANDBOX/evidence/cp.json"`. Exit `0`; total tokens ≤ 450.
+- **Scrub.** Run `grep -c -e sk-ant- -e ghp_ -e AKIA -e /Users/alice "$SANDBOX/evidence/cp.json"`. Prints `0`; `redactions_applied` > 0.
+- **Markdown.** Run `evidence.sh cp-md -- hcpx checkpoint --format md`. Stdout starts with `# Handoff`.
+
+## Gotchas
+
+- Without a harness argument, `checkpoint` picks the most recently active session in the repo.

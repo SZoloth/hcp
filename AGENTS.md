@@ -1,0 +1,34 @@
+# Working in this repo
+
+`hcp` is the reference implementation of the Harness Continuity Protocol: a Python 3.9+ CLI and library with zero third-party runtime dependencies. Read `SPEC.md` before changing anything an adapter emits.
+
+## Build and run
+
+No build step. Run from a checkout:
+
+```sh
+PYTHONPATH=src python3 -m hcp --help
+```
+
+Or install the console script in an isolated env: `uvx --from . hcp --help` (or `pipx install .`).
+
+## Test
+
+```sh
+python3 -m unittest discover -s tests -t . -q     # unit, integration, chaos (~20 s)
+python3 bench/bench.py                            # latency on 1/10/50 MB synthetic transcripts
+PYTHONPATH=src python3 -m hcp schema | diff - schemas/checkpoint.v1.json   # schema file has not drifted
+python3 examples/regen.py && git diff --exit-code examples/ README.md   # samples are current CLI output
+```
+
+All four must pass before a commit. Tests never read the real `~/.claude`, `~/.codex`, `~/.gemini` or OpenCode stores: each test points the adapter env vars (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_DATA_DIR`) and `HOME` at a temp dir.
+
+`.primitive.json` declares the CLI contract (help, wrong-call exit 2, clean and finding cases, failure edges) for contract checkers.
+
+## Rules
+
+- Standard library only. No network calls, no LLM calls, no writes to any harness store.
+- Hot paths read transcripts from the end with bounded seeks (`src/hcp/tail.py`). Never `read()` a whole transcript.
+- Every string that leaves the process passes through `src/hcp/scrub.py` first.
+- Exit codes: 0 ok, 1 finding (pressure, invalid checkpoint, no session), 2 bad usage, 3 a store or dependency failed.
+- Verify behavior through the CLI with the `verify-hcp` skill in `.claude/skills/verify-hcp/`.
