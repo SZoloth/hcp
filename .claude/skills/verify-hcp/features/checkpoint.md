@@ -23,6 +23,7 @@ Preconditions:
 - **JSON.** Run `evidence.sh cp -- hcpx checkpoint claude_code --format json --out "$SANDBOX/evidence/cp.json"`. Exit `0`; the file exists.
 - **Inspect.** Run `evidence.sh inspect -- hcpx inspect "$SANDBOX/evidence/cp.json"`. Exit `0`; total tokens ≤ 450.
 - **Scrub.** Run `grep -c -e sk-ant- -e ghp_ -e AKIA -e /Users/alice "$SANDBOX/evidence/cp.json"`. Prints `0`; `redactions_applied` > 0.
+- **Cursor source.** Run `evidence.sh cp-cursor -- hcpx checkpoint cursor --format json`. Exit `0`; `source_harness` is `cursor`; no planted secret.
 - **Markdown.** Run `evidence.sh cp-md -- hcpx checkpoint --format md`. Stdout starts with `# Handoff`.
 - **Id prefix.** Run `evidence.sh prefix -- hcpx checkpoint 1111`. Exit `0`; `session_id` is the full Claude id `11111111-…`.
 - **JSON inspect.** Run `evidence.sh inspect-json -- hcpx inspect "$SANDBOX/evidence/cp.json" --json`. `valid` is true and `tokens.total` ≤ 450.

@@ -6,7 +6,7 @@ The maintained source for verifying what a user of `hcp` sees. Read this index, 
 
 - Create a sandbox with `.claude/skills/verify-hcp/sandbox.sh` and `. "$SANDBOX/env.sh"`.
 - Work from `$SANDBOX/repo`, a git repo with one dirty file.
-- The sandbox seeds one session per harness (`claude_code`, `codex`, `gemini`, `opencode`) whose cwd is `$SANDBOX/repo`. The Claude transcript sits at 82% context fill and ends in a rate-limit record; the others sit below 50%.
+- The sandbox seeds one session per harness (`claude_code`, `codex`, `gemini`, `opencode`, `cursor`) whose cwd is `$SANDBOX/repo`. The Claude transcript sits at 82% context fill and ends in a rate-limit record; the others sit below 50%.
 - Never run a drive without the sandbox env loaded: `hcp` would read the real stores in `$HOME`.
 
 ## Driving conventions

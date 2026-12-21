@@ -20,7 +20,7 @@ Preconditions:
 - Sandbox env loaded, cwd `$SANDBOX/repo`.
 
 - **Table.** Run `evidence.sh status -- hcpx status`. Exit `1`; the `claude_code` line shows `rate_limited`.
-- **JSON.** Run `evidence.sh status-json -- hcpx status --json`. Stdout parses; each of the four harnesses appears with `context_pct` and `level`.
+- **JSON.** Run `evidence.sh status-json -- hcpx status --json`. Stdout parses; each of the five harnesses appears with `context_pct` and `level`.
 - **Filter.** Run `evidence.sh status-codex -- hcpx status --harness codex --json`. Only `codex` sessions appear; exit `0`.
 
 ## Gotchas

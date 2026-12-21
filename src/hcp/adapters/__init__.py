@@ -23,9 +23,9 @@ malformed store: a bad file yields fewer refs or an emptier Session.
 """
 from __future__ import annotations
 
-from hcp.adapters import claude_code, codex, gemini, opencode
+from hcp.adapters import claude_code, codex, cursor, gemini, opencode
 
-ADAPTERS = {m.NAME: m for m in (claude_code, codex, gemini, opencode)}
+ADAPTERS = {m.NAME: m for m in (claude_code, codex, gemini, opencode, cursor)}
 ALIASES = {"claude": "claude_code", "claude-code": "claude_code", "gemini-cli": "gemini", "gemini_cli": "gemini"}
 
 

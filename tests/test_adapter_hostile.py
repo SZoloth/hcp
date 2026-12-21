@@ -11,9 +11,10 @@ from pathlib import Path
 from unittest import mock
 
 from hcp import tail
-from hcp.adapters import claude_code, codex, gemini, generic, opencode
+from hcp.adapters import claude_code, codex, cursor, gemini, generic, opencode
 from tests.fixtures import claude_code as cc_fx
 from tests.fixtures import codex as cx_fx
+from tests.fixtures import cursor as cu_fx
 from tests.fixtures import gemini as gm_fx
 from tests.fixtures import opencode as oc_fx
 
@@ -65,7 +66,8 @@ class Sandbox(unittest.TestCase):
         self.home = Path(self.tmp.name)
         env = {"HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
                "CODEX_HOME": str(self.home / ".codex"), "GEMINI_CLI_HOME": str(self.home),
-               "OPENCODE_DATA_DIR": str(oc_fx.store_root(self.home))}
+               "OPENCODE_DATA_DIR": str(oc_fx.store_root(self.home)),
+               "CURSOR_DATA_DIR": str(cu_fx.store_root(self.home))}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -196,6 +198,22 @@ class OpenCodeRepros(Sandbox):
         self.assertLoadsCleanly(opencode, opencode.by_id("ses_a"))
 
 
+class CursorRepros(Sandbox):
+    def test_odd_rows_beside_real_ones(self):
+        cu_fx.write_session(self.home, CWD, session_id="chat-a")
+        db = sqlite3.connect(str(cu_fx.global_db(self.home)))
+        key = "bubbleId:chat-a:%s"
+        for i, raw in enumerate((b"5", b"[]", b'{"type":2,"toolFormerData":[1],"errorDetails":[[[]]]}', b"[" * 100_000,
+                                 json.dumps({"type": 2, "toolFormerData": {"name": [1], "params": "[" * 50_000}}).encode())):
+            db.execute("INSERT INTO cursorDiskKV VALUES (?, ?)", (key % ("odd%d" % i), raw))
+        row = json.loads(db.execute("SELECT value FROM cursorDiskKV WHERE key = 'composerData:chat-a'").fetchone()[0])
+        row["fullConversationHeadersOnly"] += [{"bubbleId": "odd%d" % i, "type": 2} for i in range(5)]
+        db.execute("INSERT INTO cursorDiskKV VALUES ('composerData:chat-a', ?)", (json.dumps(row),))
+        db.commit()
+        db.close()
+        self.assertLoadsCleanly(cursor, cursor.by_id("chat-a"))
+
+
 def mutate(rng: random.Random, node, rate: float = 0.12):
     """A copy of `node` with random sub-nodes swapped for hostile values."""
     if rng.random() < rate:
@@ -274,6 +292,28 @@ class Fuzz(Sandbox):
                 db.close()
                 with self.subTest(schema=schema, seed=seed):
                     self.assertLoadsCleanly(opencode, opencode.by_id("ses_a"), expect_user=False)
+
+    def test_cursor_sqlite(self):
+        for seed, layout in [(n, k) for n in range(self.ROUNDS) for k in ("headers", "chunked", "inline")]:
+            rng = random.Random(seed)
+            db_path = cu_fx.global_db(self.home)
+            db_path.unlink(missing_ok=True)
+            cu_fx.write_session(self.home, CWD, session_id="chat-a", index="both", layout=layout)
+            db = sqlite3.connect(str(db_path))
+            for table in ("cursorDiskKV", "ItemTable"):
+                for rowid, raw in db.execute("SELECT rowid, value FROM %s" % table).fetchall():
+                    if rng.random() < 0.5:
+                        db.execute("UPDATE %s SET value = ? WHERE rowid = ?" % table,
+                                   (json.dumps(mutate(rng, json.loads(raw))), rowid))
+            db.commit()
+            db.close()
+            for ref in cursor.discover(None, 5) + cursor.discover(CWD, 5):
+                with self.subTest(seed=seed, layout=layout):
+                    self.assertLoadsCleanly(cursor, ref, expect_user=False)
+            with self.subTest(seed=seed, layout=layout, by_id=True):
+                ref = cursor.by_id("chat-a")
+                if ref:
+                    self.assertLoadsCleanly(cursor, ref, expect_user=False)
 
     def test_opencode_legacy_files(self):
         for seed in range(self.ROUNDS):

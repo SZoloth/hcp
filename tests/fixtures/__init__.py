@@ -16,16 +16,20 @@ SESSIONS = {
     "gemini": ("33333333-3333-4333-8333-333333333333", 33.0, False, 300),
     "opencode": ("ses_44444444444444444444444444", 45.0, False, 600),
 }
+# Seeded only when asked (`seed(dir, cursor=True)`, which sandbox.sh does), so suites that count the four
+# long-standing harnesses keep their numbers.
+CURSOR_SESSION = ("55555555-5555-4555-8555-555555555555", 52.0, False, 900)
 STORE_ENV = {
     "CLAUDE_CONFIG_DIR": ".claude",
     "CODEX_HOME": ".codex",
     "GEMINI_CLI_HOME": "",
     "OPENCODE_DATA_DIR": ".local/share/opencode",
+    "CURSOR_DATA_DIR": ".config/Cursor",
 }
 
 
 def sandbox_env(directory) -> Dict[str, str]:
-    """HOME and the four store env vars, all inside `directory` (its real path, as `seed` uses)."""
+    """HOME and the five store env vars, all inside `directory` (its real path, as `seed` uses)."""
     home = Path(os.path.realpath(directory)) / "home"
     env = {"HOME": str(home)}
     env.update({k: str(home / v) if v else str(home) for k, v in STORE_ENV.items()})
@@ -52,8 +56,9 @@ def _seed_repo(repo: Path, home: Path) -> bool:
     return True
 
 
-def seed(directory) -> dict:
-    """Create `directory`/home with a git repo at home/code/app and one session per harness for it.
+def seed(directory, cursor: bool = False) -> dict:
+    """Create `directory`/home with a git repo at home/code/app and one session per harness for it
+    (Claude Code, Codex, Gemini, OpenCode, and Cursor when `cursor` is true).
 
     The repo lives under the sandbox HOME, as a real one would, so its path scrubs to ~/code/app.
     `directory`/repo is a symlink to it. Returns {"dir", "home", "repo", "env", "ids", "paths", "git"}.
@@ -68,7 +73,8 @@ def seed(directory) -> dict:
     has_git = _seed_repo(repo, home)
     now = time.time()
     paths, ids = {}, {}
-    for harness, (sid, pct, limited, age) in SESSIONS.items():
+    sessions = dict(SESSIONS, cursor=CURSOR_SESSION) if cursor else SESSIONS
+    for harness, (sid, pct, limited, age) in sessions.items():
         writer = importlib.import_module("tests.fixtures." + harness)
         paths[harness] = writer.write_session(home, str(repo), session_id=sid, context_pct=pct,
                                               rate_limited=limited, mtime=now - age)
@@ -82,7 +88,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def cli_env(directory=None, **extra: str) -> Dict[str, str]:
     """The environment for a CLI subprocess: the real PATH, a sandbox HOME and store roots, src on PYTHONPATH."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("HCP_", "CLAUDE_", "CODEX_", "GEMINI_", "OPENCODE_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HCP_", "CLAUDE_", "CODEX_", "GEMINI_", "OPENCODE_", "CURSOR_"))}
     env["PYTHONPATH"] = str(REPO_ROOT / "src")
     if directory is not None:
         env.update(sandbox_env(directory))

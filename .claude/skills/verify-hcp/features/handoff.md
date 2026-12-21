@@ -19,6 +19,7 @@ Preconditions:
 - Sandbox env loaded, cwd `$SANDBOX/repo`.
 
 - **Command.** Run `evidence.sh ho-cmd -- hcpx handoff claude_code --to codex --format cmd`. Exit `0`; stdout starts with `codex`.
+- **Cursor target.** Run `evidence.sh ho-cursor -- hcpx handoff opencode --to cursor --format cmd`. Exit `0`; stdout starts with `cursor-agent`.
 - **Prompt.** Run `evidence.sh ho-prompt -- hcpx handoff claude_code --to gemini`. Stdout carries the branch and next action; no planted secret.
 - **Bad target.** Run `evidence.sh ho-bad -- hcpx handoff claude_code --to nope`. Exit `2`; stderr names the valid targets.
 

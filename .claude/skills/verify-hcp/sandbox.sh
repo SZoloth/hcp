@@ -20,6 +20,7 @@ export CLAUDE_CONFIG_DIR="$d/home/.claude"
 export CODEX_HOME="$d/home/.codex"
 export GEMINI_CLI_HOME="$d/home"
 export OPENCODE_DATA_DIR="$d/home/.local/share/opencode"
+export CURSOR_DATA_DIR="$d/home/.config/Cursor"
 export SANDBOX="$d"
 export PATH="$d/bin:\$PATH"
 ENV

@@ -1,6 +1,6 @@
 ---
 name: verify-hcp
-description: Prove a change to the hcp CLI (Harness Continuity Protocol) by driving the real `hcp` commands against synthetic Claude Code, Codex, Gemini CLI and OpenCode stores in a sandbox. Use after any change to an adapter, the scrubber, the checkpoint envelope, handoff output or the CLI surface.
+description: Prove a change to the hcp CLI (Harness Continuity Protocol) by driving the real `hcp` commands against synthetic Claude Code, Codex, Gemini CLI, OpenCode and Cursor stores in a sandbox. Use after any change to an adapter, the scrubber, the checkpoint envelope, handoff output or the CLI surface.
 ---
 
 # Verify hcp
@@ -12,10 +12,10 @@ description: Prove a change to the hcp CLI (Harness Continuity Protocol) by driv
 Nothing to build. From the repo root:
 
 ```sh
-.claude/skills/verify-hcp/sandbox.sh          # prints SANDBOX=<dir>; seeds all four stores and a git repo
+.claude/skills/verify-hcp/sandbox.sh          # prints SANDBOX=<dir>; seeds all five stores and a git repo
 ```
 
-`sandbox.sh` creates `$SANDBOX/home` with a Claude Code transcript, a Codex rollout, a Gemini chat and an OpenCode store for a git repo at `$SANDBOX/home/code/app` (one dirty file; `$SANDBOX/repo` links to it, and its path scrubs to `~/code/app`). The transcripts plant fake secrets (`sk-ant-…`, `ghp_…`, `AKIA…`) and a `/Users/alice/` path so scrubbing is observable. It writes `$SANDBOX/env.sh`; source it before driving.
+`sandbox.sh` creates `$SANDBOX/home` with a Claude Code transcript, a Codex rollout, a Gemini chat, an OpenCode store and a Cursor `state.vscdb` for a git repo at `$SANDBOX/home/code/app` (one dirty file; `$SANDBOX/repo` links to it, and its path scrubs to `~/code/app`). The transcripts plant fake secrets (`sk-ant-…`, `ghp_…`, `AKIA…`) and a `/Users/alice/` path so scrubbing is observable. It writes `$SANDBOX/env.sh`; source it before driving.
 
 ## Doctor
 
