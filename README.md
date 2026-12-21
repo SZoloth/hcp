@@ -5,17 +5,17 @@ Your coding agent hit its limit mid-task. `hcp` reads that session from the harn
 Run it in the repo you were working in, with nothing to install:
 
 ```sh
-uvx --from git+https://github.com/SZoloth/hcp hcp status
-uvx --from git+https://github.com/SZoloth/hcp hcp handoff claude_code --to codex --format cmd
+uvx --from harness-continuity hcp status
+uvx --from harness-continuity hcp handoff claude_code --to codex --format cmd
 ```
 
 The second command prints the exact `codex "…"` line that continues your newest Claude Code session.
 
 | To | Run |
 |---|---|
-| install the `hcp` command | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
+| install the `hcp` command from PyPI | `pipx install harness-continuity` or `uv tool install harness-continuity` |
+| install from GitHub `main` | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
 | run it from a clone | `uvx --from . hcp status`, or `PYTHONPATH=src python3 -m hcp status` without uv |
-| use PyPI (**not published yet**; these work from the first release) | `pipx install harness-continuity` or `uvx --from harness-continuity hcp status` |
 
 It runs on Python 3.9+ with the standard library only. It reads Claude Code, Codex CLI, Gemini CLI, OpenCode, and Cursor stores, and [SPEC.md](SPEC.md) defines the protocol (v0.3).
 
