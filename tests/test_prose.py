@@ -56,11 +56,14 @@ class Suspicions(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(kinds(text), [SUSPECT])
 
-    def test_questions_and_plans_are_not_suspicions(self):
-        for text in ("Do you suspect the cache?", "Next, I will check whether the retry wrapper swallows the timeout.",
-                     "Fixed: the tests now pass."):
+    def test_questions_and_plain_plans_are_not_suspicions(self):
+        for text in ("Do you suspect the cache?", "Next, I will update the changelog.", "Fixed: the tests now pass.",
+                     "If it times out, check whether the proxy is up."):
             with self.subTest(text=text):
                 self.assertEqual(prose.notes(text), [])
+
+    def test_a_check_the_agent_still_owes_is_an_open_question(self):
+        self.assertEqual(kinds("Next, I will check whether the retry wrapper swallows the timeout."), [prose.CHECK])
 
     def test_resolution_needs_a_resolution_word_and_shared_subject(self):
         note = "I suspect a race condition in the session cache."

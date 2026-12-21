@@ -15,8 +15,8 @@ from dataclasses import replace
 from typing import List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, first_line,
-                                  head_goal, session_files, text_of, user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override,
+                                  error_line, head_goal, session_files, text_of, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "gemini"
@@ -229,7 +229,7 @@ class _Scan:
         text = "\n".join(parts)[:_RESULT_CAP]
         m = _EXIT_CODE.search(text)
         status = call.get("status")
-        detail = _error_line(text) or first_line(display if isinstance(display, str) else text)
+        detail = _error_line(text) or error_line(display if isinstance(display, str) else text)
         if status == "cancelled":
             return False, detail or "cancelled"
         if status == "error" or (m and int(m.group(1)) != 0):

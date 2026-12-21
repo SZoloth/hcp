@@ -6,8 +6,8 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, as_int, context_window_override, head_goal, session_files, unquote_json,
-                                  user_text)
+from hcp.adapters._common import (HOSTILE, as_int, context_window_override, error_line, first_line, head_goal,
+                                  session_files, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "claude_code"
@@ -23,7 +23,6 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 _CWD = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _CMD_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 _CMD_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
-_EXIT_LINE = re.compile(r"^Exit code \d+$")
 
 
 def root() -> str:
@@ -123,11 +122,7 @@ def _text(content: object) -> str:
 
 
 def _first_error_line(text: str) -> str:
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    for ln in lines:
-        if not _EXIT_LINE.match(ln):
-            return fold(ln, 160)
-    return fold(lines[0], 160) if lines else ""
+    return error_line(text) or first_line(text)
 
 
 def _user_text(text: str) -> str:

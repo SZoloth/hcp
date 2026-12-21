@@ -19,8 +19,9 @@ from hcp.model import fold
 
 DEAD_END = "dead_end"
 SUSPECT = "suspect"
+CHECK = "check"     # an open question the agent said it would check next
 MAX_NOTE = 220
-_SHORT = 40   # a note shorter than this ("That didn't work.") borrows the sentence before it
+SHORT = 40    # a note shorter than this ("That didn't work.") borrows the sentence before it
 
 # Spans that are someone else's words or code, removed before matching.
 _FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
@@ -64,6 +65,10 @@ _SUSPECT_PATTERNS = [
     re.compile(r"\b(?:looks|seems|smells)\s+like\s+(?:a|an)\s+(?:[\w-]+\s+)?(?:race|deadlock|leak|regression|off-by-one|"
                r"stale cache|timing issue|ordering issue|encoding issue|permissions issue)\b", re.I),
 ]
+_CHECK_PATTERNS = [
+    re.compile(r"\b(?:next,?\s+)?(?:i['’]ll|i will|we['’]ll|we will|i need to|we need to|i still need to|next(?: step)?(?: is)? to)\s+"
+               r"(?:\w+\s+){0,2}(?:check|verify|confirm|test|find out|figure out|see)\s+(?:whether|if)\b", re.I),
+]
 _RESOLVED = re.compile(r"\b(?:confirmed|fixed|resolved|ruled out|not the cause|wasn'?t the cause|was not the cause|"
                        r"turned out|root cause was|the cause was|now passes|all green|tests pass)\b", re.I)
 _WORD = re.compile(r"[a-z][a-z0-9_]{3,}")
@@ -86,6 +91,8 @@ def _kind(sentence: str) -> str:
         return DEAD_END
     if any(p.search(sentence) for p in _SUSPECT_PATTERNS):
         return SUSPECT
+    if any(p.search(sentence) for p in _CHECK_PATTERNS):
+        return CHECK
     return ""
 
 
@@ -99,7 +106,7 @@ def notes(text: str) -> List[Tuple[str, str]]:
             continue
         kind = _kind(sentence)
         if kind:
-            if len(sentence) < _SHORT and prev and not _kind(prev):
+            if len(sentence) < SHORT and prev and not _kind(prev):
                 sentence = prev + " " + sentence
             out.append((kind, fold(sentence, MAX_NOTE)))
         prev = sentence

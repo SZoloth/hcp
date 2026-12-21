@@ -14,7 +14,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, first_line, iso_ms,
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, error_line, iso_ms,
                                   user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
@@ -330,7 +330,7 @@ class _Scan:
         state = _dict(p.get("state"))
         status = state.get("status")
         inp = _dict(state.get("input"))
-        detail = first_line(state.get("error") or state.get("output"))
+        detail = error_line(state.get("error") or state.get("output"))
         if name in SHELL_TOOLS:
             cmd = inp.get("command")
             if not isinstance(cmd, str):

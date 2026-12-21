@@ -8,7 +8,7 @@ import shlex
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, context_window_override, head_goal, iso_ms, unquote_json, user_text
+from hcp.adapters._common import HOSTILE, context_window_override, error_line, head_goal, iso_ms, unquote_json, user_text
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "codex"
@@ -153,10 +153,8 @@ def _outcome(output: object) -> Tuple[Optional[bool], str]:
     code = int(m.group(1))
     if code == 0:
         return True, ""
-    for ln in body.splitlines():
-        if ln.strip() and not _BOILERPLATE.match(ln.strip()):
-            return False, fold(ln, 160)
-    return False, "exit code %d" % code
+    detail = error_line("\n".join(ln for ln in body.splitlines() if not _BOILERPLATE.match(ln.strip())))
+    return False, detail or "exit code %d" % code
 
 
 def _argv_command(argv: object) -> str:

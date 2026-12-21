@@ -10,7 +10,7 @@ import os
 from typing import Optional
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, first_line, head_goal, text_of, user_text
+from hcp.adapters._common import HOSTILE, error_line, head_goal, text_of, user_text
 from hcp.model import Collector, Event, Ref, Session, assistant_event, fold
 
 NAME = "generic"
@@ -25,7 +25,7 @@ def _command(rec: dict, col: Collector) -> None:
     ok = None
     if isinstance(code, int) and not isinstance(code, bool):
         ok = code == 0
-    detail = first_line(rec.get("stderr")) if ok is False else ""
+    detail = error_line(rec.get("stderr")) if ok is False else ""
     col.add(Event("command", fold(cmd, 200), ok, detail))
 
 

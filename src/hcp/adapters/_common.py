@@ -43,6 +43,36 @@ def user_text(text: str) -> str:
     return fold(t, 280)
 
 
+# The line that names a failure, strongest first: a tool's own error or failure marker, then any line
+# that says something went wrong. Progress dots ("..F."), banners and exit-code lines never count.
+_ERROR_MARK = re.compile(r"^(?:E\s{2,}|E\s+\w*(?:Error|Exception)|FAILED\b|FAIL\b|--- FAIL|error(?:\[\w+\])?:|Error:|ERROR\b|"
+                         r"fatal:|panic:|Traceback|\w+(?:Error|Exception)\b:?|npm ERR!|✗|✘)")
+_ERROR_WORD = re.compile(r"\b(?:error|errors|fail(?:ed|ure|s)?|fatal|panic|exception|denied|not found|no such|cannot|can't|"
+                         r"unable|refused|timed out|timeout|killed|invalid|missing|unauthori[sz]ed|forbidden|"
+                         r"expected|assert(?:ion)?|undefined|conflict|abort(?:ed)?)\b", re.I)
+_NOISE_LINE = re.compile(r"^(?:Exit code:? -?\d+|Wall time|Process exited|[.sxFEs%\[\]0-9 ]+|[=_\-*#~ ]{3,}.*[=_\-*#~ ]{3,}|"
+                         r"[=_\-*#~]{3,})$", re.I)
+ERROR_SCAN = 16384   # characters read from each end of a long output
+
+
+def error_line(text: object, limit: int = 160) -> str:
+    """The most informative line of a failed tool's output, folded to `limit`; "" when it holds none.
+
+    A tool's own failure marker wins ("E   AssertionError: ...", "FAILED tests/x.py::t", "error[E0308]:",
+    "fatal: ..."), then the first line with an error word, then the first line that is not noise.
+    """
+    s = str(text or "")
+    if len(s) > 2 * ERROR_SCAN:
+        s = s[:ERROR_SCAN] + "\n" + s[-ERROR_SCAN:]
+    lines = [ln.strip() for ln in s.splitlines()]
+    lines = [ln for ln in lines if ln and not _NOISE_LINE.match(ln)]
+    for pattern in (_ERROR_MARK, _ERROR_WORD):
+        for ln in lines:
+            if pattern.search(ln):
+                return fold(ln, limit)
+    return fold(lines[0], limit) if lines else ""
+
+
 def first_line(text: object, limit: int = 160) -> str:
     for line in str(text or "").splitlines():
         if line.strip():
