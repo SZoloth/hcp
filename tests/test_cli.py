@@ -53,7 +53,7 @@ class HelpAndUsage(SandboxCase):
 
     def test_version(self):
         r = self.hcp("--version")
-        self.assertEqual((r.returncode, text(r.stdout)), (0, "hcp 0.2.0\n"))
+        self.assertEqual((r.returncode, text(r.stdout)), (0, "hcp 0.3.0\n"))
 
     def test_bad_calls_exit_2_and_point_to_help(self):
         calls = [
@@ -654,6 +654,15 @@ class SymlinkedProject(unittest.TestCase):
         r = self.hcp("status", "--json", "--cwd", self.link)
         rows = json.loads(r.stdout)["sessions"]
         self.assertEqual([(s["harness"], s["session_id"]) for s in rows], [("opencode", "ses_symlinked_1")], r.stderr)
+
+    def test_the_target_a_subdirectory_and_dotdot_find_it_too(self):
+        sub = os.path.join(self.real, "sub")
+        os.makedirs(sub)
+        os.makedirs(os.path.join(self.real, ".git"))
+        for cwd in (self.real, sub, os.path.join(self.link, "sub"), os.path.join(self.link, "sub", "..")):
+            with self.subTest(cwd=cwd):
+                rows = json.loads(self.hcp("status", "--json", "--cwd", cwd).stdout)["sessions"]
+                self.assertEqual([s["session_id"] for s in rows], ["ses_symlinked_1"])
 
     def test_checkpoint_finds_it_too(self):
         r = self.hcp("checkpoint", "--cwd", self.link)

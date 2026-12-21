@@ -46,16 +46,23 @@ def user_text(text: str) -> str:
 # The line that names a failure, strongest first: a tool's own error or failure marker, then any line
 # that says something went wrong. Progress dots ("..F."), banners and exit-code lines never count.
 _ERROR_MARK = re.compile(r"^(?:E\s{2,}|E\s+\w*(?:Error|Exception)|FAILED\b|FAIL\b|--- FAIL|error(?:\[\w+\])?:|Error:|ERROR\b|"
-                         r"fatal:|panic:|Traceback|\w+(?:Error|Exception)\b:?|npm ERR!|✗|✘)")
+                         r"fatal:|panic:|[\w.]+(?:Error|Exception)\b:?|npm ERR!|✗|✘)")
 _ERROR_WORD = re.compile(r"\b(?:error|errors|fail(?:ed|ure|s)?|fatal|panic|exception|denied|not found|no such|cannot|can't|"
                          r"unable|refused|timed out|timeout|killed|invalid|missing|unauthori[sz]ed|forbidden|"
                          r"expected|assert(?:ion)?|undefined|conflict|abort(?:ed)?)\b", re.I)
-_NOISE_LINE = re.compile(r"^(?:Exit code:? -?\d+|Wall time|Process exited|[.sxFEs%\[\]0-9 ]+|[=_\-*#~ ]{3,}.*[=_\-*#~ ]{3,}|"
+# Stack frames and test tallies sit next to the reason and never are it.
+_NOISE_LINE = re.compile(r"^(?:Traceback \(most recent.*|File \".+\", line \d+.*|at \S.*[:(]\S*\d+\)?|(?:\[\w+\]\s*)?Tests? run:.*|Exit code:? -?\d+|Wall time|Process exited|[.sxFEs%\[\]0-9 ]+|[=_\-*#~ ]{3,}.*[=_\-*#~ ]{3,}|"
                          r"[=_\-*#~]{3,})$", re.I)
 ERROR_SCAN = 4096    # characters read from each end of a long output
 
 
 _FAILURE_HEADING = re.compile(r"^\s*\d+\)\s+\S")
+# A line that announces the reason instead of giving it ("Testing failed:", "A request to the API failed.").
+_ANNOUNCES = re.compile(r"(?::|\bfailed\.?)$", re.I)
+_SPECIFIC = re.compile(r"[\d\"'`/]|\w\.\w")
+_LIMIT = re.compile(r"\b(?:limit|max(?:imum)?|min(?:imum)?|expected|actual|peak|budget|threshold|waiting|\d+ of \d+)\b", re.I)
+_GENERIC_ASSERT = re.compile(r"^Error: expect\(\w*\)\.[\w.]+\(\w*\)")   # the placeholder text of a matcher, no values
+_MEASURED = re.compile(r"\d\s*(?:%|[KMGT]i?B\b|ms\b|s\b)|\b\d+\s*(?:of|/)\s*\d+\b")
 
 
 def error_line(text: object, limit: int = 160) -> str:
@@ -64,7 +71,9 @@ def error_line(text: object, limit: int = 160) -> str:
     A tool's own failure marker wins ("E   AssertionError: ...", "FAILED tests/x.py::t", "error[E0308]:",
     "fatal: ..."), then the first line with an error word, then the first line that is not noise. When the
     chosen line is indented under a numbered failure heading ("1) [webkit] › spec.ts:42 › applies coupon"),
-    the heading comes with it, because it says which test and project failed.
+    the heading comes with it, because it says which test and project failed. A line that only announces a
+    reason ("Testing failed:") takes, or gives way to, the indented line under it, and one that names nothing specific
+    ("error: timed out waiting for the condition") takes a measurement on the line above it.
     """
     s = str(text or "")
     if len(s) > 2 * ERROR_SCAN:
@@ -74,18 +83,25 @@ def error_line(text: object, limit: int = 160) -> str:
     for pattern in (_ERROR_MARK, _ERROR_WORD):
         for n, (i, ln) in enumerate(kept):
             if pattern.search(ln):
-                return fold(_with_heading(raw, kept, n, i, ln), limit)
+                return fold(_with_context(raw, kept, n), limit)
     return fold(kept[0][1], limit) if kept else ""
 
 
-def _with_heading(raw: List[str], kept: List[Tuple[int, str]], n: int, i: int, line: str) -> str:
-    """`line` (kept[n], at raw[i]) prefixed with the numbered failure heading just above it, when it has one."""
-    if n == 0:
-        return line
-    j, heading = kept[n - 1]
-    indent = len(raw[i]) - len(raw[i].lstrip())
-    if _FAILURE_HEADING.match(raw[j]) and indent > len(raw[j]) - len(raw[j].lstrip()):
-        return heading + " " + line
+def _with_context(raw: List[str], kept: List[Tuple[int, str]], n: int) -> str:
+    """kept[n] joined with the neighbor that says what failed or why, when it has one (see `error_line`)."""
+    def indent(at: int) -> int:
+        return len(raw[at]) - len(raw[at].lstrip())
+
+    i, line = kept[n]
+    if n:
+        j, above = kept[n - 1]
+        if _FAILURE_HEADING.match(raw[j]) and indent(i) > indent(j):
+            return above if _GENERIC_ASSERT.match(line) else above + " " + line
+    if _ANNOUNCES.search(line) and n + 1 < len(kept) and indent(kept[n + 1][0]) > indent(i):
+        below = kept[n + 1][1]
+        return line + " " + below if _SPECIFIC.search(line) or not _SPECIFIC.search(below) else below
+    if n and not _SPECIFIC.search(line) and _MEASURED.search(kept[n - 1][1]) and _LIMIT.search(kept[n - 1][1]):
+        return line + " | " + kept[n - 1][1].rstrip(" .")
     return line
 
 
@@ -120,18 +136,19 @@ def context_window_override() -> Optional[int]:
 # window; earlier Claude has 200k. The version is parsed, not substring-matched, so "claude-3-5-sonnet" and
 # "claude-sonnet-4-20250514" (a date, not a minor version) stay at 200k.
 WINDOWS = (("gemini", 1_048_576), ("gpt-5", 400_000))
+# A harness may also drop the vendor ("opus-5.6") or mark the long window itself ("claude-opus-4-5[1m]").
 CLAUDE_WINDOW, LARGE_CLAUDE_WINDOW = 200_000, 1_000_000
 LARGE_CLAUDE = (4, 6)
-_CLAUDE_AFTER = re.compile(r"(?:opus|sonnet|haiku)[-_. ]?(\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?")
+_CLAUDE_AFTER = re.compile(r"(?<![a-z])(?:opus|sonnet|haiku)[-_. ]?(\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?")
 _CLAUDE_BEFORE = re.compile(r"claude[-_. ](\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?[-_. ](?:opus|sonnet|haiku)")
 
 
 def model_window(model: str) -> Optional[int]:
     """The context window the model family gives, None for an unknown model. Ignores HCP_CONTEXT_WINDOW."""
     low = (model or "").lower()
-    if "claude" in low:
-        m = _CLAUDE_AFTER.search(low) or _CLAUDE_BEFORE.search(low)
-        if m and (int(m.group(1)), int(m.group(2) or 0)) >= LARGE_CLAUDE:
+    m = _CLAUDE_AFTER.search(low) or _CLAUDE_BEFORE.search(low)
+    if "claude" in low or m:
+        if "[1m]" in low or m and (int(m.group(1)), int(m.group(2) or 0)) >= LARGE_CLAUDE:
             return LARGE_CLAUDE_WINDOW
         return CLAUDE_WINDOW
     for key, size in WINDOWS:

@@ -147,12 +147,12 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     out = Session(ref=ref, signals=sig)
     results: Dict[str, Tuple[bool, str]] = {}
     limit_state: Optional[bool] = None   # None: no assistant turn seen yet; True: newest is a rate limit
-    have_ctx = False
+    have_ctx = compacted = False
     saw_1m = False
     early = False
     try:
         for line in tail.reverse_lines(ref.path, budget, stats):
-            if b'"user"' not in line and b'"assistant"' not in line:
+            if b'"user"' not in line and b'"assistant"' not in line and b'"compact_boundary"' not in line:
                 continue
             o = tail.parse(line, stats)
             if o is None or o.get("isSidechain"):
@@ -160,6 +160,12 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             try:
                 kind = o.get("type")
                 msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+                if kind == "system" and o.get("subtype") == "compact_boundary" and not have_ctx:
+                    # Compacted, and no reply since: the usage above this record is the context that was dropped.
+                    meta = o.get("compactMetadata")
+                    after = as_int(meta.get("postTokens")) if isinstance(meta, dict) else 0
+                    if after > 0:
+                        sig.context_tokens, have_ctx, compacted = after, True, True
                 if kind not in ("user", "assistant"):
                     continue
                 if not out.last_active and isinstance(o.get("timestamp"), str):
@@ -191,12 +197,13 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                                      + as_int(usage.get("cache_creation_input_tokens")) + as_int(usage.get("output_tokens")))
                             if total:
                                 sig.context_tokens, have_ctx = total, True
-                                out.model = model
+                        if have_ctx and not out.model:
+                            out.model = model
                         _assistant_events(col, blocks, results)
                 else:
                     if not (o.get("isMeta") or o.get("isCompactSummary")):
                         _user_events(col, content, results)
-                if col.full() and have_ctx and limit_state is not None:
+                if col.full() and have_ctx and (out.model or not compacted) and limit_state is not None:
                     early = True
                     break
             except HOSTILE:

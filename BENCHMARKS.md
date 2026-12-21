@@ -55,9 +55,25 @@ Per step on the 1 MB `long` transcript, median [min–max] of 15 runs (`bench.py
 - **bloated reads every byte of the bloat.** Lines over 1 MiB are skipped without parsing, but the reader still has to find their line breaks. At 50 MB that is 16 MB read in about 36 ms for `status`.
 - **sparse still reads its 32 MiB budget, but no longer loses the goal.** The scan never finds a sixth user ask, so it reads the budget and stops with `provenance.truncated: true`. v0.2 also reads the first 64 KiB for the session's first ask, so `goal` survives. An early v0.2 build was slower here (112 ms), because it picked the informative error line of every failed result in the 32 MiB, even after the slice was full. Adapters now build an event only when the slice will keep it.
 
+### v0.3
+
+The table above is v0.2. v0.3 adds extraction rules and a recut pass, so both versions were run back to back on the 1 MB `long` transcript (medians of 15 runs). The machine was busy, with a load average between 6 and 21, so compare the columns, not the absolute times with the table above.
+
+| Step | v0.2 | v0.3 |
+|---|---|---|
+| Transcript scan | 0.8 | 0.6 |
+| Git snapshot | 10.9 | 11.7 |
+| Envelope build, scrub, fit and refill | 3.8 | 3.7 |
+| of which the token-budget fit | 1.0 | 1.4 |
+| Checkpoint, in-process | 15.3 | 16.5 |
+
+The cost of the code itself did not change: the difference is in the git processes. On a quiet machine, a v0.3 build that lacked only iteration 14's rules took 9.0 ms. The final code has not been timed on a quiet machine.
+
 ## Continuity eval
 
 `bench/eval_continuity.py` measures what a checkpoint keeps of the part of a session that `git` cannot recover. `tests/data/continuity_eval.json` pins 25 cases, five per harness (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor). Each case is a messy, realistic session rendered into that harness's native store: prose dead ends that never ran as a failing command, open suspicions, failures later fixed next to ones still failing, the same command failing then passing then failing, dirty working trees, terse tool logs, documentation and code-comment traps that a naive extractor would flag, and two sparse sessions where the only ask is at byte 0 and about 50 MB of tool traffic follows.
+
+These 25 cases are the tuning set: every rule was developed against them. Two more files measure what that hides. `continuity_dev.json` (15 cases) and `continuity_blind.json` (20 cases) were written by agents that had not seen the extractor, in the looser phrasing real sessions use. [Tuned and unseen cases](#tuned-and-unseen-cases) compares all three.
 
 The eval runs the real adapter and `envelope.build` at the default 450-token budget and scores four fields with micro precision, recall, and F1:
 
@@ -71,6 +87,7 @@ A resolved failure, a typo, or a transient model-API error that shows up as a bl
 ```sh
 python3 bench/eval_continuity.py          # table and per-case notes
 python3 bench/eval_continuity.py --json   # raw results
+python3 bench/eval_continuity.py --cases tests/data/continuity_blind.json
 ```
 
 ### Iterations
@@ -89,27 +106,48 @@ Each change was kept only when it raised overall F1 without breaking the 450-tok
 | 7 | Fit by priority: detail strings, then context, then core; a blocker line gives up its command before its reason | 25 | 0.828 |
 | 8 | Goals and prose notes lose their middle, not their end, cutting on word boundaries | 25 | 0.833 |
 | 9 | Refill pass: spend the budget a whole-item drop left unused on cut versions of what was dropped | 25 | 0.847 |
-| 10 | Adapter fixes from an audit of live stores, including the Cursor goal | 25 | **0.866** |
+| 10 | Adapter fixes from an audit of live stores, including the Cursor goal (v0.2) | 25 | 0.866 |
+| 11 | "never" inside a suspected cause no longer hides it; notes keep inline code; a vague error line takes its detail or measurement; the last reply does not repeat other fields | 25 | 0.925 |
+| 12 | A cut dead end keeps its approach and its reason; the last reply goes before core strings are cut below 130 characters | 25 | 0.960 |
+| 13 | Core strings are recut from their originals at the longest shared limit that fits; a cut failure drops directories first | 25 | 0.983 |
+| 14 | Verdicts ("made no difference", "not viable"), taken-back changes, hedged causes, step lists, and offers accepted with "yes"; tuned on the dev cases | 25 | **0.983** |
 
 Two variants were measured and dropped: a middle cut that could split a word (0.821, below the head-only cut's 0.828), and keeping the newest ask past the second-to-last blocker (0.842, below 0.847).
 
 ### Final scores
 
-| Field | Precision | Recall | F1 | v0.1 F1 |
-|---|---|---|---|---|
-| goal | 0.960 | 0.960 | 0.960 | 0.432 |
-| dead_ends | 1.000 | 0.679 | 0.808 | 0.231 |
-| open_blockers | 0.412 | 0.778 | 0.538 | 0.000 |
-| next_action | 1.000 | 1.000 | 1.000 | 0.632 |
-| **overall** | 0.871 | 0.861 | **0.866** | 0.383 |
+On the 25 tuned cases:
 
-No forbidden blocker appears (v0.1 had 4). 17 of 25 cases pass outright (v0.1: 1 of 20). What still fails: blocker reasons that the 450-token budget cuts in sessions with four or more open items, and prose notes whose distinguishing word sits in the part a cut removes. `tests/test_eval_continuity.py` pins these scores as floors, so a later change cannot lower them silently.
+| Field | Precision | Recall | F1 | v0.2 F1 | v0.1 F1 |
+|---|---|---|---|---|---|
+| goal | 1.000 | 1.000 | 1.000 | 0.960 | 0.432 |
+| dead_ends | 1.000 | 0.964 | 0.982 | 0.808 | 0.231 |
+| open_blockers | 0.818 | 1.000 | 0.900 | 0.538 | 0.000 |
+| next_action | 1.000 | 1.000 | 1.000 | 1.000 | 0.632 |
+| **overall** | 0.977 | 0.988 | **0.983** | 0.866 | 0.383 |
+
+No forbidden blocker appears, and 23 of 25 cases pass outright (v0.2: 17).
+
+### Tuned and unseen cases
+
+The tuned score overstates how well the rules generalize. After iteration 13, the 15 dev cases scored 0.574 overall, exactly what v0.2 scores on them. Iteration 14 fixed the general patterns behind those misses, which used up the dev cases as an unseen test. The 20 blind cases were then written without sight of the extractor and scored.
+
+| Overall F1 | Cases | v0.2 | v0.3 | `open_blockers` F1, v0.2 → v0.3 |
+|---|---|---|---|---|
+| Tuned (`continuity_eval.json`) | 25 | 0.866 | 0.983 | 0.538 → 0.900 |
+| Dev (`continuity_dev.json`), tuned on in iteration 14 | 15 | 0.574 | 0.873 | 0.000 → 0.643 |
+| Blind (`continuity_blind.json`), first run | 20 | 0.704 | **0.765** | 0.000 → 0.400 |
+| Blind, after one fix to `next_action` it exposed | 20 | 0.704 | 0.809 | 0.000 → 0.400 |
+
+The blind first run is the number to expect on new sessions. Goals and next actions carry over well (1.000 and 0.944). About half of stated dead ends (recall 0.538) and a third of open suspicions (0.364) are found. The common misses are dead ends listed under a heading ("## Abandoned") or in fragments ("blurred the thumbnails, so no"), suspicions in unusual words, and a failure fixed by a differently written command, which stays listed. Across the dev and blind cases, three resolved items are wrongly listed.
+
+`tests/test_eval_continuity.py` pins floors for all three files, so a rule that helps the tuned cases and hurts the others fails the tests.
 
 ## Token budget calibration
 
 The 500-token ceiling has to hold on the densest tokenizer an envelope is likely to meet. `tests/data/token_calibration.json` holds 94 text samples from this repo and its example envelopes, with real counts from three tokenizers:
 
-- Claude, from Anthropic's `count_tokens` API with model `claude-opus-5-5`. A one-character message's count is subtracted to remove message overhead.
+- Claude, from Anthropic's `count_tokens` API with model `claude-opus-5-6`. All 94 counts equal the ones Claude Opus 5.5 gave. A one-character message's count is subtracted to remove message overhead.
 - `o200k_base` and `cl100k_base`, from `tiktoken`.
 
 `bench/calibrate_tokens.py` rebuilds the file. It needs network access, `tiktoken`, and an API key.

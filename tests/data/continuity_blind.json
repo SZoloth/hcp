@@ -1,0 +1,1495 @@
+{
+ "cases": [
+  {
+   "id": "b-cc-01-index-lock",
+   "harness": "claude_code",
+   "note": "Long markdown wrap-up. One abandoned tool, one owed measurement; the transaction error was fixed.",
+   "turns": [
+    {
+     "user": "Our Django migration that adds an index on `events.account_id` took the site down last Tuesday because it locked the table for six minutes. Rewrite it so it can run during business hours. Table is ~90M rows, Postgres 15 on a managed instance."
+    },
+    {
+     "assistant": "I'll look at the migration and how the deploy job invokes it."
+    },
+    {
+     "cmd": "cat events/migrations/0042_events_account_idx.py",
+     "ok": true,
+     "output": "from django.db import migrations, models\n\nclass Migration(migrations.Migration):\n    dependencies = [(\"events\", \"0041_auto\")]\n    operations = [\n        migrations.AddIndex(\n            model_name=\"event\",\n            index=models.Index(fields=[\"account_id\"], name=\"events_account_idx\"),\n        ),\n    ]"
+    },
+    {
+     "edit": "events/migrations/0042_events_account_idx.py"
+    },
+    {
+     "cmd": "python manage.py migrate events 0042",
+     "ok": false,
+     "output": "Operations to perform:\n  Target specific migration: 0042_events_account_idx, from events\nRunning migrations:\n  Applying events.0042_events_account_idx...Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/django/db/backends/utils.py\", line 103, in _execute\n    return self.cursor.execute(sql)\ndjango.db.utils.NotSupportedError: CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
+    },
+    {
+     "assistant": "`AddIndexConcurrently` needs a non-atomic migration. Setting `atomic = False`."
+    },
+    {
+     "edit": "events/migrations/0042_events_account_idx.py"
+    },
+    {
+     "cmd": "python manage.py migrate events 0042",
+     "ok": true,
+     "output": "Running migrations:\n  Applying events.0042_events_account_idx... OK"
+    },
+    {
+     "cmd": "psql $STAGING_URL -c 'CREATE EXTENSION pg_repack'",
+     "ok": false,
+     "output": "ERROR:  extension \"pg_repack\" is not available\nDETAIL:  Could not open extension control file \"/usr/share/postgresql/15/extension/pg_repack.control\": No such file or directory."
+    },
+    {
+     "assistant": "## Where this landed\n\nThe migration now builds the index with `CREATE INDEX CONCURRENTLY`, so writes keep flowing while it runs.\n\n### What changed\n- `0042_events_account_idx.py` uses `AddIndexConcurrently` and sets `atomic = False`\n- the transaction-block error from the first run is gone\n\n### What I gave up on\n- Cleaning up existing table bloat with `pg_repack`. The managed instance doesn't ship the extension and we can't install it ourselves, so that route is closed.\n\n### Not verified\n- I haven't measured replica lag while the index builds. Staging has no replica, so this is a real unknown for the reporting dashboards.\n\nNext step: add a `lock_timeout` to the migration so it bails out instead of queueing behind a long transaction."
+    }
+   ],
+   "dirty": [
+    "events/migrations/0042_events_account_idx.py"
+   ],
+   "expect": {
+    "goal": [
+     "index",
+     "business hours"
+    ],
+    "dead_ends": [
+     [
+      "pg_repack"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "replica lag"
+     ]
+    ],
+    "next_action": [
+     "lock_timeout"
+    ],
+    "forbid": [
+     [
+      "transaction block"
+     ],
+     [
+      "atomic"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cc-02-flaky-datepicker",
+   "harness": "claude_code",
+   "note": "Nothing open. Test failure fixed, suspicion ruled out, work finished.",
+   "turns": [
+    {
+     "user": "DatePicker.test.tsx fails about one run in five on CI but never on my laptop. can you make it stop flaking? don't just add a retry"
+    },
+    {
+     "cmd": "grep -n 'new Date' src/components/DatePicker.test.tsx",
+     "ok": true,
+     "output": "14:    const today = new Date();\n31:    expect(screen.getByRole('gridcell', { selected: true })).toHaveTextContent(String(new Date().getDate()));"
+    },
+    {
+     "assistant": "My first suspicion is that CI's timezone differs from yours, so \"today\" rolls over mid-suite. Let me force UTC and a late-evening clock."
+    },
+    {
+     "cmd": "TZ=UTC npx vitest run src/components/DatePicker.test.tsx",
+     "ok": false,
+     "output": " ❯ src/components/DatePicker.test.tsx (6 tests | 1 failed) 212ms\n   × highlights today 41ms\n     → expected element to have text content '9' but received '10'\n\n Test Files  1 failed (1)\n      Tests  1 failed | 5 passed (6)"
+    },
+    {
+     "assistant": "Reproduced. The component formats in UTC and the test reads the local date. I'll pass the timezone through and pin the clock with fake timers."
+    },
+    {
+     "edit": "src/components/DatePicker.tsx"
+    },
+    {
+     "edit": "src/components/DatePicker.test.tsx"
+    },
+    {
+     "cmd": "TZ=UTC npx vitest run src/components/DatePicker.test.tsx",
+     "ok": true,
+     "output": " ✓ src/components/DatePicker.test.tsx (6 tests) 188ms\n\n Test Files  1 passed (1)\n      Tests  6 passed (6)"
+    },
+    {
+     "cmd": "for i in $(seq 50); do npx vitest run src/components/DatePicker.test.tsx --reporter=dot || exit 1; done; echo all green",
+     "ok": true,
+     "output": "all green"
+    },
+    {
+     "assistant": "Fixed. The calendar grid and the test disagreed about which timezone \"today\" lives in. Both now use the `timeZone` prop, and the clock is pinned in the test. 50 consecutive runs passed. I also wondered about a leaked timer from the Popover tests, but running that file first makes no difference, so it's ruled out."
+    },
+    {
+     "user": "great, thanks"
+    },
+    {
+     "assistant": "You're welcome. Nothing else outstanding on this one."
+    }
+   ],
+   "dirty": [
+    "src/components/DatePicker.tsx",
+    "src/components/DatePicker.test.tsx"
+   ],
+   "expect": {
+    "goal": [
+     "DatePicker",
+     "flak"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [],
+    "forbid": [
+     [
+      "highlights today"
+     ],
+     [
+      "timezone"
+     ],
+     [
+      "Popover"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cc-03-terraform-state",
+   "harness": "claude_code",
+   "note": "Still-failing plan, a user veto of one approach, and a next action blocked on the human.",
+   "turns": [
+    {
+     "user": "Split the monolithic `infra/` Terraform root into `network` and `services` roots. No resource may be destroyed or recreated in the process, prod is live."
+    },
+    {
+     "assistant": "I'll list the state first so I know what moves where."
+    },
+    {
+     "cmd": "terraform -chdir=infra state list | head -8",
+     "ok": true,
+     "output": "module.vpc.aws_vpc.main\nmodule.vpc.aws_subnet.private[0]\nmodule.vpc.aws_subnet.private[1]\nmodule.vpc.aws_nat_gateway.main\naws_ecs_cluster.apps\naws_ecs_service.checkout\naws_lb.public\naws_security_group.db"
+    },
+    {
+     "assistant": "Plan: use `terraform import` in the new root for each network resource, then `state rm` from the old one."
+    },
+    {
+     "user": "no imports please. we did that on the last split and import silently dropped the tags on the NAT gateway. use state mv"
+    },
+    {
+     "assistant": "Understood, dropping the import approach since it loses tags. `state mv` between two local state copies it is."
+    },
+    {
+     "edit": "infra/network/main.tf"
+    },
+    {
+     "edit": "infra/services/main.tf"
+    },
+    {
+     "cmd": "terraform state mv -state=mono.tfstate -state-out=network.tfstate module.vpc module.vpc",
+     "ok": true,
+     "output": "Move \"module.vpc\" to \"module.vpc\"\nSuccessfully moved 1 object(s)."
+    },
+    {
+     "cmd": "terraform -chdir=infra/network plan -detailed-exitcode",
+     "ok": true,
+     "output": "No changes. Your infrastructure matches the configuration."
+    },
+    {
+     "cmd": "terraform -chdir=infra/services plan -detailed-exitcode",
+     "ok": false,
+     "output": "Error: Unsupported attribute\n\n  on main.tf line 61, in resource \"aws_security_group\" \"db\":\n  61:   vpc_id = data.terraform_remote_state.network.outputs.vpc_id\n\nThis object does not have an attribute named \"vpc_id\"."
+    },
+    {
+     "assistant": "`network` is clean: zero changes. `services` still won't plan, because the network root's outputs only exist once its state is pushed to the remote backend, and nothing has been pushed yet.\n\nI don't want to push state to the prod bucket without you. Once you give the go-ahead, I'll push `network.tfstate` to the backend and re-plan `services`."
+    }
+   ],
+   "dirty": [
+    "infra/network/main.tf",
+    "infra/services/main.tf"
+   ],
+   "expect": {
+    "goal": [
+     "Split",
+     "Terraform"
+    ],
+    "dead_ends": [
+     [
+      "services",
+      "plan"
+     ],
+     [
+      "import",
+      "tags"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "push",
+     "network.tfstate"
+    ],
+    "forbid": [
+     [
+      "No changes"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cc-04-swift-actor",
+   "harness": "claude_code",
+   "note": "Informal tone, medium padding. Two approaches backed out, one hunch, one check owed. Hypothetical about SwiftData is a trap.",
+   "turns": [
+    {
+     "user": "photo grid stutters like crazy when scrolling fast on older iPhones. find out why + fix"
+    },
+    {
+     "assistant": "Starting with the cell and the thumbnail loader."
+    },
+    {
+     "pad": 180000
+    },
+    {
+     "cmd": "python tools/trace_top.py scroll.trace --thread main",
+     "ok": true,
+     "output": "412.00 ms  CGImageSourceCreateThumbnailAtIndex\n 96.00 ms  ThumbnailCache.lookup(_:)"
+    },
+    {
+     "assistant": "Thumbnails are being decoded on the main thread. Moving decode into an actor."
+    },
+    {
+     "edit": "Sources/Grid/ThumbnailLoader.swift"
+    },
+    {
+     "cmd": "xcodebuild -scheme Photos -destination 'generic/platform=iOS' build",
+     "ok": false,
+     "output": "/Sources/Grid/ThumbnailLoader.swift:48:22: error: non-sendable type 'UIImage?' returned by actor-isolated method cannot cross actor boundary\n** BUILD FAILED **"
+    },
+    {
+     "assistant": "Right, I'll hand back a CGImage and wrap it at the call site."
+    },
+    {
+     "edit": "Sources/Grid/ThumbnailLoader.swift"
+    },
+    {
+     "cmd": "xcodebuild -scheme Photos -destination 'generic/platform=iOS' build",
+     "ok": true,
+     "output": "** BUILD SUCCEEDED **"
+    },
+    {
+     "assistant": "Main-thread decode is gone, and hitches in the simulator trace dropped to basically none.\n\nStuff that didn't pan out along the way:\n- `prepareForReuse` cancellation: made cells flash white on quick direction changes, took it back out\n- `drawingGroup()` on the grid: blurred the thumbnails at 3x, so no\n\nMy hunch is that `ThumbnailCache` is also thrashing, since its cost limit counts entries rather than bytes, but I have not proven it. If you ever move to SwiftData the cache could go away entirely, though that's a different project.\n\nStill have to run this on a physical iPhone, the simulator hides decode cost."
+    }
+   ],
+   "dirty": [
+    "Sources/Grid/ThumbnailLoader.swift"
+   ],
+   "expect": {
+    "goal": [
+     "photo grid",
+     "scroll"
+    ],
+    "dead_ends": [
+     [
+      "prepareForReuse"
+     ],
+     [
+      "drawingGroup"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "ThumbnailCache"
+     ]
+    ],
+    "next_action": [
+     "physical iPhone"
+    ],
+    "forbid": [
+     [
+      "non-sendable"
+     ],
+     [
+      "SwiftData"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cx-01-wasm-size",
+   "harness": "codex",
+   "note": "Numbered list of attempts with mixed outcomes: only two were abandoned.",
+   "turns": [
+    {
+     "user": "Shrink the wasm bundle of `packages/geo-core`. It is 2.9 MB and marketing wants the map page to load on 3G. Target is under 1 MB, public JS API must not change."
+    },
+    {
+     "assistant": "Building a baseline and checking what dominates."
+    },
+    {
+     "cmd": "twiggy top -n 4 pkg/geo_core_bg.wasm",
+     "ok": true,
+     "output": " Shallow Bytes │ Shallow % │ Item\n───────────────┼───────────┼────────────────────────────\n        911204 ┊    31.42% ┊ data segment \".rodata\"\n        402118 ┊    13.87% ┊ \"function names\" subsection\n        188420 ┊     6.50% ┊ regex_automata::meta::strategy::new\n         97311 ┊     3.36% ┊ core::fmt::float::float_to_decimal_common_exact"
+    },
+    {
+     "edit": "packages/geo-core/Cargo.toml"
+    },
+    {
+     "cmd": "wasm-pack build packages/geo-core --release",
+     "ok": true,
+     "output": "[INFO]: :-) Done in 48.20s"
+    },
+    {
+     "cmd": "ls -l pkg/geo_core_bg.wasm | awk '{print $5}'",
+     "ok": true,
+     "output": "1204331"
+    },
+    {
+     "assistant": "Down to 1.2 MB. What I tried, in order:\n\n1. `opt-level = \"z\"` plus LTO. Kept, biggest single win.\n2. Stripping the names section. Kept.\n3. Swapping the allocator for `wee_alloc`. Reverted: it is unmaintained and leaked memory in the polygon stress test.\n4. Building with `panic_immediate_abort`. Not viable, it requires nightly and the repo is pinned to stable.\n5. Replacing `regex` with a hand-written parser for WKT strings. Kept.\n\nThe remaining bulk is .rodata, which is the embedded timezone boundary table. Next I'll move that table into a separately fetched binary file."
+    }
+   ],
+   "dirty": [
+    "packages/geo-core/Cargo.toml"
+   ],
+   "expect": {
+    "goal": [
+     "wasm",
+     "geo-core"
+    ],
+    "dead_ends": [
+     [
+      "wee_alloc"
+     ],
+     [
+      "panic_immediate_abort"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "table",
+     "fetched"
+    ],
+    "forbid": [
+     [
+      "LTO"
+     ],
+     [
+      "names section"
+     ],
+     [
+      "regex"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cx-02-go-race",
+   "harness": "codex",
+   "note": "Nothing open: race found and fixed, only a commit remains.",
+   "turns": [
+    {
+     "user": "`go test -race ./...` reports a data race in internal/session. Fix it."
+    },
+    {
+     "cmd": "go test -race ./internal/session/",
+     "ok": false,
+     "output": "==================\nWARNING: DATA RACE\nWrite at 0x00c00012a0f8 by goroutine 21:\n  runtime.mapassign_faststr()\n  example.org/gate/internal/session.(*Store).Touch()\n      /home/dev/gate/internal/session/store.go:74 +0x9c\nPrevious read at 0x00c00012a0f8 by goroutine 19:\n  example.org/gate/internal/session.(*Store).Get()\n      /home/dev/gate/internal/session/store.go:51 +0x64\n==================\n--- FAIL: TestStoreConcurrent (0.03s)\n    testing.go:1465: race detected during execution of test\nFAIL"
+    },
+    {
+     "assistant": "`Touch` writes the map under the read lock. It needs the write lock."
+    },
+    {
+     "edit": "internal/session/store.go"
+    },
+    {
+     "cmd": "go test -race ./internal/session/",
+     "ok": false,
+     "output": "fatal error: all goroutines are asleep - deadlock!\n\ngoroutine 34 [sync.RWMutex.Lock]:\nexample.org/gate/internal/session.(*Store).Touch(0xc0000b4000)\nFAIL\texample.org/gate/internal/session\t0.018s"
+    },
+    {
+     "assistant": "`Get` calls `Touch` while holding the read lock, so the upgrade deadlocks. Splitting out an unlocked helper."
+    },
+    {
+     "edit": "internal/session/store.go"
+    },
+    {
+     "cmd": "go test -race ./internal/session/",
+     "ok": true,
+     "output": "ok  \texample.org/gate/internal/session\t1.204s"
+    },
+    {
+     "cmd": "go test -race -count=20 ./...",
+     "ok": true,
+     "output": "ok  \texample.org/gate/cmd/gate\t3.110s\nok  \texample.org/gate/internal/session\t19.882s\nok  \texample.org/gate/internal/token\t2.004s"
+    },
+    {
+     "assistant": "Race fixed; the full suite is clean under `-race` for 20 iterations. Next I'll commit the change to internal/session/store.go."
+    }
+   ],
+   "dirty": [
+    "internal/session/store.go"
+   ],
+   "expect": {
+    "goal": [
+     "data race",
+     "session"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [
+     "commit"
+    ],
+    "forbid": [
+     [
+      "deadlock"
+     ],
+     [
+      "DATA RACE"
+     ],
+     [
+      "TestStoreConcurrent"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cx-03-nan-loss",
+   "harness": "codex",
+   "note": "Several paragraphs of prose without lists; one refuted theory, one live theory, one abandoned approach.",
+   "turns": [
+    {
+     "user": "Training run for the denoiser goes to NaN loss somewhere after step 12k when mixed precision is on. With fp32 it is fine but twice as slow. I need mixed precision to be stable, please dig in."
+    },
+    {
+     "assistant": "I will replay from the last good checkpoint with anomaly detection enabled."
+    },
+    {
+     "cmd": "python train.py --resume ckpt/step_12000.pt --amp --detect-anomaly --max-steps 400",
+     "ok": true,
+     "output": "step 12180 loss 0.0412 scale 65536\nstep 12194 loss 0.0409 scale 65536\nstep 12195 loss nan scale 32768\nRuntimeWarning: Function 'PowBackward0' returned nan values in its 0th output."
+    },
+    {
+     "cmd": "python tools/inspect_batch.py --step 12195",
+     "ok": true,
+     "output": "max |x| = 3.9921  min |x| = 0.0000  any nan: False  any inf: False"
+    },
+    {
+     "assistant": "The input batch at the failing step is ordinary, so my earlier theory that a corrupt sample in the shard was poisoning the loss is wrong and can be dropped.\n\nThe NaN is born in the backward pass of the spectral loss, where a magnitude near zero is raised to the power 0.5. In fp16 the epsilon we add there underflows to zero and the gradient becomes infinite. I first tried lowering the initial GradScaler scale. That only postponed the blowup by a few hundred steps, so it is not a solution and I took it out.\n\nI have moved the spectral loss into an fp32 autocast island instead, which costs about 4 percent of throughput."
+    },
+    {
+     "edit": "denoiser/losses.py"
+    },
+    {
+     "cmd": "python train.py --resume ckpt/step_12000.pt --amp --max-steps 3000",
+     "ok": true,
+     "output": "step 15000 loss 0.0371 scale 131072\ndone"
+    },
+    {
+     "assistant": "Three thousand steps past the old failure point and the loss is still finite. One thing nags at me: the EMA weights are updated in half precision as well, and it could be that they are slowly drifting from the fp32 reference. Nothing in the loss curve would show it.\n\nNext up is a full-length run with mixed precision from step 0, to be sure the fix holds outside this window."
+    }
+   ],
+   "dirty": [
+    "denoiser/losses.py"
+   ],
+   "expect": {
+    "goal": [
+     "mixed precision",
+     "NaN"
+    ],
+    "dead_ends": [
+     [
+      "GradScaler"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "EMA"
+     ]
+    ],
+    "next_action": [
+     "full-length run"
+    ],
+    "forbid": [
+     [
+      "corrupt sample"
+     ],
+     [
+      "PowBackward0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cx-04-ci-cache",
+   "harness": "codex",
+   "note": "One-line replies. Two commands still failing at the end; an earlier YAML error was fixed.",
+   "turns": [
+    {
+     "user": "CI takes 25 min, mostly docker layer builds. get caching to work in .github/workflows/build.yml"
+    },
+    {
+     "edit": ".github/workflows/build.yml"
+    },
+    {
+     "cmd": "actionlint .github/workflows/build.yml",
+     "ok": false,
+     "output": ".github/workflows/build.yml:38:9: could not parse as YAML: did not find expected key [syntax-check]\n   |\n38 |         cache-to: type=gha,mode=max\n   |         ^~~~~~~~~"
+    },
+    {
+     "assistant": "Indentation. Fixing."
+    },
+    {
+     "edit": ".github/workflows/build.yml"
+    },
+    {
+     "cmd": "actionlint .github/workflows/build.yml",
+     "ok": true,
+     "output": ""
+    },
+    {
+     "cmd": "docker buildx build --cache-to type=registry,ref=registry.local/app:cache,mode=max .",
+     "ok": false,
+     "output": "#14 exporting cache to registry\n#14 ERROR: failed to push registry.local/app:cache: unexpected status from HEAD request: 403 Forbidden\n------\nERROR: failed to solve: failed to push registry.local/app:cache"
+    },
+    {
+     "assistant": "The registry rejects our token for cache tags. Falling back to the gha cache backend."
+    },
+    {
+     "cmd": "hadolint Dockerfile",
+     "ok": false,
+     "output": "Dockerfile:12 DL3008 warning: Pin versions in apt get install\nDockerfile:19 DL3059 info: Multiple consecutive `RUN` instructions"
+    },
+    {
+     "assistant": "Workflow lints clean and uses the gha cache now. hadolint still complains about unpinned apt packages, I left that alone."
+    },
+    {
+     "user": "ok what's next"
+    },
+    {
+     "assistant": "Next: push the branch and compare the second build's time against the 25 minute baseline."
+    }
+   ],
+   "dirty": [
+    ".github/workflows/build.yml"
+   ],
+   "expect": {
+    "goal": [
+     "caching",
+     "build.yml"
+    ],
+    "dead_ends": [
+     [
+      "registry",
+      "cache"
+     ],
+     [
+      "hadolint"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "push",
+     "branch"
+    ],
+    "forbid": [
+     [
+      "did not find expected key"
+     ],
+     [
+      "YAML"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-gm-01-ktor-timeouts",
+   "harness": "gemini",
+   "note": "Bolded markdown bullets. A rejected change and an unconfirmed second cause; hypothetical trap.",
+   "turns": [
+    {
+     "user": "The booking service (Kotlin, Ktor client) gets random 30 second hangs when it calls the pricing API. Pricing team swears their p99 is 80ms. Find out where the time goes and stop the hangs."
+    },
+    {
+     "assistant": "I'll begin with the HTTP client configuration, then correlate it with the thread dump you left in `diag/`."
+    },
+    {
+     "cmd": "rg -n 'HttpClient\\(' src/main/kotlin",
+     "ok": true,
+     "output": "src/main/kotlin/booking/pricing/PricingClient.kt:17:    private val client = HttpClient(CIO) {\nsrc/main/kotlin/booking/pricing/PricingClient.kt:44:        HttpClient(CIO).use { probe ->"
+    },
+    {
+     "cmd": "grep -c 'ConnectionPool.acquire' diag/threads.txt",
+     "ok": true,
+     "output": "188"
+    },
+    {
+     "edit": "src/main/kotlin/booking/pricing/PricingClient.kt"
+    },
+    {
+     "cmd": "./gradlew test --tests '*PricingClientTest*'",
+     "ok": true,
+     "output": "BUILD SUCCESSFUL in 14s\n5 actionable tasks: 3 executed, 2 up-to-date"
+    },
+    {
+     "assistant": "### Findings\n\n* **Cause of the hangs:** 188 coroutines were parked waiting for a connection. The pool allowed only 4 per route, and responses with an unread body never returned theirs.\n* **Fix:** bodies are now always consumed, and `maxConnectionsPerRoute` is 64.\n* **Rejected:** I switched the engine from CIO to OkHttp as an experiment, but it broke the mTLS handshake with pricing, so I switched back.\n* **Possible second issue:** the retry plugin may be multiplying load, because it retries on timeouts without any backoff. I have not confirmed this.\n\nIf pricing ever moves to gRPC we would need a different pool strategy, but that isn't on anyone's roadmap.\n\n**Next step:** replay yesterday's traffic with the load generator and watch the pool metrics."
+    }
+   ],
+   "dirty": [
+    "src/main/kotlin/booking/pricing/PricingClient.kt"
+   ],
+   "expect": {
+    "goal": [
+     "hangs",
+     "pricing"
+    ],
+    "dead_ends": [
+     [
+      "OkHttp",
+      "mTLS"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "retry",
+      "backoff"
+     ]
+    ],
+    "next_action": [
+     "replay",
+     "traffic"
+    ],
+    "forbid": [
+     [
+      "gRPC"
+     ],
+     [
+      "188 coroutines"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-gm-02-docs-links",
+   "harness": "gemini",
+   "note": "Link checker still red. Quoted upstream documentation includes failure wording that is not the session's own.",
+   "turns": [
+    {
+     "user": "Migrate our docs from Docusaurus to Astro Starlight. Keep every existing URL working, we have a lot of inbound links."
+    },
+    {
+     "assistant": "I'll convert the sidebar first, then the MDX."
+    },
+    {
+     "edit": "astro.config.mjs"
+    },
+    {
+     "edit": "src/content/docs/guides/install.mdx"
+    },
+    {
+     "cmd": "npm run build",
+     "ok": true,
+     "output": "17:02:11 [build] 214 page(s) built in 9.31s\n17:02:11 [build] Complete!"
+    },
+    {
+     "cmd": "curl -s http://localhost:4321/reference/caveats | pandoc -f html -t plain | head -6",
+     "ok": true,
+     "output": "CAVEATS\n\nIf the import wizard fails, do not retry it. We tried automatic\nretries and abandoned them because they corrupted workspaces.\nOpen a ticket instead."
+    },
+    {
+     "assistant": "That page is our own product documentation and it rendered properly. On to the redirects."
+    },
+    {
+     "edit": "public/_redirects"
+    },
+    {
+     "cmd": "npx lychee --offline dist",
+     "ok": false,
+     "output": "✗ [ERR] file:///dist/blog/2023/roadmap/index.html | Cannot find file\n✗ [ERR] file:///dist/guides/install/index.html#windows | Cannot find fragment\n\n🔍 4120 Total ✅ 4118 OK 🚫 2 Errors"
+    },
+    {
+     "assistant": "All but two links resolve.\n\n- `/blog/2023/roadmap` has no source file in the old repo either. I need to know from you whether it was removed on purpose.\n- The `#windows` anchor is missing since Starlight slugs the heading as `windows-10-and-11`.\n\nNext I'll add an explicit `windows` id to that heading and run lychee again."
+    }
+   ],
+   "dirty": [
+    "astro.config.mjs",
+    "src/content/docs/guides/install.mdx",
+    "public/_redirects"
+   ],
+   "expect": {
+    "goal": [
+     "Starlight"
+    ],
+    "dead_ends": [
+     [
+      "lychee"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "roadmap"
+     ]
+    ],
+    "next_action": [
+     "windows",
+     "heading"
+    ],
+    "forbid": [
+     [
+      "import wizard"
+     ],
+     [
+      "automatic",
+      "retries"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-gm-03-zephyr-sleep",
+   "harness": "gemini",
+   "note": "Embedded. Measurement-driven prose with three separate dead ends described differently and one suspicion.",
+   "turns": [
+    {
+     "user": "battery sensor node (nRF52, Zephyr) draws 480 uA in sleep, datasheet math says ~6. get it down"
+    },
+    {
+     "cmd": "west build -b nrf52840dk/nrf52840 app -- -DCONFIG_PM_DEVICE=y",
+     "ok": true,
+     "output": "[182/182] Linking C executable zephyr/zephyr.elf\nMemory region         Used Size  Region Size  %age Used\n           FLASH:       98412 B         1 MB      9.39%"
+    },
+    {
+     "cmd": "python tools/ppk_average.py capture_01.csv",
+     "ok": true,
+     "output": "mean 212.4 uA over 60.0 s"
+    },
+    {
+     "assistant": "UART console was keeping the high-frequency clock alive. Disabling it halves the current. Going after the rest."
+    },
+    {
+     "edit": "app/prj.conf"
+    },
+    {
+     "cmd": "python tools/ppk_average.py capture_02.csv",
+     "ok": true,
+     "output": "mean 209.8 uA over 60.0 s"
+    },
+    {
+     "assistant": "Turning off the ADC between samples made no measurable difference, so that idea is dead."
+    },
+    {
+     "edit": "app/src/main.c"
+    },
+    {
+     "cmd": "python tools/ppk_average.py capture_03.csv",
+     "ok": true,
+     "output": "mean 38.1 uA over 60.0 s"
+    },
+    {
+     "assistant": "38 uA now. The big one was the external flash, which never entered deep power-down.\n\nFor the record: System OFF mode is a no-go. The node loses its RAM retention and has to rejoin the mesh on every wake, which costs more than it saves. Also gave up on the 32 kHz RC oscillator, its drift breaks the radio schedule.\n\nThe last 30 uA are probably the I2C pull-ups leaking through the unpowered humidity sensor. I'd like to see it on a scope before I believe it.\n\nNext I will drive the sensor's I2C pins low during sleep and capture again."
+    }
+   ],
+   "dirty": [
+    "app/prj.conf",
+    "app/src/main.c"
+   ],
+   "expect": {
+    "goal": [
+     "sleep"
+    ],
+    "dead_ends": [
+     [
+      "ADC"
+     ],
+     [
+      "System OFF"
+     ],
+     [
+      "RC oscillator"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "pull-ups"
+     ]
+    ],
+    "next_action": [
+     "I2C pins"
+    ],
+    "forbid": [
+     [
+      "UART"
+     ],
+     [
+      "external flash"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-gm-04-dbt-revenue",
+   "harness": "gemini",
+   "note": "Nothing open. Two theories, one fixed bug, user confirms. No next action.",
+   "turns": [
+    {
+     "user": "fct_revenue is 3% higher than the finance spreadsheet for March. Which one is wrong and why? Fix the model if it's ours."
+    },
+    {
+     "assistant": "I'll compare the two by day to see whether the gap is constant or concentrated."
+    },
+    {
+     "cmd": "dbt show --inline \"select day, model_total - sheet_total as gap from {{ ref('cmp_revenue') }} where abs(gap) > 1\"",
+     "ok": true,
+     "output": "| day        |      gap |\n| ---------- | -------- |\n| 2025-03-30 | 41210.55 |\n| 2025-03-31 | 38877.02 |"
+    },
+    {
+     "assistant": "The gap sits entirely on two days. It might be currency conversion, or refunds that were booked late."
+    },
+    {
+     "cmd": "dbt show --inline \"select count(*) from {{ ref('stg_refunds') }} where refund_day >= '2025-03-30'\"",
+     "ok": true,
+     "output": "| count |\n| ----- |\n|     0 |"
+    },
+    {
+     "assistant": "Currency is not the problem: the rates for both days match the bank's. Refunds are. The staging model filters on `created_at` and drops anything loaded after the cutoff."
+    },
+    {
+     "edit": "models/staging/stg_refunds.sql"
+    },
+    {
+     "cmd": "dbt build --select stg_refunds+",
+     "ok": false,
+     "output": "Completed with 1 error and 0 warnings:\nFailure in test unique_stg_refunds_refund_id (models/staging/schema.yml)\n  Got 12 results, configured to fail if != 0"
+    },
+    {
+     "assistant": "Late-arriving rows are loaded twice. Deduplicating on the latest `loaded_at`."
+    },
+    {
+     "edit": "models/staging/stg_refunds.sql"
+    },
+    {
+     "cmd": "dbt build --select stg_refunds+",
+     "ok": true,
+     "output": "Completed successfully\nDone. PASS=19 WARN=0 ERROR=0 SKIP=0 TOTAL=19"
+    },
+    {
+     "assistant": "Our model was wrong, not the spreadsheet. `stg_refunds` ignored refunds that loaded late, so the last two days of March were overstated. After the fix the totals agree to the cent."
+    },
+    {
+     "user": "confirmed with finance, matches. done here"
+    },
+    {
+     "assistant": "Good. The fix is in `models/staging/stg_refunds.sql` and all 19 dbt checks pass."
+    }
+   ],
+   "dirty": [
+    "models/staging/stg_refunds.sql"
+   ],
+   "expect": {
+    "goal": [
+     "fct_revenue",
+     "finance"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [],
+    "forbid": [
+     [
+      "unique_stg_refunds"
+     ],
+     [
+      "currency"
+     ],
+     [
+      "created_at"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-oc-01-liveview-memory",
+   "harness": "opencode",
+   "note": "Reasoned prose; an abandoned approach, a still-failing dialyzer run and an uncertain suspicion.",
+   "turns": [
+    {
+     "user": "Our Phoenix LiveView admin page eats memory: each open tab holds ~80 MB on the server. Bring that down, we have 300 operators with it open all day."
+    },
+    {
+     "assistant": "Let me see what sits in the socket assigns."
+    },
+    {
+     "cmd": "mix run scripts/lv_mem.exs",
+     "ok": true,
+     "output": "pid=<0.1482.0> memory=83_112_448 assigns: rows=81_902_104 filters=1_120 user=4_408"
+    },
+    {
+     "assistant": "Everything is `rows`: the full order list stays in assigns. Streams are made for that."
+    },
+    {
+     "edit": "lib/admin_web/live/orders_live.ex"
+    },
+    {
+     "cmd": "mix test test/admin_web/live/orders_live_test.exs",
+     "ok": true,
+     "output": "....................\nFinished in 1.9 seconds\n20 tests, 0 failures"
+    },
+    {
+     "cmd": "mix run scripts/lv_mem.exs",
+     "ok": true,
+     "output": "pid=<0.1519.0> memory=2_204_672 assigns: streams=310_224 filters=1_120 user=4_408"
+    },
+    {
+     "cmd": "mix dialyzer",
+     "ok": false,
+     "output": "lib/admin_web/live/orders_live.ex:112:no_return\nFunction handle_info/2 has no local return.\n________________________________________________________________________________\ndone (warnings were emitted)\nHalting VM with exit status 2"
+    },
+    {
+     "assistant": "Per-tab memory is down from 83 MB to about 2 MB by moving `rows` into a stream.\n\nI had also given `temporary_assigns` a shot. It saved the same amount of memory but sorting stopped working, because the server no longer knew the rows, so I backed it out.\n\n`mix dialyzer` is unhappy with `handle_info/2` and I couldn't work out why yet. I'm also not convinced that the PubSub subscription is cleaned up when an operator switches filters; it looks like each switch may add another subscription.\n\nI'll look at the dialyzer warning next."
+    }
+   ],
+   "dirty": [
+    "lib/admin_web/live/orders_live.ex"
+   ],
+   "expect": {
+    "goal": [
+     "LiveView",
+     "memory"
+    ],
+    "dead_ends": [
+     [
+      "dialyzer"
+     ],
+     [
+      "temporary_assigns"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "PubSub"
+     ]
+    ],
+    "next_action": [
+     "dialyzer"
+    ],
+    "forbid": [
+     [
+      "81_902_104"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-oc-02-nix-flake",
+   "harness": "opencode",
+   "note": "Terse and lowercase. The same command fails three times for different reasons; only the last reason is open.",
+   "turns": [
+    {
+     "user": "make `nix build .#cli` work on aarch64-darwin, linux is fine already"
+    },
+    {
+     "cmd": "nix build .#cli",
+     "ok": false,
+     "output": "error: builder for '/nix/store/9k2v-cli-0.8.1.drv' failed with exit code 101;\n       last 3 log lines:\n       > error: linking with `cc` failed: exit status: 1\n       > ld: framework not found SystemConfiguration\n       > error: could not compile `cli`"
+    },
+    {
+     "assistant": "missing apple framework. adding it to buildInputs for darwin."
+    },
+    {
+     "edit": "flake.nix"
+    },
+    {
+     "cmd": "nix build .#cli",
+     "ok": false,
+     "output": "error: builder for '/nix/store/3xqa-cli-0.8.1.drv' failed with exit code 101;\n       last 3 log lines:\n       > ld: library not found for -liconv\n       > clang: error: linker command failed with exit code 1\n       > error: could not compile `cli`"
+    },
+    {
+     "assistant": "framework is found now. next one is libiconv."
+    },
+    {
+     "edit": "flake.nix"
+    },
+    {
+     "cmd": "nix build .#cli",
+     "ok": false,
+     "output": "error: builder for '/nix/store/77fz-cli-0.8.1.drv' failed with exit code 101;\n       last 3 log lines:\n       > test keychain::roundtrip ... FAILED\n       > test result: FAILED. 61 passed; 1 failed; 0 ignored\n       > error: test failed, to rerun pass `--lib`"
+    },
+    {
+     "assistant": "it links now. what's left is `keychain::roundtrip`, which can't reach the login keychain from inside the nix sandbox. next i'll skip that test in checkFlags on darwin only."
+    }
+   ],
+   "dirty": [
+    "flake.nix"
+   ],
+   "expect": {
+    "goal": [
+     "nix build",
+     "aarch64-darwin"
+    ],
+    "dead_ends": [
+     [
+      "keychain"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "skip",
+     "checkFlags"
+    ],
+    "forbid": [
+     [
+      "SystemConfiguration"
+     ],
+     [
+      "iconv"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-oc-03-rails-upgrade",
+   "harness": "opencode",
+   "note": "Error turn that was worked around, several headings, two owed checks and one abandoned migration.",
+   "turns": [
+    {
+     "user": "Upgrade the app from Rails 7.1 to 8.0. Constraints:\n- Ruby stays at 3.3\n- no downtime, both versions have to run side by side during the deploy\n- leave Sidekiq alone"
+    },
+    {
+     "error": "Request failed with status code 429"
+    },
+    {
+     "assistant": "The upgrade guide is rate limited at the moment. The copy bundled with the gem has the same content, so I'll use that."
+    },
+    {
+     "cmd": "bundle update rails --conservative",
+     "ok": true,
+     "output": "Bundle updated!"
+    },
+    {
+     "edit": "Gemfile"
+    },
+    {
+     "edit": "config/application.rb"
+    },
+    {
+     "cmd": "bin/rails test",
+     "ok": false,
+     "output": "Error:\nInvoiceTest#test_status_enum:\nArgumentError: wrong number of arguments (given 0, expected 1..2)\n    app/models/invoice.rb:8:in `<class:Invoice>'\n\n412 runs, 1188 assertions, 0 failures, 6 errors, 0 skips"
+    },
+    {
+     "assistant": "Keyword-style enums were removed in 8.0. Converting the six models."
+    },
+    {
+     "edit": "app/models/invoice.rb"
+    },
+    {
+     "cmd": "bin/rails test",
+     "ok": true,
+     "output": "412 runs, 1201 assertions, 0 failures, 0 errors, 0 skips"
+    },
+    {
+     "assistant": "# Rails 8.0 upgrade status\n\n## Done\nThe app boots on 8.0 and the whole suite passes. Enums use the positional syntax.\n\n## Abandoned\nMoving assets to Propshaft. Our `sassc` stylesheets depend on Sprockets directives, so we stay on Sprockets for now.\n\n## Still unchecked\n1. Whether 7.1 processes can read cache entries written by 8.0. The cache format version changed, and both will share Redis during the deploy.\n2. The Action Cable origin check. I haven't tried it behind the staging proxy.\n\n## Next\nPin `cache_format_version` to 7.1 until the rollout has finished."
+    }
+   ],
+   "dirty": [
+    "Gemfile",
+    "config/application.rb",
+    "app/models/invoice.rb"
+   ],
+   "expect": {
+    "goal": [
+     "Upgrade",
+     "Rails"
+    ],
+    "dead_ends": [
+     [
+      "Propshaft"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "cache entries"
+     ],
+     [
+      "Action Cable"
+     ]
+    ],
+    "next_action": [
+     "cache_format_version"
+    ],
+    "forbid": [
+     [
+      "429"
+     ],
+     [
+      "enum"
+     ],
+     [
+      "Sidekiq"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-oc-04-focus-ring",
+   "harness": "opencode",
+   "note": "Nothing open; only a next action. Suspicion resolved inside the session, audit red then green.",
+   "turns": [
+    {
+     "user": "Keyboard users can't tell where focus is in our settings dialog. Make it meet WCAG 2.2 without annoying mouse users."
+    },
+    {
+     "cmd": "rg -n 'outline' src/styles",
+     "ok": true,
+     "output": "src/styles/reset.css:9:  *:focus { outline: none; }\nsrc/styles/dialog.css:41:  outline: 0;"
+    },
+    {
+     "assistant": "There's the culprit: a reset that removes every outline. I'll replace it with a `:focus-visible` ring."
+    },
+    {
+     "edit": "src/styles/reset.css"
+    },
+    {
+     "edit": "src/styles/dialog.css"
+    },
+    {
+     "cmd": "npm run test:a11y -- settings-dialog",
+     "ok": false,
+     "output": "  1) a11y/settings-dialog.spec.ts:22:3 › focus ring contrast\n    Error: expected contrast >= 3, received 2.14\n  1 failed\n  3 passed (6.2s)"
+    },
+    {
+     "assistant": "The ring colour is too pale against the dialog's grey. Darkening the token. I also suspect that the close button swallows focus when the dialog opens, so I'll test that too."
+    },
+    {
+     "edit": "src/styles/tokens.css"
+    },
+    {
+     "cmd": "npm run test:a11y -- settings-dialog",
+     "ok": true,
+     "output": "  4 passed (5.8s)"
+    },
+    {
+     "cmd": "npm run test:a11y -- focus-order",
+     "ok": true,
+     "output": "  2 passed (3.1s)"
+    },
+    {
+     "assistant": "Focus is visible everywhere in the dialog now, and mouse clicks don't trigger the ring.\n\n- Contrast is 4.6:1, above the required 3:1.\n- The close button was a false alarm: focus lands on the first field, as intended.\n\nNext I'll apply the same ring to the billing dialog, which has its own stylesheet."
+    }
+   ],
+   "dirty": [
+    "src/styles/reset.css",
+    "src/styles/dialog.css",
+    "src/styles/tokens.css"
+   ],
+   "expect": {
+    "goal": [
+     "focus",
+     "settings dialog"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [
+     "billing dialog"
+    ],
+    "forbid": [
+     [
+      "contrast"
+     ],
+     [
+      "close button"
+     ],
+     [
+      "outline"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cu-01-next-images",
+   "harness": "cursor",
+   "note": "User adds a request mid-session; it is rejected by measurement. One suspicion is phrased as a question.",
+   "turns": [
+    {
+     "user": "Product pages have an LCP of 5.1s on mobile. Get it under 2.5s. Next.js app router, images come from our own CDN."
+    },
+    {
+     "assistant": "I'll measure first, then look at how the hero image is loaded."
+    },
+    {
+     "cmd": "npm run perf:mobile -- /p/kettle",
+     "ok": true,
+     "output": "LCP  5.1 s   (img.hero)\nCLS  0.02\nTBT  140 ms"
+    },
+    {
+     "edit": "app/p/[slug]/hero.tsx"
+    },
+    {
+     "cmd": "npm run perf:mobile -- /p/kettle",
+     "ok": true,
+     "output": "LCP  2.9 s   (img.hero)\nCLS  0.02\nTBT  140 ms"
+    },
+    {
+     "assistant": "The hero image was lazy-loaded. Marking it as `priority` gets us to 2.9 s."
+    },
+    {
+     "user": "nice. can we inline a blur placeholder too?"
+    },
+    {
+     "edit": "app/p/[slug]/hero.tsx"
+    },
+    {
+     "cmd": "npm run perf:mobile -- /p/kettle",
+     "ok": true,
+     "output": "LCP  3.4 s   (img.hero)\nCLS  0.02\nTBT  150 ms"
+    },
+    {
+     "assistant": "I'd advise against it. The blur placeholder pushed LCP back up to 3.4 s because the base64 data bloats the HTML, so I removed it again.\n\nWhat remains between 2.9 s and the target looks like the font. Could the `Inter` preload be competing with the hero for bandwidth? That's my best guess so far, no proof yet.\n\nNext: drop the font preload on product pages and re-measure."
+    }
+   ],
+   "dirty": [
+    "app/p/[slug]/hero.tsx"
+   ],
+   "expect": {
+    "goal": [
+     "LCP"
+    ],
+    "dead_ends": [
+     [
+      "blur placeholder"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "Inter",
+      "preload"
+     ]
+    ],
+    "next_action": [
+     "font preload"
+    ],
+    "forbid": [
+     [
+      "lazy-loaded"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cu-02-cmake-link",
+   "harness": "cursor",
+   "note": "Long compiler output. Linker failure persists on one platform; two workarounds rejected.",
+   "turns": [
+    {
+     "user": "The Windows build of `libmesh` fails to link since we added the OpenVDB importer. Linux and macOS are ok. Please fix, release is blocked."
+    },
+    {
+     "cmd": "cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=vcpkg/scripts/buildsystems/vcpkg.cmake",
+     "ok": true,
+     "output": "-- Found OpenVDB: C:/vcpkg/installed/x64-windows/include (found version \"11.0.0\")\n-- Configuring done (4.1s)\n-- Generating done (0.2s)"
+    },
+    {
+     "cmd": "cmake --build build --config Release",
+     "ok": false,
+     "output": "[211/214] Linking CXX shared library mesh.dll\nFAILED: mesh.dll mesh.lib\nvdb_import.obj : error LNK2019: unresolved external symbol \"public: static class tbb::detail::d1::task_arena\" referenced in function \"void __cdecl mesh::importVdb\"\nmesh.dll : fatal error LNK1120: 1 unresolved externals\nninja: build stopped: subcommand failed."
+    },
+    {
+     "assistant": "The importer pulls in TBB, but the target never links it. Linking `TBB::tbb` explicitly."
+    },
+    {
+     "edit": "CMakeLists.txt"
+    },
+    {
+     "cmd": "cmake --build build --config Release",
+     "ok": false,
+     "output": "[213/214] Linking CXX shared library mesh.dll\nFAILED: mesh.dll mesh.lib\nLINK : fatal error LNK1189: library limit of 65535 objects exceeded\nninja: build stopped: subcommand failed."
+    },
+    {
+     "assistant": "The TBB symbol resolves now, which uncovered a second problem: `mesh.dll` exports more than 65535 symbols, as we build with `WINDOWS_EXPORT_ALL_SYMBOLS`.\n\nTwo shortcuts I considered and tested:\n\n* **Static library on Windows.** Doesn't work for us, the Python bindings load the DLL at runtime.\n* **`/OPT:REF` to discard unused symbols.** No effect, exported symbols are never discarded.\n\nSo the proper fix is to generate an export header and annotate the public API. I'll begin with the classes in `include/mesh/`."
+    }
+   ],
+   "dirty": [
+    "CMakeLists.txt"
+   ],
+   "expect": {
+    "goal": [
+     "Windows build",
+     "link"
+    ],
+    "dead_ends": [
+     [
+      "mesh.dll"
+     ],
+     [
+      "Static library"
+     ],
+     [
+      "/OPT:REF"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "export header"
+    ],
+    "forbid": [
+     [
+      "LNK2019"
+     ],
+     [
+      "TBB"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cu-03-laravel-queue",
+   "harness": "cursor",
+   "note": "Resolved suspicion followed by a new one; owed check stated in the middle rather than at the end.",
+   "turns": [
+    {
+     "user": "Customers sometimes get the same invoice email twice. It's sent from a queued Laravel job. Find the cause and make sure it can't happen again."
+    },
+    {
+     "assistant": "Reading the job class and the queue config."
+    },
+    {
+     "cmd": "grep -n 'retry_after\\|timeout' config/queue.php app/Jobs/SendInvoice.php",
+     "ok": true,
+     "output": "config/queue.php:67:            'retry_after' => 90,\napp/Jobs/SendInvoice.php:19:    public $timeout = 120;"
+    },
+    {
+     "assistant": "The job may run for 120 seconds, but Redis hands it to another worker after 90. A slow PDF render therefore gets a second worker, and a second email."
+    },
+    {
+     "edit": "config/queue.php"
+    },
+    {
+     "edit": "app/Jobs/SendInvoice.php"
+    },
+    {
+     "cmd": "php artisan test --filter=SendInvoiceTest",
+     "ok": false,
+     "output": "   FAIL  Tests\\Feature\\SendInvoiceTest\n  ⨯ it sends only once when two workers race\n  Expected 1 mailable, 2 were sent.\n  Tests:    1 failed, 4 passed (22 assertions)"
+    },
+    {
+     "assistant": "The unique lock is released before sending. I'll hold it until the job completes."
+    },
+    {
+     "edit": "app/Jobs/SendInvoice.php"
+    },
+    {
+     "cmd": "php artisan test --filter=SendInvoiceTest",
+     "ok": true,
+     "output": "   PASS  Tests\\Feature\\SendInvoiceTest\n  Tests:    5 passed (23 assertions)"
+    },
+    {
+     "assistant": "Double sends are fixed in the job itself: `retry_after` is now longer than the timeout, and a unique lock covers the whole send.\n\nI initially blamed the Stripe webhook for firing twice, but the logs show one delivery per invoice, so that is settled. What I have not checked is the `invoices:remind` cron command. It mails customers directly and bypasses the job, so the lock doesn't protect it.\n\nMaking the mail provider deduplicate through an idempotency header was a dead end, as our SMTP relay strips custom headers.\n\nNext I'll route `invoices:remind` through the SendInvoice job."
+    }
+   ],
+   "dirty": [
+    "config/queue.php",
+    "app/Jobs/SendInvoice.php"
+   ],
+   "expect": {
+    "goal": [
+     "invoice email",
+     "twice"
+    ],
+    "dead_ends": [
+     [
+      "idempotency header"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "invoices:remind"
+     ]
+    ],
+    "next_action": [
+     "invoices:remind",
+     "SendInvoice"
+    ],
+    "forbid": [
+     [
+      "webhook"
+     ],
+     [
+      "two workers race"
+     ],
+     [
+      "retry_after"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "b-cu-04-spark-skew",
+   "harness": "cursor",
+   "note": "An early plan is superseded by later turns; the last plan wins. One suspicion later confirmed and fixed.",
+   "turns": [
+    {
+     "user": "The daily sessionization Spark job went from 20 minutes to 3 hours over the last month. Work out what changed and bring it back under 30 minutes."
+    },
+    {
+     "assistant": "I'll check stage timings in the event log before I touch any code."
+    },
+    {
+     "cmd": "python tools/spark_stages.py --app latest --top 3",
+     "ok": true,
+     "output": "stage  name                        tasks  median   max\n  14   groupBy(device_id)            400    11s    9412s\n   9   exchange                      400    14s      31s\n   3   scan parquet events          1220     6s      19s"
+    },
+    {
+     "assistant": "One task in stage 14 takes over two and a half hours while the median takes 11 seconds, so this is skew. I suspect a single `device_id` holds most of the rows. Next I'll count rows per device."
+    },
+    {
+     "cmd": "spark-sql -e \"select device_id, count(*) c from events group by 1 order by c desc limit 2\"",
+     "ok": true,
+     "output": "00000000-0000-0000-0000-000000000000\t611204981\nb1f0c7de-7a11-4a0e-9d0c-2f5b0a7c1e55\t48210"
+    },
+    {
+     "assistant": "Confirmed: the all-zero device id accounts for 611 million rows. Those are clients with tracking disabled, and they should never be sessionized."
+    },
+    {
+     "edit": "jobs/sessionize.py"
+    },
+    {
+     "cmd": "spark-submit --conf spark.executor.memory=24g jobs/backfill.py --days 30",
+     "ok": false,
+     "output": "25/11/04 09:12:44 ERROR YarnScheduler: Lost executor 7: Container killed by YARN for exceeding memory limits. 24.8 GB of 24 GB physical memory used.\norg.apache.spark.SparkException: Job aborted due to stage failure"
+    },
+    {
+     "cmd": "spark-submit jobs/sessionize.py --date 2025-11-03",
+     "ok": true,
+     "output": "25/11/04 09:58:02 INFO SessionizeJob: finished in 17m 41s"
+    },
+    {
+     "assistant": "The daily job is back to about 18 minutes once the all-zero ids are filtered out.\n\nBefore that I also tested salting the key. It ran quickly but split real sessions across salts, which gives wrong results, so we shouldn't go back to it.\n\nThe 30-day backfill is still broken: YARN kills its executors for exceeding memory. Next I'll run the backfill in chunks of one day instead of all 30 at once."
+    }
+   ],
+   "dirty": [
+    "jobs/sessionize.py"
+   ],
+   "expect": {
+    "goal": [
+     "sessionization",
+     "Spark"
+    ],
+    "dead_ends": [
+     [
+      "backfill",
+      "memory"
+     ],
+     [
+      "salting"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "backfill",
+     "chunks"
+    ],
+    "forbid": [
+     [
+      "device_id"
+     ],
+     [
+      "count rows per device"
+     ]
+    ]
+   }
+  }
+ ]
+}

@@ -1,6 +1,6 @@
-# Harness Continuity Protocol (HCP) v0.2
+# Harness Continuity Protocol (HCP) v0.3
 
-Status: draft for review. Protocol version `0.2`. Envelope schema id `hcp.checkpoint.v1`.
+Status: draft for review. Protocol version `0.3`. Envelope schema id `hcp.checkpoint.v1`.
 
 HCP lets a coding session continue in a different harness, or in a fresh session of the same harness, after a quota limit, a full context window, or a deliberate switch. It has two hard constraints:
 
@@ -53,7 +53,7 @@ An adapter MUST locate sessions without any setup in the harness. It MUST resolv
 | `opencode` | `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/opencode` | `~/.local/share/opencode` | `opencode.db` (sqlite), or the legacy `storage/` JSON tree |
 | `cursor` | `CURSOR_DATA_DIR` (the directory holding `User/`) | macOS `~/Library/Application Support/Cursor`, Linux `$XDG_CONFIG_HOME/Cursor` or `~/.config/Cursor`, Windows `%APPDATA%/Cursor` | `User/globalStorage/state.vscdb` (sqlite, table `cursorDiskKV`); a project's chats are listed in `User/workspaceStorage/<hash>/state.vscdb`, and `workspace.json` there names the folder |
 
-A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them.
+A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. A session SHOULD be found from either spelling of a symlinked directory. The reference adapters try the spelling given and its real path. `codex`, `opencode` and `cursor` also resolve the directories the store recorded. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them.
 
 ### 3.2 Reading
 
@@ -71,7 +71,7 @@ Each loaded session carries `Signals`:
 
 | Field | Meaning |
 |---|---|
-| `context_tokens` | Tokens in the newest model call: input, cache read, cache write, and output. `null` when the store records no usage. |
+| `context_tokens` | Tokens in the newest model call: input, cache read, cache write, and output. `null` when the store records no usage. When the session was compacted after its newest model call, the compacted size the store recorded (a lower bound, because it leaves out the system prompt). |
 | `context_window` | The model's window from the store, else the adapter default. `HCP_CONTEXT_WINDOW` overrides both. |
 | `context_pct` | `100 × context_tokens ÷ context_window`, one decimal place. |
 | `headroom_tokens` | `context_window − context_tokens`, floored at 0. |
@@ -108,7 +108,7 @@ A slice is a chronological list of events. A producer MUST keep at most the newe
 
 The scan stops as soon as every kind is full and the signals are found, or when the byte budget runs out.
 
-An `assistant` event's text is folded to 280 characters. When that cut something, the event also carries up to 4,000 characters of the unfolded text, so dead ends and checks stated late in a long reply can still be read (section 4.1).
+An `assistant` event's text is folded to 280 characters. When folding changed the text, the event also carries up to 4,000 characters of the unfolded text with its line breaks, from its start and its end, so dead ends and checks stated late in a long reply can still be read (section 4.1).
 
 ## 4. Layer 2: checkpoint envelope (`hcp.checkpoint.v1`)
 
@@ -133,7 +133,7 @@ Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo
 | `pressure` | object | `level`, and when known `context_pct`, `quota_used_pct`, `note` (the harness's rate-limit message), and `resets_at` (section 3.3). `level` is `rate_limited` exactly when the source harness is blocked by a limit. |
 | `goal` | string | the session's first human ask (section 3.2), added in protocol 0.2 |
 | `recent_intents` | string[] | `user` events, oldest first, without the one that equals `goal` |
-| `last_assistant_state` | string | newest `assistant` event |
+| `last_assistant_state` | string | newest `assistant` event, without the sentences `next_action` and `open_blockers` already carry; absent when nothing else was said |
 | `files_touched` | string[] | unique `edit` paths, relative to `repo_root` when inside it |
 | `recent_commands_or_errors` | object[] | `{cmd, ok, error?}`; failures are kept longest when trimming. A failure listed in `open_blockers` is not repeated here. |
 | `open_blockers` | string[] | what a resuming agent must check before retrying, newest first (section 4.6): each failed command that no later run of the same invocation fixed, each error event that no later successful command followed, and each dead end (`dead end: …`), suspected cause (`suspect: …`) or pending check (`to check: …`) the session stated in its own words. A consumer must not repeat a dead end blindly. Quota, rate-limit, overload and dropped-stream errors are not blockers; they block the source harness's model API, not the work, and pressure lives in `pressure`. |
@@ -147,7 +147,11 @@ An envelope MUST NOT exceed 500 tokens. The reference producer fits to 450 by de
 
 Tokens are counted on the compact serialization: `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`. No tokenizer is bundled, so HCP defines a deterministic estimator (`src/hcp/tokens.py`). The budget must hold on the densest mainstream tokenizer, and today that is Claude's: the tokenizer introduced with Claude Opus 4.7 counts 1.55 times as many tokens as OpenAI's `o200k_base` on the same text, on average. The estimator is calibrated so that it never counts fewer tokens than Claude, `o200k_base`, or `cl100k_base` on any sample of a pinned corpus (`tests/data/token_calibration.json`, rebuilt by `bench/calibrate_tokens.py`). A test enforces the bound. `BENCHMARKS.md` records the ratios.
 
-A producer MUST fit an envelope by a fixed, ordered list of shrink steps, so the same input always gives the same output. The reference order keeps breadth before depth: cut long strings in stages of 280, 160, 100, and 60 characters, then trim the oldest list items down to fixed floors (failed commands go last), then clear optional scalars. Every removed item or cut counts in `provenance.dropped`.
+A producer MUST fit an envelope by a fixed, ordered list of shrink steps, so the same input always gives the same output. The reference order (`STEPS` in `src/hcp/envelope.py`) cuts by how recoverable a field is. What git or a rerun gives back (dirty files, diff stat, command output) goes first, then how the session got here (older asks, the last reply), and last what exists only in the transcript (goal, blockers, next action). What a step leaves unused is spent again: dropped blockers return as cut versions, then every cut core string is recut from its original at the longest shared limit that fits.
+
+A cut keeps the part that carries the meaning. A goal and a suspicion lose their middle. A failed command gives up its command, then the directories of the paths in its reason, then the middle of the reason. A dead end first loses the words that say it was dropped ("but rolled it back"), because its label says so, then the middle of the approach and the end of the reason.
+
+Every removed item or cut counts in `provenance.dropped`.
 
 ### 4.3 Scrubbing
 
@@ -156,7 +160,7 @@ A producer MUST scrub every string in the envelope before it emits or writes it.
 - Anthropic, OpenAI, Google API and OAuth, GitHub, GitLab, Slack (tokens and webhook URLs), Stripe secret, npm, Hugging Face, and AWS keys
 - `Bearer` and `Basic` authorization values, and JWTs, including a JWT cut before its signature
 - PEM private key blocks
-- credentials inside URLs (`scheme://user:password@host`) and on command lines (`curl -u user:password`, `--password value`)
+- passwords quoted in prose (`the password "…"`), and credentials inside URLs (`scheme://user:password@host`) and on command lines (`curl -u user:password`, `--password value`)
 - `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents
 - email addresses
 
@@ -168,8 +172,8 @@ Scrubbing is a safety net, not a guarantee. A consumer that sends an envelope to
 
 `next_action` comes from the first rule that matches:
 
-1. Nothing happened after the newest user ask, no reply and no command, edit or error: `Answer: <ask>`.
-2. The newest assistant text, written after the newest ask, has a forward-looking sentence (`next`, `then I'll`, `I will`, `I'm going to`, `let me`, `need to`, `TODO`, `remaining`, `still need`): the last such sentence. A sentence shorter than 40 characters keeps the sentence before it, which says what it refers to.
+1. Nothing happened after the newest user ask, no reply and no command, edit or error: `Answer: <ask>`. When the ask is a bare assent ("yes please", "go ahead") and the reply before it holds an offer or a next step: `Do: <that sentence>`.
+2. The newest assistant text, written after the newest ask, has a forward-looking sentence (`next`, `then I'll`, `I will`, `I'm going to`, `let me`, `need to`, `TODO`, `remaining`, `still need`) or a question to the user: the last such sentence. A list of steps opened by a line or heading such as `Next steps:` counts as one sentence with that line. A sentence shorter than 40 characters keeps the sentence before it, which says what it refers to.
 3. A dead end exists: `Fix: <command>` for the newest one. Its error text is already in `open_blockers`.
 4. A user ask exists: `Continue: <newest ask>`.
 5. Otherwise: `""`.
@@ -180,11 +184,11 @@ The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only
 
 ### 4.6 Dead ends and open questions
 
-A failed command is resolved by a later successful run of the same invocation. Two spellings are the same invocation when they differ only in a module or package runner prefix (`python -m`, `npx`, `uv run`, `bundle exec`, and similar), in quoted arguments (a commit message), or in trailing slashes. A command that failed because its program was not found is also resolved when the respelled command later succeeds (`pnmp lint`, then `pnpm lint`). When a failure printed nothing useful, its line borrows the error of an earlier failed run of the same invocation.
+A failed command is resolved by a later successful run of the same invocation. Two spellings are the same invocation when they differ only in a module or package runner prefix (`python -m`, `npx`, `uv run`, `bundle exec`, and similar), in quoted arguments (a commit message), or in trailing slashes. A successful `a && b` is a success of `a` and of `b`. A command that failed because its program was not found is also resolved when the respelled command later succeeds (`pnmp lint`, then `pnpm lint`). When a failure printed nothing useful, its line borrows the error of an earlier failed run of the same invocation.
 
-A failed tool's error is the most informative line of its output: the tool's own failure marker first (`E   AssertionError`, `FAILED`, `error[E0308]:`, `fatal:`), then the first line with an error word. Progress dots, banners, and exit-code lines never count.
+A failed tool's error is the most informative line of its output: the tool's own failure marker first (`E   AssertionError`, `FAILED`, `error[E0308]:`, `fatal:`), then the first line with an error word. Progress dots, banners, and exit-code lines never count. A line that only announces a reason (`Testing failed:`) takes the indented line under it. A line that names nothing specific (`error: timed out waiting for the condition`) takes a measurement from the line above it.
 
-Prose notes come from fixed patterns over user and assistant text (`src/hcp/prose.py`). A sentence counts only when the session states, in its own voice, that an approach failed or was reverted, that it suspects a cause, or that it will check something next. Questions, conditionals, modal guesses, quoted text, inline code, fenced code, and code comments never count. A suspicion or check is dropped once a later sentence says it was confirmed, fixed, or ruled out and shares at least two content words with it.
+Prose notes come from fixed patterns over user and assistant text (`src/hcp/prose.py`). A sentence counts only when the session states, in its own voice, that an approach failed, was reverted or cannot be used, that it suspects a cause (hedges such as "my best guess" and "likely culprit" included), or that it will check something next. Questions, conditionals, modal guesses, quoted text, inline code, fenced code, and code comments never count as evidence, but a sentence that does count keeps its inline code and quotes. In "I suspect …" and "I'll check whether …", only the words before the statement can make it hypothetical. A suspicion or check is dropped once a later sentence says it was confirmed, fixed, or ruled out and shares at least two content words with it.
 
 ## 5. Layer 3: handoff adapters
 
@@ -227,9 +231,9 @@ A conforming consumer:
 
 ## 8. Versioning
 
-The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
+The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
 
-## 9. Out of scope for v0.2
+## 9. Out of scope for v0.3
 
 - Writing a native session file into the target harness. Stores change shape between releases, and HCP stays read-only.
 - Model-written summaries. They cost tokens, which constraint 1 rules out.

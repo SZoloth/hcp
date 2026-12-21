@@ -718,6 +718,91 @@ class NextAction(Base):
         self.assertEqual(self.next([]), "")
 
 
+class NextStep(Base):
+    def next(self, *events):
+        return self.build(session(list(events)), "").get("next_action", "")
+
+    def test_a_bare_yes_takes_the_offer_it_answers(self):
+        offer = "All tests pass. The only thing left is a line in `CHANGELOG.md`; want me to add it?"
+        self.assertEqual(self.next(U("go"), A(offer), U("yes please")),
+                         "Do: The only thing left is a line in `CHANGELOG.md`; want me to add it?")
+        self.assertEqual(self.next(U("go"), A(offer), U("no, revert it")), "Answer: no, revert it")
+
+    def test_a_list_of_steps_stays_with_the_line_that_opens_it(self):
+        self.assertEqual(self.next(U("go"), A("Done.\n\nPlan from here:\n1. Raise the target.\n2. Re-run the load test.")),
+                         "Plan from here: Raise the target; Re-run the load test")
+
+    def test_a_next_heading_opens_its_section_and_no_heading_leaks(self):
+        self.assertEqual(self.next(U("go"), A("## Done\nBoots.\n\n## Next\nPin the cache format.\n\n## Notes\nNone.")),
+                         "Next: Pin the cache format")
+
+    def test_a_cut_step_keeps_its_end(self):
+        note = "x" * 170 + ". I'll look at the warning next."
+        self.assertEqual(self.next(U("go"), A(note)), note)
+        self.assertTrue(envelope._cut_text(note, 90, "middle").endswith("look at the warning next."))
+
+    def test_a_question_to_the_user_is_the_next_step(self):
+        self.assertEqual(self.next(U("go"), A("The logins are not on this machine. Could you copy `logins.parquet` over from the bucket?")),
+                         "Could you copy `logins.parquet` over from the bucket?")
+
+
+class LastState(Base):
+    def state(self, *events):
+        return self.build(session(list(events)), "").get("last_assistant_state", "")
+
+    def test_sentences_carried_by_other_fields_are_not_repeated(self):
+        reply = "Lint passes. I suspect a race in the connection pool teardown. I tried a global lock but the test still fails. Next I'll add a barrier around the pool teardown."
+        self.assertEqual(self.state(U("go"), A(reply)), "Lint passes.")
+        self.assertEqual(self.state(U("go"), A("Next I'll add a barrier around the pool teardown.")), "")
+
+    def test_a_stale_reply_keeps_its_forward_sentence(self):
+        self.assertEqual(self.state(U("a"), A("Next I'll add a barrier around the pool teardown."), U("b")), "Next I'll add a barrier around the pool teardown.")
+
+
+class CoreCuts(Base):
+    NOTE = ("dead end: tried memory-mapping the file with the memmap2 crate, but rolled it back because the brief "
+            "rules out new dependencies and a BufReader was within 3% anyway.")
+
+    def test_a_dead_end_loses_the_undo_phrase_before_the_approach_or_the_reason(self):
+        out = envelope._cut_blocker(self.NOTE, 130)
+        self.assertLessEqual(len(out), 130)
+        self.assertIn("memmap2 crate…because the brief rules out new dependencies", out)
+
+    def test_every_limit_holds_and_a_second_cut_opens_no_second_gap(self):
+        for limit in range(120, 20, -7):
+            out = envelope._cut_blocker(self.NOTE, limit)
+            self.assertLessEqual(len(out), limit)
+            self.assertNotIn("……", out)
+            self.assertLessEqual(len(envelope._cut_blocker(out, limit - 5)), limit - 5)
+        self.assertEqual(envelope._cut_middle("aaaa bbbb…cccc dddd", 13).count("…"), 1)
+
+    def test_a_failure_loses_directories_before_the_test_name(self):
+        line = "pytest tests/payments -q failed: tests/payments/unit/test_client.py::test_timeout_propagates - DID NOT RAISE"
+        out = envelope._cut_blocker(line, 100)
+        self.assertIn("test_client.py::test_timeout_propagates", out)
+        url = "curl failed: https://example.com/a/b/c.json returned 500 " + "x" * 60
+        self.assertIn("https://example.com/a/b/c.json", envelope._cut_blocker(url, 100))
+
+    def test_directories_stay_when_two_paths_share_a_name(self):
+        line = "madge failed: src/api/v1/index.ts imports src/web/v2/index.ts which imports src/api/v1/index.ts " + "x" * 40
+        self.assertIn("src/api/v1/index.ts", envelope._cut_blocker(line, 130))
+
+    def test_a_cut_keeps_the_scope_of_a_failure(self):
+        note = ("dead end: tried enabling long paths in the build script for the packager, but it failed only on Windows "
+                "because the paths exceed 260 characters in total.")
+        self.assertIn("only on Windows", envelope._cut_blocker(note, 140))
+
+    def test_a_success_of_a_chain_resolves_each_part(self):
+        events = [U("go"), C("nginx -t", False, "unknown directive"), C("nginx -t && nginx -s reload", True)]
+        self.assertNotIn("open_blockers", self.build(session(events), ""))
+
+    def test_failed_is_not_said_twice(self):
+        self.assertEqual(envelope._failure_line("npm", "Failed to connect to database"), "npm failed: Failed to connect to database")
+        self.assertEqual(envelope._failure_line("x", "ERROR - bad version"), "x failed: bad version")
+        self.assertEqual(envelope._failure_line("pytest", "FAILED t.py::a"), "pytest failed: t.py::a")
+        self.assertEqual(envelope._failure_line("cargo", "error[E0308]: mismatched"), "cargo failed: error[E0308]: mismatched")
+
+
 class Markdown(Base):
     def md(self, sess=None, cwd=None, **kw):
         return envelope.render_md(self.build(sess, cwd, **kw))
@@ -726,7 +811,7 @@ class Markdown(Base):
     def test_full_document(self):
         root = self.repo()
         write(root, "a.txt", "one\ntwo\n")
-        events = [U("Add retries"), A("Next I'll test it."), C("pytest -q", False, "1 failed"), E(root + "/a.txt")]
+        events = [U("Add retries"), A("Added a decorator. Next I'll run the whole retry test suite."), C("pytest -q", False, "1 failed"), E(root + "/a.txt")]
         sig = Signals(context_tokens=180000, context_window=200000)
         cp = self.build(session(events, sig, model="m-1"), cwd=root)
         md = envelope.render_md(cp)
@@ -738,7 +823,7 @@ class Markdown(Base):
         headings = [ln for ln in lines if ln.startswith("## ")]
         self.assertEqual(headings, ["## Goal", "## Where it stopped", "## Next action",
                                     "## Blockers / dead ends (do not repeat)", "## Files touched", "## Git state"])
-        for line in ("- Add retries", "Next I'll test it.", "- pytest -q failed: 1 failed", "- `a.txt`", "- dirty:", "  - ` M a.txt`", "- diff: 1 file changed, 1 insertion(+)"):
+        for line in ("- Add retries", "Added a decorator.", "Next I'll run the whole retry test suite.", "- pytest -q failed: 1 failed", "- `a.txt`", "- dirty:", "  - ` M a.txt`", "- diff: 1 file changed, 1 insertion(+)"):
             self.assertIn(line, lines)
         self.assertTrue(any(ln.startswith("- head: `") for ln in lines))
         self.assertTrue(md.endswith("\n"))

@@ -17,12 +17,12 @@ Or install the console script in an isolated env: `uvx --from . hcp --help` (or 
 ```sh
 python3 -m unittest discover -s tests -t . -q     # unit, integration, chaos (~20 s)
 python3 bench/bench.py                            # latency on 1/10/50 MB synthetic transcripts
-python3 bench/eval_continuity.py                  # continuity F1 on 25 pinned cases (floors in tests/test_eval_continuity.py)
+python3 bench/eval_continuity.py                  # continuity F1 on the 25 tuned cases (floors for all three case files in tests/test_eval_continuity.py)
 PYTHONPATH=src python3 -m hcp schema | diff - schemas/checkpoint.v1.json   # schema file has not drifted
 python3 examples/regen.py && git diff --exit-code examples/ README.md   # samples are current CLI output
 ```
 
-All five must pass before a commit. An extractor change must not lower the continuity eval. Tests never read the real `~/.claude`, `~/.codex`, `~/.gemini`, OpenCode or Cursor stores: each test points the adapter env vars (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_DATA_DIR`, `CURSOR_DATA_DIR`) and `HOME` at a temp dir.
+CI (`.github/workflows/ci.yml`) runs the tests on Python 3.9 and 3.13, the eval, and a package build. All five must pass before a commit. An extractor change must not lower the continuity eval. Tests never read the real `~/.claude`, `~/.codex`, `~/.gemini`, OpenCode or Cursor stores: each test points the adapter env vars (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_DATA_DIR`, `CURSOR_DATA_DIR`) and `HOME` at a temp dir.
 
 `.primitive.json` declares the CLI contract (help, wrong-call exit 2, clean and finding cases, failure edges) for contract checkers.
 
@@ -33,3 +33,7 @@ All five must pass before a commit. An extractor change must not lower the conti
 - Every string that leaves the process passes through `src/hcp/scrub.py` first.
 - Exit codes: 0 ok, 1 finding (pressure, invalid checkpoint, no session), 2 bad usage, 3 a store or dependency failed.
 - Verify behavior through the CLI with the `verify-hcp` skill in `.claude/skills/verify-hcp/`.
+
+## Release
+
+The version lives in `src/hcp/__init__.py`. Pushing a `v<version>` tag runs `.github/workflows/publish.yml`, which uploads to PyPI through Trusted Publishing. Only the maintainer pushes tags.

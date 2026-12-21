@@ -2,15 +2,24 @@
 
 Your coding agent hit its limit mid-task. `hcp` reads that session from the harness's own files and gives the next harness a checkpoint of at most 500 tokens: what you asked for, where the agent stopped, what failed or was abandoned, what it suspected, and the git state. It spends zero LLM tokens and needs no hook or wrapper, so it works on a session that has already ended.
 
+Run it in the repo you were working in, with nothing to install:
+
 ```sh
-git clone <this repo> hcp && cd hcp
-uvx --from . hcp status                     # or: PYTHONPATH=src python3 -m hcp status
-uvx --from . hcp handoff claude_code --to codex --format cmd
+uvx --from git+https://github.com/SZoloth/hcp hcp status
+uvx --from git+https://github.com/SZoloth/hcp hcp handoff claude_code --to codex --format cmd
 ```
 
-It runs on Python 3.9+ with the standard library only. It reads Claude Code, Codex CLI, Gemini CLI, OpenCode, and Cursor stores, and [SPEC.md](SPEC.md) defines the protocol (v0.2).
+The second command prints the exact `codex "…"` line that continues your newest Claude Code session.
 
-> **Name clash.** HashiCorp's cloud CLI also installs as `hcp`. `uvx --from . hcp` always runs this one, because uvx takes the command from the package's own environment, not from `PATH`. So does `python3 -m hcp`.
+| To | Run |
+|---|---|
+| install the `hcp` command | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
+| run it from a clone | `uvx --from . hcp status`, or `PYTHONPATH=src python3 -m hcp status` without uv |
+| use PyPI (**not published yet**; these work from the first release) | `pipx install harness-continuity` or `uvx --from harness-continuity hcp status` |
+
+It runs on Python 3.9+ with the standard library only. It reads Claude Code, Codex CLI, Gemini CLI, OpenCode, and Cursor stores, and [SPEC.md](SPEC.md) defines the protocol (v0.3).
+
+> **Name clash.** HashiCorp's cloud CLI also installs as `hcp`. `uvx --from … hcp` always runs this one, because uvx takes the command from the package's own environment, not from `PATH`. So does `python3 -m hcp`.
 
 ## Zero tokens, no hooks
 
@@ -53,17 +62,18 @@ cursor       55555555  15m  claude-4.5-sonnet  52%      96k       ok
   },
   "goal": "/review the auth module",
   "recent_intents": [
+    "Also add a regression test please",
     "Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.",
     "Rerun the login test, then run the linter."
   ],
-  "last_assistant_state": "Lint passes, but test_login still fails on the token expiry assertion. Next I'll check the token ex…",
+  "last_assistant_state": "Lint passes, but test_login still fails on the token expiry assertion.",
   "open_blockers": [
-    "pytest -x tests/test_login.py failed: FAILED tests/test_login.py::test_login - AssertionError: assert 1767607200 > 1767607200 (token expires_at is not after no…"
+    "pytest -x tests/test_login.py failed: tests/test_login.py::test_login - AssertionError: assert 1767607200 > 1767607200 (token expires_at is not after now)"
   ],
   "next_action": "Next I'll check the token expiry comparison in x.py.",
   "redactions_applied": 8,
   "provenance": {
-    "dropped": 17
+    "dropped": 14
   }
 }
 ```
@@ -83,13 +93,13 @@ branch                          10
 head_sha                        16
 pressure                        64
 goal                            17
-recent_intents                  66
-last_assistant_state            53
-open_blockers                   95
+recent_intents                  79
+last_assistant_state            37
+open_blockers                   90
 next_action                     31
 redactions_applied              14
 provenance                      19
-total 441 / 500 tokens
+total 436 / 500 tokens
 ```
 <!-- END INSPECT -->
 
@@ -103,17 +113,18 @@ claude_code, session 11111111-1111-4111-8111-111111111111 | pressure rate_limite
 
 ## Goal
 - /review the auth module
+- Also add a regression test please
 - Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.
 - Rerun the login test, then run the linter.
 
 ## Where it stopped
-Lint passes, but test_login still fails on the token expiry assertion. Next I'll check the token ex…
+Lint passes, but test_login still fails on the token expiry assertion.
 
 ## Next action
 Next I'll check the token expiry comparison in x.py.
 
 ## Blockers / dead ends (do not repeat)
-- pytest -x tests/test_login.py failed: FAILED tests/test_login.py::test_login - AssertionError: assert 1767607200 > 1767607200 (token expires_at is not after no…
+- pytest -x tests/test_login.py failed: tests/test_login.py::test_login - AssertionError: assert 1767607200 > 1767607200 (token expires_at is not after now)
 
 ## Git state
 - head: `34319638`
@@ -161,7 +172,7 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
 
 | Harness | Store | Root override | Context signal | Limit signal | Resume |
 |---|---|---|---|---|---|
-| Claude Code | `projects/<cwd-slug>/<id>.jsonl` | `CLAUDE_CONFIG_DIR` | `usage` on the newest assistant turn; 200k window, or 1M for `[1m]` models and models with a native 1M window | `"error":"rate_limit"` records with the reset text | `claude --resume <id>` |
+| Claude Code | `projects/<cwd-slug>/<id>.jsonl` | `CLAUDE_CONFIG_DIR` | `usage` on the newest assistant turn; 200k window, or 1M for `[1m]` models and Claude 4.6 and later (Opus 5.6 included). After a compaction with no reply yet, the compacted size | `"error":"rate_limit"` records with the reset text | `claude --resume <id>` |
 | Codex CLI | `sessions/YYYY/MM/DD/rollout-*.jsonl` | `CODEX_HOME` | `token_count` events with `model_context_window` | `rate_limits.primary` and `.secondary` `used_percent` and `resets_at` | `codex resume <id>` |
 | Gemini CLI | `tmp/<project>/chats/session-*.json[l]`, the project found by `.project_root`, `projects.json`, or the cwd hash | `GEMINI_CLI_HOME` | `tokens` (`total`, else input + output + thoughts + tool) on the newest model turn; 1,048,576 window | `429`, `RESOURCE_EXHAUSTED`, and quota errors | `gemini --resume <id>` |
 | OpenCode | `opencode.db` (both schema generations) or `storage/` JSON | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` | assistant `tokens`; window by model family | `429` and rate-limit errors | `opencode --session <id>` |
@@ -176,7 +187,7 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
 |---|---|
 | ≤ 500 tokens on Claude, `o200k_base`, and `cl100k_base` | The estimator never counts fewer tokens than any of the three on a pinned 94-sample corpus with real counts (`tests/test_token_calibration.py`). Claude's current tokenizer counts 1.55 times as many tokens as `o200k_base` on average, so the bound is set by Claude. |
 | Fast on large transcripts | [BENCHMARKS.md](BENCHMARKS.md): 1, 10, and 50 MB transcripts, including the worst case. A checkpoint takes about 9 ms in-process, and `hcp status` starts cold in about 35 ms. |
-| Keeps what git cannot recover | [BENCHMARKS.md](BENCHMARKS.md): a pinned 25-case continuity eval across all five harnesses scores goal, dead ends, open blockers, and next action at overall F1 0.866 (v0.1: 0.383), at 450 tokens and 0 LLM tokens (`tests/test_eval_continuity.py` pins the floors) |
+| Keeps what git cannot recover | [BENCHMARKS.md](BENCHMARKS.md): a continuity eval across all five harnesses scores goal, dead ends, open blockers, and next action at 450 tokens and 0 LLM tokens. Overall F1 is 0.983 on the 25 cases the rules were tuned on and 0.765 on 20 blind cases (v0.2: 0.866 and 0.704). `tests/test_eval_continuity.py` pins the floors |
 | No leaked secrets | Synthetic leaks of every pattern in every field must not appear in the output (`tests/test_scrub.py`, `tests/test_envelope.py`, and the cross-harness test in `tests/test_chaos.py`) |
 | Clean failure edges | Closed pipes, closed stdin, invalid UTF-8, malformed and truncated lines, and multi-MB lines (`tests/test_chaos.py`, `tests/test_tail.py`) |
 | Read-only | sqlite opens with `mode=ro` and reads by key or key range, never a `LIKE` scan; no code path writes outside `--out` and `.hcp/` |
@@ -185,7 +196,8 @@ Run them with `python3 -m unittest discover -s tests -t .`, `python3 bench/bench
 
 ## Limits
 
-- Extraction is heuristic. `hcp` picks fields from records by rule. A dead end the session never stated plainly, in a failing command or in its own words, is not listed. On the eval, about one stated dead end in three is still missed, mostly because a tight budget cuts its reason.
+- Extraction is heuristic. `hcp` picks fields from records by rule. A dead end the session never stated plainly, in a failing command or in its own words, is not listed. The patterns are English only.
+- Expect the blind score, not the tuned one, on your own sessions: about half of stated dead ends and a third of open suspicions carry over. Goals and next steps nearly always do. All eval cases are synthetic.
 - The token estimator is calibrated, not exact. It over-counts Claude by about 16% on envelopes, so a 450-token envelope is about 388 real Claude tokens.
 - A session that typed one request and then ran 30 MB of tools keeps that request as `goal`, but its middle is unread: the scan stops at its 32 MiB budget and says so in `provenance.truncated`.
 - Cursor support is built from the documented store layout and synthetic fixtures; it has not yet run against a live Cursor install. `cursor-agent --resume` works only for chats the CLI started, not IDE chats.

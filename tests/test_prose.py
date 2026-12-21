@@ -27,6 +27,46 @@ class DeadEnds(unittest.TestCase):
         self.assertEqual(kind, DEAD_END)
         self.assertIn("no-cache", note)
 
+    def test_a_note_keeps_its_inline_code_and_quotes(self):
+        for text in ("I tried `memmap2`, but reverted it because `Cargo.lock` is frozen.",
+                     'I tried the "fast. path" flag but it failed.'):
+            self.assertEqual(prose.notes(text), [(DEAD_END, text)])
+
+    def test_failure_words_inside_code_or_quotes_still_do_not_count(self):
+        for text in ("I tried `git log --grep failed` first.", 'I tried the button labelled "it failed" and it opens.'):
+            self.assertEqual(prose.notes(text), [])
+
+    def test_a_verdict_on_something_tried_is_a_dead_end(self):
+        for text in (
+            "Compiling with `-ffp-contract=off` made no difference, so I dropped the flag.",
+            "Re-weighting the classes made it worse (0.69).",
+            "Falling back to `backend=bibtex` isn't an option: `biblatex-apa` requires biber.",
+            "- **What didn't work:** calling `body.rewind` in a `before_action`.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), [DEAD_END])
+
+    def test_taking_a_change_back_brings_what_was_tried(self):
+        [(kind, note)] = prose.notes("Tried `max.poll.records=50`. Rebalances stop, but throughput falls to 90 msg/s. "
+                                     "Not viable, so I restored the old value.")
+        self.assertEqual(kind, DEAD_END)
+        self.assertTrue(note.startswith("Tried `max.poll.records=50`."), note)
+        self.assertEqual(kinds("The lock deadlocks, so that approach is out. I've undone it."), [DEAD_END])
+
+    def test_context_stops_at_the_paragraph(self):
+        self.assertEqual(prose.notes("Lint passes.\n\nI've undone the cache change in the worker pool."),
+                         [(DEAD_END, "I've undone the cache change in the worker pool.")])
+
+    def test_ordinary_edits_are_not_dead_ends(self):
+        for text in ("The file was unused, so I removed it.", "I dropped the table and recreated it.",
+                     "I removed the unused import.", "I took the first ticket.",
+                     "2:33 PM: go/no-go."):
+            with self.subTest(text=text):
+                self.assertEqual(prose.notes(text), [])
+
+    def test_an_inch_mark_does_not_open_a_quote(self):
+        self.assertEqual(kinds('It breaks at the 27" preset. I tried a wider grid but it failed. Ship it "Friday".'), [DEAD_END])
+
     def test_hypothetical_and_reported_text_is_not_a_dead_end(self):
         for text in (
             'The README says "if the build fails, revert the last commit" so be careful.',
@@ -55,6 +95,34 @@ class Suspicions(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(kinds(text), [SUSPECT])
+
+    def test_hedged_causes_are_suspicions(self):
+        for text in (
+            "My best guess is that `SessionDto` is missing the adapter annotation.",
+            "The likely culprit is `_mm_cvtps_epi32`.",
+            "I think the January export records `last_login` in UTC.",
+            "`track/2` never calls `monitor/1`, which is probably why the messages never arrive.",
+            "It looks like cancelled jobs never decrement the counter.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), [SUSPECT])
+
+    def test_hedged_plans_and_good_news_are_not_suspicions(self):
+        for text in ("It looks like the tests pass now.", "I think we should use Redis here.", "This might be worth a refactor.",
+                     "The config is probably fine.", "It seems like a good idea."):
+            with self.subTest(text=text):
+                self.assertEqual(prose.notes(text), [])
+
+    def test_a_conditional_confirmation_resolves_nothing(self):
+        note = "I suspect a race in the session cache."
+        self.assertFalse(prose.resolves("If the session cache race is confirmed, a lock fixes it.", note))
+        self.assertFalse(prose.resolves("The session cache race is not confirmed.", note))
+
+    def test_a_negation_inside_the_suspected_cause_does_not_hide_it(self):
+        self.assertEqual(kinds("I suspect the sync wave is wrong, so the job never runs."), [SUSPECT])
+        self.assertEqual(kinds("Next I'll check whether the wrapper swallows it, since the error never reaches the caller."),
+                         [prose.CHECK])
+        self.assertEqual(kinds("If it never starts, I'll check whether the port is taken."), [])
 
     def test_questions_and_plain_plans_are_not_suspicions(self):
         for text in ("Do you suspect the cache?", "Next, I will update the changelog.", "Fixed: the tests now pass.",

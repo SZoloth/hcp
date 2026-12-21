@@ -18,7 +18,9 @@ class ModelWindow(unittest.TestCase):
             ("claude-opus-4-5", 200_000), ("claude-sonnet-4-20250514", 200_000), ("claude-opus-4-20250514", 200_000),
             ("claude-haiku-4-5", 200_000), ("claude-3-opus-20240229", 200_000), ("anthropic.Claude-opus", 200_000),
             ("claude-sonnet-4-6", 1_000_000), ("claude-opus-4-6", 1_000_000), ("claude-4.6-opus", 1_000_000),
-            ("claude-opus-4-6-20260101", 1_000_000), ("claude-opus-5-5", 1_000_000), ("claude-sonnet-5-5", 1_000_000),
+            ("claude-opus-4-6-20260101", 1_000_000), ("claude-opus-5-5", 1_000_000), ("claude-opus-5-6", 1_000_000), ("claude-opus-5-6[1m]", 1_000_000),
+            ("claude-opus-5-6@20261101", 1_000_000), ("anthropic/claude-opus-5.6", 1_000_000), ("opus-5.6", 1_000_000),
+            ("claude-opus-4-5[1m]", 1_000_000), ("sonnet-4.5", 200_000), ("opus", None), ("claude-sonnet-5-5", 1_000_000),
             ("claude-haiku-5-5", 1_000_000), ("claude-5.5-sonnet", 1_000_000), ("anthropic.Claude-Sonnet-5", 1_000_000),
             ("us.anthropic.claude-opus-5-5-v1:0", 1_000_000),
         ):
@@ -102,6 +104,30 @@ class ErrorLine(unittest.TestCase):
 
     def test_a_heading_the_error_is_not_indented_under_stays_out(self):
         self.assertEqual(_common.error_line("1) first run\nError: not nested under it"), "Error: not nested under it")
+
+    def test_a_line_that_only_announces_gives_way_to_the_detail_under_it(self):
+        self.assertEqual(_common.error_line("Testing failed:\n\tT.testScroll(): average: 1.82, maximum allowed: 0.50\n** TEST FAILED **"),
+                         "T.testScroll(): average: 1.82, maximum allowed: 0.50")
+        self.assertEqual(_common.error_line("✘ [ERROR] A request to the API (/pages/docs) failed.\n  Authentication error [code: 10000]"),
+                         "✘ [ERROR] A request to the API (/pages/docs) failed. Authentication error [code: 10000]")
+
+    def test_an_announcement_takes_nothing_from_an_unindented_line(self):
+        self.assertEqual(_common.error_line("Build failed:\nSee the log at out/build.log"), "Build failed:")
+
+    def test_an_error_with_no_specifics_takes_the_measurement_above_it(self):
+        self.assertEqual(_common.error_line("peak RSS 3.4 GB (limit 2.0 GB)\nAssertionError: memory budget exceeded"),
+                         "AssertionError: memory budget exceeded | peak RSS 3.4 GB (limit 2.0 GB)")
+        self.assertEqual(_common.error_line("Compiling foo\nerror: linking failed"), "error: linking failed")
+        self.assertEqual(_common.error_line("took 3 s\nTypeError: x.y is not a function"), "TypeError: x.y is not a function")
+
+    def test_a_traceback_gives_its_exception_not_a_frame(self):
+        out = 'Traceback (most recent call last):\n  File "/srv/run.py", line 9, in <module>\n    main(cfg["db"])\nKeyError: \'db\''
+        self.assertEqual(_common.error_line(out), "KeyError: 'db'")
+        self.assertEqual(_common.error_line("Error: Command failed:\n    at ChildProcess.exithandler (node:child_process:422:12)"),
+                         "Error: Command failed:")
+
+    def test_an_unrelated_measurement_is_not_attached(self):
+        self.assertEqual(_common.error_line("Installed 412 packages in 9s\nerror: permission denied"), "error: permission denied")
 
     def test_a_plain_error_line_is_unchanged(self):
         self.assertEqual(_common.error_line("building\nerror[E0308]: mismatched types\n  --> src/a.rs"),

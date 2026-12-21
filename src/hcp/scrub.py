@@ -53,6 +53,12 @@ def _argument_secret(m: "re.Match[str]") -> bool:
     return not _placeholder(val) and not val.startswith("-")
 
 
+def _quoted_secret(m: "re.Match[str]") -> bool:
+    """A quoted value next to the word "password" that is not a plain word or a variable's name."""
+    val = m.group("val")[1:-1]
+    return not _placeholder(val) and re.search(r"[0-9]|[^\w.-]", val) is not None
+
+
 def _credential_pair(m: "re.Match[str]") -> bool:
     """`user:password` where the password is not a variable reference."""
     user, sep, pw = m.group("val").strip("\"'\\").partition(":")
@@ -111,6 +117,11 @@ RULES: List[Rule] = [
           + r"(?P<val>" + _ARG + ")", 0, _argument_secret),
     _rule("cli_password", r"(?P<keep>\b(?:mysql(?:admin|dump|check|import|show|slap)?|mariadb(?:-[a-z]+)?)\b" + _SAME_COMMAND + r"\s-p)"
           + _NOT_REDACTED + r"(?P<val>[^\s\"'\\-][^\s\"'\\]*)", 0, _port_mapping),
+    _rule("cli_password", r"(?P<keep>\b(?:sshpass\s+-p|redis-cli\b" + _SAME_COMMAND + r"\s(?:-a|--pass))\s*)" + _NOT_REDACTED
+          + r"(?P<val>" + _ARG + ")", 0, _argument_secret),
+    # prose: the password "Tr0ub4dor&3"
+    _rule("secret", r"(?P<keep>\b(?:password|passphrase|passcode|passwd|secret|token|api key)\s+(?:is\s+|was\s+|of\s+)?)" + _NOT_REDACTED
+          + r"(?P<val>\"[^\"\s]{4,}\"|'[^'\s]{4,}'|`[^`\s]{4,}`)", re.I, _quoted_secret),
     _rule("email", r"(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])(?!:[A-Za-z0-9_~./-])"),
     _rule(
         "secret",

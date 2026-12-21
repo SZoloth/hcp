@@ -12,9 +12,10 @@
   },
   "goal": "/review the auth module",
   "recent_intents": [
+    "Why did the header say Bearer [REDACTED:bearer] earlier? Do…",
     "Rerun the login test, then run the linter."
   ],
-  "last_assistant_state": "Lint passes, but test_login still fails on the token expiry assertion. Next I'll check the token ex…",
+  "last_assistant_state": "Lint passes, but test_login still fails on the token expiry assertion.",
   "recent_commands_or_errors": [
     {
       "cmd": "pytest -x tests/test_login.py",
@@ -38,12 +39,12 @@
     }
   ],
   "open_blockers": [
-    "pytest -x tests/test_login.py failed: FAILED tests/test_login.py::test_login - AssertionError: assert 1767607200 > 1767607200 (token expires_at is not after no…"
+    "pytest -x tests/test_login.py failed: tests/test_login.py::test_login - AssertionError: assert 1767607200 > 1767607200 (token expires_at is not after now)"
   ],
   "next_action": "Next I'll check the token expiry comparison in x.py.",
   "redactions_applied": 8,
   "provenance": {
-    "dropped": 16
+    "dropped": 13
   },
   "files_touched": [
     "src/auth/handlers/session_1.py",

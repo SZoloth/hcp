@@ -24,6 +24,7 @@ SHELL_TOOLS = ("bash", "shell")
 EDIT_TOOLS = ("edit", "write", "patch")
 MAX_MESSAGES = 200
 SIGNAL_MESSAGES = 40
+MAX_DIRECTORIES = 50   # recent session directories checked for a symlinked spelling of the one asked for
 HEAD_MESSAGES = 10     # oldest messages read for the session's first ask
 LEGACY_SCAN = 500
 MAX_ROW = tail.MAX_LINE
@@ -86,6 +87,19 @@ def _cwd_variants(cwd: Optional[str]) -> Optional[List[str]]:
     return sorted({p, os.path.realpath(p)})
 
 
+def _respelled(recorded: List[str], wanted: List[str]) -> List[str]:
+    """The `recorded` directories that are `wanted` ones spelled through a symlink the caller did not type:
+    a session started in ~/link, looked up as its target, as `link/sub/..`, or from a subdirectory."""
+    out = []
+    for d in recorded:
+        try:
+            if d not in wanted and os.path.isabs(d) and os.path.realpath(d) in wanted:
+                out.append(d)
+        except (OSError, ValueError):   # a stored path with a NUL byte
+            continue
+    return out
+
+
 def _num(v: object) -> float:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
@@ -136,6 +150,9 @@ class _Db:
         if "time_archived" in cols:
             where.append("(time_archived IS NULL OR time_archived = 0)")
         if cwds is not None:
+            recent = self.conn.execute("SELECT directory FROM %s GROUP BY directory ORDER BY MAX(time_updated) DESC LIMIT ?"
+                                       % s.session, (MAX_DIRECTORIES,))
+            cwds = cwds + _respelled([r[0] for r in recent if isinstance(r[0], str)], cwds)
             where.append("directory IN (%s)" % ",".join("?" * len(cwds)))
             args.extend(cwds)
         if sid is not None:
@@ -417,7 +434,7 @@ def _legacy_sessions(cwd: Optional[str], limit: int, sid: Optional[str] = None) 
         if data.get("parentID") or data.get("parent_id") or t.get("archived"):
             continue
         directory = data.get("directory") if isinstance(data.get("directory"), str) else ""
-        if wanted is not None and directory not in wanted:
+        if wanted is not None and directory not in wanted and not _respelled([directory], wanted):
             continue
         mtime = _num(t.get("updated")) / 1000.0 or fmtime
         session_id = str(data.get("id") or os.path.basename(path)[:-5])

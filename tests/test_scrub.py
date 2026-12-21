@@ -248,5 +248,22 @@ class Walk(unittest.TestCase):
         self.assertIsNot(out[secret], src[secret])
 
 
+class ProseSecrets(unittest.TestCase):
+    """Notes keep inline code and quotes, so a password an agent wrote there must go."""
+
+    def test_quoted_and_command_passwords(self):
+        for text, secret in (('I tried the password "Tr0ub4dor&3" but it failed', "Tr0ub4dor"),
+                             ("I tried `redis-cli -h db -a S3cretPw99 ping`", "S3cretPw99"),
+                             ("I tried `sshpass -p S3cretPw99 ssh box`", "S3cretPw99")):
+            with self.subTest(text=text):
+                out = Scrubber()(text)
+                self.assertNotIn(secret, out)
+                self.assertEqual(Scrubber()(out), out)
+
+    def test_plain_words_and_names_stay(self):
+        for text in ('the password "field" is empty', "the token `refresh_token` expires", "a secret 'sauce'"):
+            self.assertEqual(Scrubber()(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()

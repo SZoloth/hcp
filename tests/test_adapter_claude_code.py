@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -274,12 +275,12 @@ class SignalTests(Base):
         self.assertEqual((sig.context_window, sig.context_pct), (100_000, 80.0))
 
     def window_after(self, model: str, tokens: int = 150_000) -> int:
-        p = self.write(model.replace(".", "_"), context_pct=10.0)
+        p = self.write(re.sub(r"\W", "_", model), context_pct=10.0)
         fx.append(p, fx._Rec(CWD, "w").assistant([fx.text_block("hi")], tokens, model=model))
         return self.load(p).signals.context_window
 
     def test_native_1m_models_have_a_large_window_without_a_suffix(self):
-        for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-6", "claude-sonnet-4-6"):
+        for model in ("claude-opus-5-6", "claude-opus-5-6[1m]", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-6", "claude-sonnet-4-6"):
             with self.subTest(model=model):
                 self.assertEqual(self.window_after(model), 1_000_000)
 
@@ -288,6 +289,43 @@ class SignalTests(Base):
                       "claude-opus-4-1", "claude-3-7-sonnet-20250219", "claude-haiku-4-5"):
             with self.subTest(model=model):
                 self.assertEqual(self.window_after(model), 200_000)
+
+    def test_opus_5_6_record_shape(self):
+        # The keys a live Claude Code transcript writes for claude-opus-5-6: `iterations` repeats the usage
+        # of the same request, so it must not be added again.
+        rec = fx._Rec(CWD, "o56").assistant([fx.text_block("Next I'll run the tests.")], model="claude-opus-5-6")
+        rec.update(requestedModel="claude-opus-5-6", effort="medium", advisorModel=None)
+        usage = {"input_tokens": 2, "cache_creation_input_tokens": 53_569, "cache_read_input_tokens": 700_000,
+                 "output_tokens": 148}
+        rec["message"]["usage"] = dict(usage, output_tokens_details={"thinking_tokens": 0}, service_tier="standard",
+                                       cache_creation={"ephemeral_1h_input_tokens": 53_569, "ephemeral_5m_input_tokens": 0},
+                                       iterations=[dict(usage, type="message")], speed="standard", fallback_credit=None)
+        p = self.write("o56", context_pct=10.0)
+        fx.append(p, rec)
+        sess = self.load(p)
+        self.assertEqual((sess.model, sess.signals.context_tokens, sess.signals.context_window),
+                         ("claude-opus-5-6", 753_719, 1_000_000))
+        self.assertEqual(sess.signals.level(), "warn")
+
+    def test_a_session_compacted_since_its_last_reply_reports_the_compacted_size(self):
+        r = fx._Rec(CWD, "cmp")
+        p = self.write("cmp", context_pct=10.0)
+        boundary = dict(r._base("system"), subtype="compact_boundary", content="Conversation compacted",
+                        compactMetadata={"trigger": "auto", "preTokens": 960_000, "postTokens": 29_000})
+        summary = r.user("This session is being continued from a previous conversation. " + "Summary. " * 3000, isCompactSummary=True)
+        fx.append(p, r.assistant([fx.text_block("ok")], 960_000, model="claude-opus-5-6"), boundary, summary)
+        sess = self.load(p)
+        self.assertEqual((sess.model, sess.signals.context_tokens, sess.signals.level()), ("claude-opus-5-6", 29_000, "ok"))
+        self.assertFalse(any("being continued" in e.text for e in sess.events))
+        fx.append(p, r.assistant([fx.text_block("back")], 90_000, model="claude-opus-5-6"))
+        self.assertEqual(self.load(p).signals.context_tokens, 90_000)
+
+    def test_a_hostile_compact_boundary_is_ignored(self):
+        for meta in (None, [], {"postTokens": True}, {"postTokens": "9"}, {}):
+            with self.subTest(meta=meta):
+                p = self.write("hostile", context_pct=40.0)
+                fx.append(p, dict(fx._Rec(CWD, "hostile")._base("system"), subtype="compact_boundary", compactMetadata=meta))
+                self.assertEqual(self.load(p).signals.context_tokens, 80_000)
 
     def test_env_override_beats_a_native_1m_model(self):
         os.environ["HCP_CONTEXT_WINDOW"] = "300000"

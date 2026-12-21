@@ -1,6 +1,6 @@
 """Ground-truth eval: how much of what a resuming agent cannot get from git survives in the envelope.
 
-Usage: python3 bench/eval_continuity.py [--json] [--case ID]
+Usage: python3 bench/eval_continuity.py [--json] [--case ID] [--cases FILE]
 
 Each case in tests/data/continuity_eval.json is a list of harness-neutral turns plus what the
 envelope should carry: the session's original ask (goal), its dead ends, its open blockers and
@@ -14,6 +14,9 @@ tokens. Scoring is keyword based and strict:
   open_blockers the same, matched after dead_ends; every emitted entry left unmatched is an FP,
                 and also a forbid hit when it matches a `forbid` item
   next_action   TP when every keyword matches; else FN, plus FP when a next action was emitted
+
+tests/data also holds continuity_dev.json (15 cases) and continuity_blind.json (20 cases), written by agents
+that had not seen the extractor. BENCHMARKS.md says which rules were tuned on which file.
 
 Cursor cases are skipped (and reported) until hcp.adapters.cursor and tests/fixtures/cursor.py exist.
 The score depends only on the store contents, so it is the same on every run. Exit 1 when a case
@@ -47,8 +50,8 @@ FIELDS = ("goal", "dead_ends", "open_blockers", "next_action")
 ENV_PREFIXES = ("HCP_", "CLAUDE_", "CODEX_", "GEMINI_", "OPENCODE_", "CURSOR_")
 
 
-def load_cases() -> List[dict]:
-    return json.loads(CASES.read_text(encoding="utf-8"))["cases"]
+def load_cases(path: Path = CASES) -> List[dict]:
+    return json.loads(Path(path).read_text(encoding="utf-8"))["cases"]
 
 
 def session_id(case: dict) -> str:
@@ -237,8 +240,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--json", action="store_true", help="print machine-readable results")
     ap.add_argument("--case", help="run only the case with this id")
+    ap.add_argument("--cases", default=CASES, metavar="FILE", help="another case file (tests/data/continuity_*.json)")
     args = ap.parse_args(argv)
-    cases = load_cases()
+    cases = load_cases(args.cases)
     if args.case:
         cases = [c for c in cases if c["id"] == args.case]
         if not cases:

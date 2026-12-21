@@ -1,5 +1,5 @@
 """Rebuild tests/data/token_calibration.json: text samples from this repo and its example envelopes,
-counted by Claude (Anthropic count_tokens API, model claude-opus-5-5), o200k_base and cl100k_base.
+counted by Claude (Anthropic count_tokens API, model claude-opus-5-6), o200k_base and cl100k_base.
 
 Dev-only; needs network, `tiktoken` and ANTHROPIC_API_KEY (count_tokens is free):
     uv run --no-project --with tiktoken python bench/calibrate_tokens.py . tests/data/token_calibration.json
@@ -9,7 +9,7 @@ import tiktoken
 repo = sys.argv[1]
 def ct(text):
     req = urllib.request.Request("https://api.anthropic.com/v1/messages/count_tokens",
-        data=json.dumps({"model": "claude-opus-5-5", "messages": [{"role": "user", "content": text}]}).encode(),
+        data=json.dumps({"model": "claude-opus-5-6", "messages": [{"role": "user", "content": text}]}).encode(),
         headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01", "content-type": "application/json"})
     for i in range(5):
         try:
@@ -48,10 +48,10 @@ encs = {n: tiktoken.get_encoding(n) for n in ("o200k_base", "cl100k_base")}
 base = ct("a") - 1
 out = []
 for kind, text in samples:
-    out.append({"kind": kind, "text": text, "claude_opus_5_5": ct(text) - base,
+    out.append({"kind": kind, "text": text, "claude_opus_5_6": ct(text) - base,
                 **{n: len(e.encode(text)) for n, e in encs.items()}})
     time.sleep(0.15)
-json.dump({"about": "Real token counts for hcp.tokens calibration. claude_opus_5_5 from the count_tokens API "
+json.dump({"about": "Real token counts for hcp.tokens calibration. claude_opus_5_6 from the count_tokens API "
            "(baseline message overhead subtracted); o200k_base and cl100k_base from tiktoken.",
            "samples": out}, open(sys.argv[2], "w"), ensure_ascii=False, indent=1)
 print(len(out), "samples")

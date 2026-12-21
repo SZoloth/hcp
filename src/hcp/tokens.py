@@ -24,7 +24,7 @@ Each piece costs:
 
 Calibration: `tests/data/token_calibration.json` pins 94 samples (spec prose and tables, Python,
 envelopes and envelope fields, shell, errors, paths, ids, unicode) with real counts. The Claude
-counts (`claude_opus_5_5`) come from Anthropic's count_tokens API with the 1-token baseline message
+counts (`claude_opus_5_6`) come from Anthropic's count_tokens API with the 1-token baseline message
 overhead subtracted; o200k_base and cl100k_base come from tiktoken. Against the highest of the three
 real counts the estimate's lowest ratio is 1.026 and its mean 1.30; against Claude alone, envelope
 samples average 1.16 (range 1.03 to 1.36). `base` alone under-counted Claude on 91 of 94 samples,

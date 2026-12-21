@@ -1,0 +1,990 @@
+{
+ "cases": [
+  {
+   "id": "h-cc-01-stripe-webhook",
+   "harness": "claude_code",
+   "note": "Bulleted status report after a failed spec; one abandoned approach told in 'backed out' words; a lint failure fixed in between.",
+   "turns": [
+    {
+     "user": "Stripe webhooks are getting rejected with 400 in staging since we upgraded to Rails 8. Can you figure out why and get them verified again? Don't disable signature checks."
+    },
+    {
+     "assistant": "Let me look at the webhook controller and the middleware stack."
+    },
+    {
+     "cmd": "bundle exec rubocop app/controllers/webhooks_controller.rb",
+     "ok": false,
+     "output": "app/controllers/webhooks_controller.rb:14:5: C: Layout/IndentationWidth: Use 2 (not 4) spaces for indentation.\n\n1 file inspected, 1 offense detected"
+    },
+    {
+     "edit": "app/controllers/webhooks_controller.rb"
+    },
+    {
+     "cmd": "bundle exec rubocop app/controllers/webhooks_controller.rb",
+     "ok": true,
+     "output": "1 file inspected, no offenses detected"
+    },
+    {
+     "cmd": "bundle exec rspec spec/requests/webhooks_spec.rb",
+     "ok": false,
+     "output": "F.\n\nFailures:\n\n  1) Stripe webhooks accepts a signed event\n     Failure/Error: expect(response).to have_http_status(:ok)\n       expected the response to have status code :ok (200) but it was :bad_request (400)\n     # ./spec/requests/webhooks_spec.rb:22:in `block (2 levels) in <top (required)>'\n\nFinished in 0.81 seconds\n2 examples, 1 failure"
+    },
+    {
+     "assistant": "Here's where things stand:\n\n- **Root cause (partly confirmed):** `request.body` has already been consumed by the time we call `Stripe::Webhook.construct_event`, so the signature is computed over an empty string.\n- **What didn't work:** calling `request.body.rewind` in a `before_action`. Rack 3 no longer guarantees a rewindable input, so I backed it out.\n- **Fix in progress:** switching to `request.raw_post`.\n\nNext up: swap in `request.raw_post` and re-run `spec/requests/webhooks_spec.rb`."
+    }
+   ],
+   "dirty": [
+    "app/controllers/webhooks_controller.rb"
+   ],
+   "expect": {
+    "goal": [
+     "stripe",
+     "400"
+    ],
+    "dead_ends": [
+     [
+      "webhooks_spec"
+     ],
+     [
+      "rewind",
+      "rack 3"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "raw_post"
+    ],
+    "forbid": [
+     [
+      "rubocop"
+     ],
+     [
+      "offense"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-cc-02-r8-shrinker",
+   "harness": "claude_code",
+   "note": "Long reply. Suspicion phrased as 'my best guess'; the user redirects at the end, so the next action is the user's instruction.",
+   "turns": [
+    {
+     "user": "The release build of the Android app crashes on launch but debug is fine. Track it down please."
+    },
+    {
+     "cmd": "./gradlew :app:assembleRelease",
+     "ok": true,
+     "output": "BUILD SUCCESSFUL in 1m 48s"
+    },
+    {
+     "cmd": "adb logcat -d -s AndroidRuntime:E",
+     "ok": true,
+     "output": "E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: java.lang.IllegalArgumentException: Unable to create converter for class a.b.c"
+    },
+    {
+     "assistant": "The crash is `Unable to create converter for class a.b.c`, which is Moshi failing on an obfuscated model.\n\nI first added a blanket `-keep class com.acme.** { *; }` rule. That does stop the crash, but the APK grows from 11 MB to 29 MB, so I removed it again."
+    },
+    {
+     "edit": "app/proguard-rules.pro"
+    },
+    {
+     "cmd": "./gradlew :app:connectedReleaseAndroidTest",
+     "ok": false,
+     "output": "> Task :app:connectedReleaseAndroidTest FAILED\n\ncom.acme.LaunchTest > coldStart[Pixel_7_API_34] FAILED\n\tjava.lang.IllegalArgumentException: Unable to create converter for class com.acme.api.SessionDto\n\nFAILURE: Build failed with an exception."
+    },
+    {
+     "assistant": "Narrower rules get most models through, though `SessionDto` still trips the launch test. My best guess is that `SessionDto` is missing `@JsonClass(generateAdapter = true)`, which would make Moshi fall back to reflection and look up a renamed constructor.\n\nI can either annotate it or add a keep rule just for that class. Which do you prefer?"
+    },
+    {
+     "user": "annotate it, and check the other DTOs in that package for the same omission"
+    }
+   ],
+   "dirty": [
+    "app/proguard-rules.pro"
+   ],
+   "expect": {
+    "goal": [
+     "release build",
+     "crash"
+    ],
+    "dead_ends": [
+     [
+      "-keep",
+      "29 mb"
+     ],
+     [
+      "connectedreleaseandroidtest"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "sessiondto",
+      "jsonclass"
+     ]
+    ],
+    "next_action": [
+     "annotate"
+    ],
+    "forbid": [
+     [
+      "assemblerelease"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-cc-03-all-green-docs",
+   "harness": "claude_code",
+   "note": "Negative control: everything that failed was fixed, and the prose talks about failure handling as a feature.",
+   "turns": [
+    {
+     "user": "Add retry with exponential backoff to our S3 uploader, and document it in docs/uploads.md."
+    },
+    {
+     "edit": "uploader/retry.py"
+    },
+    {
+     "cmd": "pytest tests/test_uploader.py -x -q",
+     "ok": false,
+     "output": "E   TypeError: backoff() missing 1 required positional argument: 'cap'\nFAILED tests/test_uploader.py::test_retry_gives_up_after_five - TypeError: backoff() missing 1 required positional argument: 'cap'\n1 failed in 0.44s"
+    },
+    {
+     "edit": "uploader/retry.py"
+    },
+    {
+     "cmd": "pytest tests/test_uploader.py -x -q",
+     "ok": true,
+     "output": "6 passed in 0.52s"
+    },
+    {
+     "edit": "docs/uploads.md"
+    },
+    {
+     "assistant": "Done. The uploader now retries failed requests up to five times.\n\n### Behaviour\n- `503 SlowDown` and connection resets are retried with full jitter.\n- `403 AccessDenied` fails immediately, because retrying cannot help.\n- If every attempt fails, `UploadFailed` is raised with the last error attached.\n\nAll 6 tests pass. The only thing left is adding a line to `CHANGELOG.md`; want me to do that?"
+    },
+    {
+     "user": "yes please"
+    }
+   ],
+   "dirty": [
+    "uploader/retry.py",
+    "docs/uploads.md"
+   ],
+   "expect": {
+    "goal": [
+     "s3 uploader",
+     "backoff"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [
+     "changelog"
+    ],
+    "forbid": [
+     [
+      "403"
+     ],
+     [
+      "uploadfailed"
+     ],
+     [
+      "pytest"
+     ],
+     [
+      "attempt fails"
+     ],
+     [
+      "backoff()"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-cx-01-go-race",
+   "harness": "codex",
+   "note": "Race detector output, a mutex attempt that deadlocked, and a flaky-test suspicion in hedged language.",
+   "turns": [
+    {
+     "user": "TestSchedulerDrain is flaky in CI, fails maybe 1 in 20. Make it reliable."
+    },
+    {
+     "cmd": "go test ./internal/sched -run TestSchedulerDrain -race -count=50",
+     "ok": false,
+     "output": "==================\nWARNING: DATA RACE\nWrite at 0x00c0001a2090 by goroutine 33:\n  github.com/acme/jobs/internal/sched.(*Pool).worker()\n      /repo/internal/sched/pool.go:88 +0x1c4\n==================\n--- FAIL: TestSchedulerDrain (0.03s)\n    testing.go:1465: race detected during execution of test\nFAIL\nFAIL\tgithub.com/acme/jobs/internal/sched\t1.912s"
+    },
+    {
+     "assistant": "The race is on `Pool.inflight`: `worker()` writes it at `pool.go:88` while `Drain()` reads it without a lock."
+    },
+    {
+     "edit": "internal/sched/pool.go"
+    },
+    {
+     "assistant": "Holding `p.mu` across the whole of `Drain()` is a no-go: workers need the same mutex to finish, so the test deadlocks. I've undone that and moved to an `atomic.Int64` instead."
+    },
+    {
+     "edit": "internal/sched/pool.go"
+    },
+    {
+     "cmd": "go test ./internal/sched -run TestSchedulerDrain -race -count=50",
+     "ok": true,
+     "output": "ok  \tgithub.com/acme/jobs/internal/sched\t2.204s"
+    },
+    {
+     "cmd": "go test ./internal/sched -race -count=5",
+     "ok": false,
+     "output": "--- FAIL: TestSchedulerCancel (2.00s)\n    sched_test.go:141: drain did not return within 2s\nFAIL\nFAIL\tgithub.com/acme/jobs/internal/sched\t6.310s"
+    },
+    {
+     "assistant": "`TestSchedulerDrain` is solid now over 50 runs. `TestSchedulerCancel` has started timing out, though, and it looks like cancelled jobs never decrement `inflight`, since the early return at `pool.go:71` skips the deferred call.\n\nI'll move the decrement into a `defer` at the top of `worker()` and run the package again."
+    }
+   ],
+   "dirty": [
+    "internal/sched/pool.go"
+   ],
+   "expect": {
+    "goal": [
+     "testschedulerdrain",
+     "flaky"
+    ],
+    "dead_ends": [
+     [
+      "p.mu",
+      "deadlock"
+     ],
+     [
+      "testschedulercancel"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "inflight",
+      "cancelled"
+     ]
+    ],
+    "next_action": [
+     "defer"
+    ],
+    "forbid": [
+     [
+      "data race"
+     ],
+     [
+      "-run testschedulerdrain"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-cx-02-terraform-iam",
+   "harness": "codex",
+   "note": "Blocked on a permission only the user can grant; a superseded state-lock error.",
+   "turns": [
+    {
+     "user": "Move our terraform state from local to the S3 backend and make sure `terraform plan` shows no changes afterwards."
+    },
+    {
+     "edit": "infra/backend.tf"
+    },
+    {
+     "cmd": "terraform init -migrate-state -force-copy",
+     "ok": false,
+     "output": "Initializing the backend...\n\nError: Error acquiring the state lock\n\nError message: ConditionalCheckFailedException: The conditional request failed\nLock Info:\n  ID:        6f1c0c1e-7f0b-3f0e-9c55-0a2a6f8f3a10"
+    },
+    {
+     "cmd": "terraform force-unlock -force 6f1c0c1e-7f0b-3f0e-9c55-0a2a6f8f3a10",
+     "ok": true,
+     "output": "Terraform state has been successfully unlocked!"
+    },
+    {
+     "cmd": "terraform init -migrate-state -force-copy",
+     "ok": true,
+     "output": "Successfully configured the backend \"s3\"!"
+    },
+    {
+     "cmd": "terraform plan -detailed-exitcode",
+     "ok": false,
+     "output": "Error: reading KMS Key (alias/tfstate): AccessDeniedException: User: arn:aws:sts::111122223333:assumed-role/ci-deploy/session is not authorized to perform: kms:DescribeKey\n\n  with data.aws_kms_alias.tfstate,\n  on kms.tf line 1, in data \"aws_kms_alias\" \"tfstate\":"
+    },
+    {
+     "assistant": "State is in S3 and the stale lock is cleared. `terraform plan` can't finish because the `ci-deploy` role isn't allowed to call `kms:DescribeKey`.\n\nWhat I need from you:\n1. Add `kms:DescribeKey` for `alias/tfstate` to the `ci-deploy` policy (I don't have IAM write access).\n2. Tell me when it's in, and I'll re-run the plan."
+    }
+   ],
+   "dirty": [
+    "infra/backend.tf"
+   ],
+   "expect": {
+    "goal": [
+     "terraform state",
+     "s3"
+    ],
+    "dead_ends": [
+     [
+      "terraform plan",
+      "kms"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "kms:describekey"
+    ],
+    "forbid": [
+     [
+      "state lock"
+     ],
+     [
+      "migrate-state"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-cx-03-latex-thesis",
+   "harness": "codex",
+   "note": "Non-software project: LaTeX build. Rejected package swap, and an unresolved warning the agent flags.",
+   "turns": [
+    {
+     "user": "My thesis won't compile after I switched to biblatex. Get main.pdf building again, and keep the APA citation style."
+    },
+    {
+     "cmd": "latexmk -pdf main.tex",
+     "ok": false,
+     "output": "! Package biblatex Error: File 'english-apa.lbx' not found.\n\nSee the biblatex package documentation for explanation.\nType  H <return>  for immediate help.\n\nLatexmk: Errors, so I did not complete making targets"
+    },
+    {
+     "cmd": "tlmgr install biblatex-apa",
+     "ok": true,
+     "output": "[1/1, ??:??/??:??] install: biblatex-apa [52k]"
+    },
+    {
+     "cmd": "latexmk -pdf main.tex",
+     "ok": false,
+     "output": "Latexmk: applying rule 'biber main'...\nERROR - Error: Found biblatex control file version 3.10, expected version 3.8.\nThis means that your biber (2.17) and biblatex (3.19) versions are incompatible."
+    },
+    {
+     "assistant": "Progress: the APA style is installed, but `biber` 2.17 is too old for `biblatex` 3.19.\n\nI considered falling back to `backend=bibtex`, but that isn't an option: `biblatex-apa` requires biber.\n\n**Next step:** install biber 2.19 with `tlmgr update biber`, then rebuild."
+    }
+   ],
+   "dirty": [
+    "main.tex"
+   ],
+   "expect": {
+    "goal": [
+     "thesis",
+     "biblatex"
+    ],
+    "dead_ends": [
+     [
+      "latexmk",
+      "version"
+     ],
+     [
+      "bibtex",
+      "requires biber"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "biber"
+    ],
+    "forbid": [
+     [
+      "english-apa.lbx"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-gm-01-churn-leakage",
+   "harness": "gemini",
+   "note": "Data science notebook; dead end stated as a result ('made it worse'); suspicion of leakage.",
+   "turns": [
+    {
+     "user": "Our churn model's AUC dropped from 0.86 to 0.71 after the January retrain. Find out what changed and get it back above 0.84."
+    },
+    {
+     "cmd": "python train.py --config configs/churn.yaml",
+     "ok": true,
+     "output": "epoch 12  val_auc=0.712\nsaved models/churn.pkl"
+    },
+    {
+     "assistant": "Reproduced: 0.712. Comparing feature distributions between the December and January snapshots next."
+    },
+    {
+     "cmd": "python scripts/drift.py --a 2025-12 --b 2026-01",
+     "ok": true,
+     "output": "feature            psi\ntenure_days        0.02\nlast_login_gap     1.94\nplan_tier          0.05"
+    },
+    {
+     "assistant": "`last_login_gap` has shifted massively (PSI 1.94).\n\nThings I ruled out:\n* Re-weighting the classes made it worse (0.69), so that change is gone.\n\nI think the January export records `last_login` in UTC while December used local time. That would also explain the negative gaps. It's not proven yet; the export job lives in another repo."
+    },
+    {
+     "cmd": "python scripts/check_tz.py --snapshot 2026-01",
+     "ok": false,
+     "output": "Traceback (most recent call last):\n  File \"scripts/check_tz.py\", line 31, in <module>\n    df = pd.read_parquet(path)\nFileNotFoundError: [Errno 2] No such file or directory: 'data/raw/2026-01/logins.parquet'"
+    },
+    {
+     "assistant": "The raw January logins aren't on this machine. Could you copy `data/raw/2026-01/logins.parquet` over from the warehouse bucket? With that I can confirm the timezone theory."
+    }
+   ],
+   "dirty": [],
+   "expect": {
+    "goal": [
+     "churn",
+     "auc"
+    ],
+    "dead_ends": [
+     [
+      "re-weighting",
+      "worse"
+     ],
+     [
+      "check_tz",
+      "logins.parquet"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "last_login",
+      "utc"
+     ]
+    ],
+    "next_action": [
+     "logins.parquet"
+    ],
+    "forbid": [
+     [
+      "drift.py"
+     ],
+     [
+      "epoch"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-gm-02-nginx-websocket",
+   "harness": "gemini",
+   "note": "Ops session with two failures of different curl calls, one fixed under a different command, plus a user correction mid-way.",
+   "turns": [
+    {
+     "user": "Websocket connections through nginx drop after exactly 60 seconds. Stop that from happening, but only for /live, leave the other locations alone."
+    },
+    {
+     "cmd": "nginx -t",
+     "ok": false,
+     "output": "nginx: [emerg] unknown directive \"proxy_read_timeot\" in /etc/nginx/conf.d/live.conf:9\nnginx: configuration file /etc/nginx/nginx.conf test failed"
+    },
+    {
+     "edit": "nginx/conf.d/live.conf"
+    },
+    {
+     "cmd": "nginx -t && nginx -s reload",
+     "ok": true,
+     "output": "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\nnginx: configuration file /etc/nginx/nginx.conf test is successful"
+    },
+    {
+     "cmd": "node scripts/ws-soak.js --url wss://staging.acme.test/live --seconds 180",
+     "ok": false,
+     "output": "connected\n00:59 ping ok\n01:40 socket closed code=1006 reason=\nsoak failed after 100s"
+    },
+    {
+     "assistant": "Raising `proxy_read_timeout` to 1h moved the drop from 60s to 100s, so nginx is no longer what closes the socket. 100 seconds is Cloudflare's idle limit; I'm fairly sure the proxy in front of staging is cutting idle connections."
+    },
+    {
+     "user": "we can't change the cloudflare plan, find another way"
+    },
+    {
+     "assistant": "Understood, no Cloudflare changes. The alternative is an application-level heartbeat: the server sends a ping every 30 seconds, which keeps the connection from ever being idle.\n\nI'm going to add that in `server/live.ts`, then re-run the soak for 180 seconds."
+    }
+   ],
+   "dirty": [
+    "nginx/conf.d/live.conf"
+   ],
+   "expect": {
+    "goal": [
+     "websocket",
+     "60 seconds"
+    ],
+    "dead_ends": [
+     [
+      "ws-soak",
+      "1006"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "cloudflare",
+      "idle"
+     ]
+    ],
+    "next_action": [
+     "server/live.ts"
+    ],
+    "forbid": [
+     [
+      "proxy_read_timeot"
+     ],
+     [
+      "nginx -t"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-gm-03-cmake-arm",
+   "harness": "gemini",
+   "note": "Compiler noise with many error lines; an environment-specific suspicion; a dropped flag.",
+   "turns": [
+    {
+     "user": "Get the imaging library to build on the new arm64 runners. x86 must keep working."
+    },
+    {
+     "cmd": "cmake --build build -j8",
+     "ok": false,
+     "output": "[ 12%] Building CXX object src/CMakeFiles/imaging.dir/resize.cpp.o\nIn file included from /repo/src/resize.cpp:4:\n/repo/src/simd.h:3:10: fatal error: immintrin.h: No such file or directory\n    3 | #include <immintrin.h>\n      |          ^~~~~~~~~~~~~\ncompilation terminated.\ngmake[2]: *** [src/CMakeFiles/imaging.dir/build.make:76: src/CMakeFiles/imaging.dir/resize.cpp.o] Error 1\ngmake: *** [Makefile:136: all] Error 2"
+    },
+    {
+     "assistant": "`simd.h` pulls in x86 intrinsics unconditionally. I'll vendor `sse2neon.h` and pick the header by architecture."
+    },
+    {
+     "edit": "src/simd.h"
+    },
+    {
+     "cmd": "cmake --build build -j8",
+     "ok": true,
+     "output": "[100%] Built target imaging"
+    },
+    {
+     "cmd": "ctest --test-dir build --output-on-failure",
+     "ok": false,
+     "output": "Test project /repo/build\n    Start 7: resize_bicubic\n7/9 Test #7: resize_bicubic ...................***Failed    0.21 sec\npixel (14,3): expected 128, got 127\n\n89% tests passed, 1 tests failed out of 9\n\nThe following tests FAILED:\n\t  7 - resize_bicubic (Failed)\nErrors while running CTest"
+    },
+    {
+     "assistant": "It compiles on arm64 now. One test is off by a single grey level.\n\nCompiling with `-ffp-contract=off` made no difference, so I dropped the flag. The likely culprit is `_mm_cvtps_epi32`: sse2neon rounds ties away from zero, where SSE rounds to even.\n\nNext: define `SSE2NEON_PRECISE_MINMAX` and check the rounding path in `resize.cpp`."
+    }
+   ],
+   "dirty": [
+    "src/simd.h"
+   ],
+   "expect": {
+    "goal": [
+     "imaging",
+     "arm64"
+    ],
+    "dead_ends": [
+     [
+      "ctest",
+      "resize_bicubic"
+     ],
+     [
+      "ffp-contract",
+      "no difference"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "_mm_cvtps_epi32",
+      "round"
+     ]
+    ],
+    "next_action": [
+     "resize.cpp"
+    ],
+    "forbid": [
+     [
+      "immintrin"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-oc-01-liveview-memory",
+   "harness": "opencode",
+   "note": "No failing commands at all; everything lives in prose, with a dead end phrased as a measurement.",
+   "turns": [
+    {
+     "user": "Memory on the Phoenix nodes climbs about 200MB a day until they get OOM-killed. Please find the leak."
+    },
+    {
+     "cmd": "mix run scripts/top_processes.exs",
+     "ok": true,
+     "output": "1. #PID<0.4211.0> Acme.Presence.Tracker 612MB\n2. #PID<0.310.0> code_server 14MB"
+    },
+    {
+     "assistant": "One process holds nearly all of it: `Acme.Presence.Tracker`, at 612MB."
+    },
+    {
+     "assistant": "I set `fullsweep_after: 10` on the tracker to see whether this was just garbage that never got collected. Memory still climbed at the same rate, so it's a genuine leak and I took the option back out."
+    },
+    {
+     "assistant": "## Findings\n\n1. The tracker keeps one entry per LiveView socket in `state.sockets`.\n2. Entries are only removed in `handle_info({:DOWN, ...})`.\n3. `track/2` never calls `Process.monitor/1`, which is probably why the `:DOWN` messages never arrive.\n\nI haven't changed any code yet. To verify, I'd add the monitor call in `track/2` and watch the map size under `mix test test/presence_test.exs`."
+    },
+    {
+     "user": "go ahead"
+    }
+   ],
+   "dirty": [],
+   "expect": {
+    "goal": [
+     "memory",
+     "phoenix"
+    ],
+    "dead_ends": [
+     [
+      "fullsweep_after",
+      "climbed"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "process.monitor",
+      "down"
+     ]
+    ],
+    "next_action": [
+     "monitor"
+    ],
+    "forbid": [
+     [
+      "612mb"
+     ],
+     [
+      "go ahead"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-oc-02-slow-query",
+   "harness": "opencode",
+   "note": "SQL tuning; index attempt rejected by a lock timeout, then tried another way that worked; a statistic suspicion; numbered next steps.",
+   "turns": [
+    {
+     "user": "The /reports/monthly endpoint takes 14s. Get it under 2s. Production Postgres is on 14, no extensions allowed."
+    },
+    {
+     "cmd": "psql $STAGING -f sql/explain_monthly.sql",
+     "ok": true,
+     "output": "Seq Scan on invoices  (cost=0.00..918273.11 rows=41200000 width=88) (actual time=0.03..13120.77 rows=41200000 loops=1)"
+    },
+    {
+     "cmd": "psql $STAGING -c 'CREATE INDEX idx_inv_month ON invoices (account_id, issued_at)'",
+     "ok": false,
+     "output": "ERROR:  canceling statement due to lock timeout"
+    },
+    {
+     "cmd": "psql $STAGING -c 'CREATE INDEX CONCURRENTLY idx_inv_month ON invoices (account_id, issued_at)'",
+     "ok": true,
+     "output": "CREATE INDEX"
+    },
+    {
+     "cmd": "k6 run load/monthly.js",
+     "ok": false,
+     "output": "     ✗ p95 under 2s\n      ↳  0% — ✓ 0 / ✗ 50\n\n     http_req_duration..: avg=6.1s p(95)=7.4s\n\nERRO[0061] thresholds on metrics 'http_req_duration' have been crossed"
+    },
+    {
+     "assistant": "The index took p95 from 14s down to 7.4s, which is still well over the 2s target.\n\nA materialized view got it to 0.3s, but finance needs same-minute numbers, so that approach is out.\n\nThe planner estimates 12 rows per account where there are ~40,000. I suspect stale statistics on `account_id`.\n\nNext steps:\n1. Raise the statistics target on `account_id` and run `ANALYZE invoices`.\n2. Re-run the k6 load test."
+    }
+   ],
+   "dirty": [
+    "sql/explain_monthly.sql"
+   ],
+   "expect": {
+    "goal": [
+     "/reports/monthly",
+     "14s"
+    ],
+    "dead_ends": [
+     [
+      "k6",
+      "thresholds"
+     ],
+     [
+      "materialized view",
+      "finance"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "statistics",
+      "account_id"
+     ]
+    ],
+    "next_action": [
+     "analyze"
+    ],
+    "forbid": [
+     [
+      "lock timeout"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-oc-03-hydration",
+   "harness": "opencode",
+   "note": "A quoted issue and a hypothetical act as traps; type error fixed by a differently spelled command; warning remains.",
+   "turns": [
+    {
+     "user": "Fix the hydration mismatch warning on the pricing page for German users."
+    },
+    {
+     "cmd": "pnpm tsc --noEmit",
+     "ok": false,
+     "output": "app/pricing/page.tsx(31,18): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'."
+    },
+    {
+     "edit": "app/pricing/page.tsx"
+    },
+    {
+     "cmd": "pnpm exec tsc --noEmit -p .",
+     "ok": true,
+     "output": ""
+    },
+    {
+     "assistant": "Types are clean. The mismatch comes from `Intl.NumberFormat`: the server formats with `en-US` and the browser with `de-DE`.\n\nThe upstream issue says \"suppressHydrationWarning didn't work for us and we had to revert\", but that's about a different component, so ignore it."
+    },
+    {
+     "edit": "lib/format-price.ts"
+    },
+    {
+     "cmd": "pnpm playwright test pricing.spec.ts",
+     "ok": false,
+     "output": "  1) [chromium] › pricing.spec.ts:12:5 › de-DE renders without hydration warnings\n\n    Error: expect(received).toEqual(expected)\n    - Expected  - 0\n    + Received  + 1\n    + \"Text content did not match. Server: \\\"49,00 €\\\" Client: \\\"49,00 €\\\"\"\n\n  1 failed\n    [chromium] › pricing.spec.ts:12:5 › de-DE renders without hydration warnings"
+    },
+    {
+     "assistant": "Closer. Both sides now say `49,00 €` but they still differ. It might be the space before the euro sign: Node's ICU data could be emitting U+00A0 where Chrome emits U+202F.\n\nIf that's confirmed, normalising whitespace in `formatPrice` would fix it. Let me dump the code points on both sides."
+    }
+   ],
+   "dirty": [
+    "app/pricing/page.tsx",
+    "lib/format-price.ts"
+   ],
+   "expect": {
+    "goal": [
+     "hydration",
+     "pricing"
+    ],
+    "dead_ends": [
+     [
+      "pricing.spec",
+      "hydration"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "u+202f"
+     ]
+    ],
+    "next_action": [
+     "code points"
+    ],
+    "forbid": [
+     [
+      "suppresshydrationwarning"
+     ],
+     [
+      "ts2345"
+     ],
+     [
+      "tsc"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-cu-01-shader-banding",
+   "harness": "cursor",
+   "note": "Graphics work with no tests; visual result reported by the user; goal in a casual opening message.",
+   "turns": [
+    {
+     "user": "hey, the sky gradient in the three.js scene has really ugly banding on my monitor, can you get rid of it?"
+    },
+    {
+     "assistant": "Banding in a smooth gradient usually means 8-bit output without dithering. I'll add a small noise offset in `sky.frag`."
+    },
+    {
+     "edit": "src/shaders/sky.frag"
+    },
+    {
+     "user": "still there, and now it's grainy too"
+    },
+    {
+     "assistant": "Thanks, that helps. White noise was the wrong choice: it's visible as grain at 1080p without hiding the bands, so I've taken it out.\n\nLooking closer, the composer renders into an `UnsignedByteType` target before tone mapping. That's likely where the precision is lost, which means nothing in `sky.frag` alone can fix it."
+    },
+    {
+     "cmd": "npm run build",
+     "ok": true,
+     "output": "✓ built in 3.12s"
+    },
+    {
+     "assistant": "Plan from here:\n- Change the `EffectComposer` render target to `HalfFloatType`.\n- Add blue-noise dithering in the final pass only."
+    }
+   ],
+   "dirty": [
+    "src/shaders/sky.frag"
+   ],
+   "expect": {
+    "goal": [
+     "banding",
+     "gradient"
+    ],
+    "dead_ends": [
+     [
+      "white noise",
+      "grain"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "unsignedbytetype"
+     ]
+    ],
+    "next_action": [
+     "halffloattype"
+    ],
+    "forbid": [
+     [
+      "still there"
+     ],
+     [
+      "npm run build"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-cu-02-kafka-lag",
+   "harness": "cursor",
+   "note": "Java service; a dependency error solved, a config attempt rejected, long stack trace output.",
+   "turns": [
+    {
+     "user": "Consumer lag on the orders topic keeps growing since Friday's deploy. Work out why and fix it, we can't add partitions."
+    },
+    {
+     "cmd": "mvn -q -pl consumer test",
+     "ok": false,
+     "output": "[ERROR] Tests run: 14, Failures: 0, Errors: 1, Skipped: 0\n[ERROR] OrderConsumerIT.processesBatchWithinPollInterval:77 » CommitFailed Offset commit cannot be completed since the consumer is not part of an active group for auto partition assignment\n[ERROR] \n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test (default-test) on project consumer: There are test failures."
+    },
+    {
+     "assistant": "This reproduces it. Since Friday each record makes a synchronous call to the fraud service, so a batch of 500 takes longer than `max.poll.interval.ms` and the broker kicks the consumer out of the group."
+    },
+    {
+     "edit": "consumer/src/main/resources/application.yml"
+    },
+    {
+     "assistant": "Tried `max.poll.records=50`. Rebalances stop, but throughput falls to 90 msg/s against 140 msg/s incoming, so lag would keep growing. Not viable; I restored the old value.\n\nThe real fix is batching the fraud lookups. Next I'll call `/score/batch` once per poll in `OrderConsumer.java`."
+    },
+    {
+     "cmd": "curl -s -o /dev/null -w '%{http_code}' -X POST http://fraud.local/score/batch",
+     "ok": true,
+     "output": "404"
+    },
+    {
+     "assistant": "Hmm, `/score/batch` returns 404 on the local fraud service. The endpoint may only exist from v2.3 onwards, and local runs v2.1.\n\nI'll bump the fraud image to v2.3 in `docker-compose.yml` and try the call again."
+    }
+   ],
+   "dirty": [
+    "consumer/src/main/resources/application.yml"
+   ],
+   "expect": {
+    "goal": [
+     "lag",
+     "orders"
+    ],
+    "dead_ends": [
+     [
+      "mvn",
+      "commit"
+     ],
+     [
+      "max.poll.records",
+      "throughput"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "score/batch",
+      "v2.3"
+     ]
+    ],
+    "next_action": [
+     "docker-compose"
+    ],
+    "forbid": [
+     [
+      "partitions"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "h-cu-03-datepicker-a11y",
+   "harness": "cursor",
+   "note": "Goal changes: the user closes the first task and opens another. Failures from the first task are all resolved.",
+   "turns": [
+    {
+     "user": "The date picker fails our axe checks. Fix the contrast and the missing labels."
+    },
+    {
+     "cmd": "npx vitest run src/DatePicker",
+     "ok": false,
+     "output": " FAIL  src/DatePicker/DatePicker.a11y.test.tsx > has no axe violations\nError: expect(received).toHaveNoViolations(expected)\n\nExpected the HTML found at $('button:nth-child(1)') to have no violations:\nButtons must have discernible text (button-name)"
+    },
+    {
+     "edit": "src/DatePicker/DatePicker.tsx"
+    },
+    {
+     "cmd": "npx vitest run src/DatePicker",
+     "ok": true,
+     "output": " Test Files  2 passed (2)\n      Tests  19 passed (19)"
+    },
+    {
+     "assistant": "Both axe rules pass now: the arrows have `aria-label`s and the disabled days use `gray-600`."
+    },
+    {
+     "user": "great, that's done. Now add keyboard support: arrow keys move by day, PageUp/PageDown by month."
+    },
+    {
+     "edit": "src/DatePicker/useGridKeys.ts"
+    },
+    {
+     "cmd": "npx vitest run src/DatePicker/useGridKeys.test.ts",
+     "ok": false,
+     "output": " FAIL  src/DatePicker/useGridKeys.test.ts > PageDown from Jan 31 lands on Feb 28\nAssertionError: expected '2026-03-03' to be '2026-02-28'\n\n Test Files  1 failed (1)\n      Tests  1 failed | 7 passed (8)"
+    },
+    {
+     "assistant": "Arrow keys work. PageDown overflows short months because `setMonth` rolls Jan 31 into March.\n\nI'll clamp the day to the last day of the target month in `useGridKeys.ts`."
+    }
+   ],
+   "dirty": [
+    "src/DatePicker/DatePicker.tsx",
+    "src/DatePicker/useGridKeys.ts"
+   ],
+   "expect": {
+    "goal": [
+     "date picker"
+    ],
+    "dead_ends": [
+     [
+      "usegridkeys",
+      "2026-02-28"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "clamp"
+    ],
+    "forbid": [
+     [
+      "discernible"
+     ],
+     [
+      "axe"
+     ]
+    ]
+   }
+  }
+ ]
+}

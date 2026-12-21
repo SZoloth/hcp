@@ -53,7 +53,7 @@ class LoadFile(GenericCase):
         self.assertAlmostEqual(s.ref.mtime, os.stat(path).st_mtime, places=3)
         self.assertEqual([(e.kind, e.text, e.ok, e.detail) for e in s.events], [
             ("user", "Fix the build", None, ""),
-            ("assistant", "Running make.", None, ""),
+            ("assistant", "Running make.", None, "Running \nmake."),
             ("command", "make", False, "make: *** [all] Error 2"),
             ("assistant", "Patched it.", None, ""),
             ("command", "make test", True, ""),

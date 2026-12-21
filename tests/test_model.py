@@ -1,6 +1,6 @@
 import unittest
 
-from hcp.model import SAFE_ID, Collector, Event, Signals, fold, safe_id
+from hcp.model import PROSE_CHARS, SAFE_ID, Collector, Event, Signals, assistant_event, fold, safe_id
 
 
 class CollectorWindow(unittest.TestCase):
@@ -92,6 +92,17 @@ class CollectorStripsControls(unittest.TestCase):
         got = c.events()
         self.assertEqual([(e.kind, e.text, e.detail) for e in got], [("command", "ls", "bad[2J"),
                                                                       ("edit", "/tmp/[31mred.py", "")])
+
+
+class AssistantEvent(unittest.TestCase):
+    def test_a_long_reply_keeps_its_start_and_its_end(self):
+        raw = "First.\n" + "middle line\n" * 1000 + "Next I'll run the tests."
+        ev = assistant_event(raw)
+        self.assertTrue(ev.detail.startswith("First.\n") and ev.detail.endswith("Next I'll run the tests."))
+        self.assertLessEqual(len(ev.detail), PROSE_CHARS + 2)
+
+    def test_line_breaks_survive_in_detail_only(self):
+        self.assertEqual((assistant_event("a\nb").text, assistant_event("a\nb").detail, assistant_event("a b").detail), ("a b", "a\nb", ""))
 
 
 if __name__ == "__main__":

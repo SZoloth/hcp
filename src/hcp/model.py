@@ -129,14 +129,19 @@ class Collector:
 
 
 ASSISTANT_CHARS = 280   # an assistant event's text, as shown in the envelope
-PROSE_CHARS = 4000      # an assistant event's full text, kept in `detail` for prose extraction
+PROSE_CHARS = 4000      # an assistant event's own text, kept in `detail` for prose extraction
+_PROSE_HEAD = 1600      # of which this much from the start: a long reply states its next step at the end
 
 
 def assistant_event(text: object) -> Event:
-    """An assistant event: `text` folded to ASSISTANT_CHARS, and its unfolded head in `detail` when it is longer."""
-    raw = str(text or "")
+    """An assistant event: `text` folded to ASSISTANT_CHARS, and in `detail`, when folding changed it, the
+    unfolded text with its line breaks (its start and end when it is longer than PROSE_CHARS)."""
+    raw = str(text or "").strip()
     shown = fold(raw, ASSISTANT_CHARS)
-    return Event("assistant", shown, detail=raw[:PROSE_CHARS] if shown.endswith("…") else "")
+    if len(raw) > PROSE_CHARS:   # drop the line each cut lands in, so no half sentence is read as a whole one
+        head, tail = raw[:_PROSE_HEAD], raw[_PROSE_HEAD - PROSE_CHARS:]
+        raw = (head.rpartition("\n")[0] or head) + "\n\n" + (tail.partition("\n")[2] or tail)
+    return Event("assistant", shown, detail=raw if shown != raw else "")
 
 
 def env_path(*names: str) -> Optional[str]:

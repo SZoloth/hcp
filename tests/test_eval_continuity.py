@@ -14,11 +14,12 @@ _spec = importlib.util.spec_from_file_location("eval_continuity", ROOT / "bench"
 ev = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ev)
 
-# Micro F1 of the v0.2 extractor on all 25 cases, rounded down to 2 decimals (v0.1 scored 0.383 on the
-# 20 non-Cursor cases). Raise these when an extractor change raises the score; never lower them to make
+# Micro F1 of the v0.3 extractor on all 25 cases, rounded down to 2 decimals (v0.2 scored 0.866; v0.1
+# scored 0.383 on the 20 non-Cursor cases). Raise these when an extractor change raises the score; never lower them to make
 # a change pass. The per-field floors exist because overall F1 alone can hide a field going to zero.
-F1_FLOOR = 0.86            # measured 0.8663
-FIELD_F1_FLOORS = {"goal": 0.96, "dead_ends": 0.80, "open_blockers": 0.53, "next_action": 1.0}
+F1_FLOOR = 0.98            # measured 0.9827
+DEV_FLOOR, BLIND_FLOOR = 0.87, 0.80
+FIELD_F1_FLOORS = {"goal": 1.0, "dead_ends": 0.98, "open_blockers": 0.90, "next_action": 1.0}
 
 
 class CaseFileTest(unittest.TestCase):
@@ -95,6 +96,9 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(self.res["over_budget"], [])
         self.assertLessEqual(self.res["max_tokens"], ev.MAX_TOKENS)
 
+    def test_no_resolved_or_transient_failure_is_listed(self):
+        self.assertEqual(self.res["forbid_hits"], 0)
+
     def test_overall_f1_does_not_regress(self):
         self.assertGreaterEqual(self.res["overall"]["f1"], F1_FLOOR, ev.table(self.res))
 
@@ -107,6 +111,19 @@ class BaselineTest(unittest.TestCase):
         cursor = {c["id"] for c in ev.load_cases() if c["harness"] == "cursor"}
         self.assertEqual(skipped, set() if ev.cursor_ready() else cursor)
         self.assertEqual(self.res["cases_run"] + len(skipped), 25)
+
+
+class OtherCaseFilesTest(unittest.TestCase):
+    """Cases whose authors had not seen the extractor. They show what the tuned 25 cases cannot, so a rule that
+    helps those and hurts these is overfit. The floors are the current scores, rounded down."""
+    FLOORS = {"continuity_dev.json": DEV_FLOOR, "continuity_blind.json": BLIND_FLOOR}
+
+    def test_scores_do_not_regress(self):
+        for name, floor in self.FLOORS.items():
+            with self.subTest(cases=name):
+                res = ev.evaluate(ev.load_cases(ROOT / "tests" / "data" / name))
+                self.assertEqual((res["crashes"], res["over_budget"]), ([], []))
+                self.assertGreaterEqual(res["overall"]["f1"], floor, ev.table(res))
 
 
 if __name__ == "__main__":
