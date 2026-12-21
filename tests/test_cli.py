@@ -629,3 +629,51 @@ class ExpiredPressure(unittest.TestCase):
             rows = json.loads(run_cli(["status", "--json"], env=env, cwd=box["repo"]).stdout)["sessions"]
             old = [r for r in rows if r["session_id"].startswith("99999999")][0]
             self.assertNotEqual(old["level"], "rate_limited")
+
+
+class SymlinkedProject(unittest.TestCase):
+    """OpenCode records a session's directory as the process saw it, so a symlinked project is stored under the link."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = os.path.realpath(tmp.name)
+        self.env = cli_env(self.tmp)
+        self.real = os.path.join(self.tmp, "real", "proj")
+        self.link = os.path.join(self.tmp, "link")
+        os.makedirs(self.real)
+        os.symlink(self.real, self.link)
+        from pathlib import Path
+        from tests.fixtures import opencode
+        opencode.write_session(Path(self.tmp) / "home", self.link, session_id="ses_symlinked_1", mtime=time.time() - 60)
+
+    def hcp(self, *args):
+        return run_cli(args, env=self.env, cwd=self.tmp)
+
+    def test_status_finds_a_session_stored_under_the_symlink_spelling(self):
+        r = self.hcp("status", "--json", "--cwd", self.link)
+        rows = json.loads(r.stdout)["sessions"]
+        self.assertEqual([(s["harness"], s["session_id"]) for s in rows], [("opencode", "ses_symlinked_1")], r.stderr)
+
+    def test_checkpoint_finds_it_too(self):
+        r = self.hcp("checkpoint", "--cwd", self.link)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cp = json.loads(r.stdout)
+        self.assertEqual((cp["source_harness"], cp["session_id"]), ("opencode", "ses_symlinked_1"))
+
+    def test_the_target_path_still_works_for_sessions_stored_under_it(self):
+        from pathlib import Path
+        from tests.fixtures import opencode
+        opencode.write_session(Path(self.tmp) / "home", self.real, session_id="ses_real_2", mtime=time.time() - 30)
+        rows = json.loads(self.hcp("status", "--json", "--cwd", self.link).stdout)["sessions"]
+        self.assertEqual({s["session_id"] for s in rows}, {"ses_symlinked_1", "ses_real_2"})
+
+    def test_dotdot_means_the_targets_parent(self):
+        r = self.hcp("status", "--json", "--cwd", self.link + "/..")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["sessions"], [])
+
+    def test_a_missing_directory_is_still_a_usage_error(self):
+        r = self.hcp("status", "--cwd", self.link + "/nope")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("is not a directory", text(r.stderr))

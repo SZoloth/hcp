@@ -22,6 +22,20 @@ def write(root, name, text="x\n"):
         f.write(text)
 
 
+def spy_git(fn, *args):
+    """Run `fn(*args)` and return (argv, kwargs) of every `git` process it started."""
+    calls = []
+    real = subprocess.Popen
+
+    def spy(*a, **k):
+        calls.append((a[0], k))
+        return real(*a, **k)
+
+    with mock.patch("hcp.gitinfo.subprocess.Popen", spy):
+        fn(*args)
+    return calls
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -121,21 +135,41 @@ class Snapshot(Base):
     def test_read_only_and_lock_free(self):
         root = self.repo()
         write(root, "a.txt")
-        calls = []
-        real = subprocess.run
-
-        def spy(*a, **k):
-            calls.append((a[0], k))
-            return real(*a, **k)
-
-        with mock.patch("hcp.gitinfo.subprocess.run", spy):
-            gitinfo.snapshot(root)
-        self.assertLessEqual(len(calls), 3)
+        calls = spy_git(gitinfo.snapshot, root)
+        self.assertEqual(len(calls), 2)
         for argv, kw in calls:
             self.assertEqual(kw["env"]["GIT_OPTIONAL_LOCKS"], "0")
-            self.assertEqual(kw["timeout"], 2.0)
-            self.assertTrue(set(argv) & {"rev-parse", "status", "diff"})
+            self.assertTrue(set(argv) & {"status", "diff"})
             self.assertFalse(set(argv) & {"add", "commit", "checkout", "reset", "stash", "fetch", "gc"})
+
+    def test_two_git_processes_run_at_once(self):
+        root = self.repo()
+        write(root, "a.txt")
+        order = []
+        real_start, real_finish = gitinfo._start, gitinfo._finish
+        with mock.patch("hcp.gitinfo._start", lambda *a: order.append("start") or real_start(*a)), \
+                mock.patch("hcp.gitinfo._finish", lambda *a: order.append("finish") or real_finish(*a)):
+            gitinfo.snapshot(root)
+        self.assertEqual(order, ["start", "start", "finish", "finish"])
+
+    def test_git_dir_in_the_environment_asks_git_for_the_root(self):
+        root = self.repo()
+        write(root, "a.txt")
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(root, ".git"), "GIT_WORK_TREE": root}):
+            calls = []
+            real = subprocess.Popen
+
+            def spy(*a, **k):
+                calls.append(a[0])
+                return real(*a, **k)
+
+            with mock.patch("hcp.gitinfo.subprocess.Popen", spy):
+                snap = gitinfo.snapshot(elsewhere)
+        self.assertEqual(snap["repo_root"], root)
+        self.assertEqual(snap["dirty_files"], ["?? a.txt"])
+        self.assertTrue(any("rev-parse" in argv for argv in calls))
 
     def test_repo_config_cannot_run_a_program(self):
         root = self.repo()
@@ -159,17 +193,9 @@ class Snapshot(Base):
         write(root, "a.txt")
         git(root, "add", ".")
         git(root, "commit", "-q", "-m", "chore: init")
-        calls = []
-        real = subprocess.run
-
-        def spy(*a, **k):
-            calls.append((a[0], k))
-            return real(*a, **k)
-
-        with mock.patch("hcp.gitinfo.subprocess.run", spy), \
-                mock.patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "/bin/false"}):
-            gitinfo.snapshot(root)
-        self.assertEqual(len(calls), 3)
+        with mock.patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "/bin/false"}):
+            calls = spy_git(gitinfo.snapshot, root)
+        self.assertEqual(len(calls), 2)
         for argv, kw in calls:
             self.assertEqual(argv[1], "--no-pager")
             self.assertIn("core.fsmonitor=false", argv)
@@ -180,6 +206,84 @@ class Snapshot(Base):
         diff = [argv for argv, _ in calls if "diff" in argv][0]
         self.assertIn("--no-textconv", diff)
         self.assertIn("--no-ext-diff", diff)
+
+    def commit_all(self, root):
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "chore: init")
+
+    def test_renames_print_old_then_new(self):
+        root = self.repo()
+        write(root, "old name.txt", "a\nb\nc\nd\ne\n")
+        self.commit_all(root)
+        git(root, "mv", "old name.txt", "new.txt")
+        snap = gitinfo.snapshot(root)
+        self.assertEqual(snap["dirty_files"], ['R  "old name.txt" -> new.txt'])
+        self.assertRegex(snap["diff_stat"], r"^1 file changed")
+
+    def test_paths_are_quoted_as_git_status_short_quotes_them(self):
+        root = self.repo()
+        names = ["with space.txt", "tab\there.txt", 'say "hi".txt', "back\\slash.txt", "café 日本.txt", "plain.txt"]
+        for name in names:
+            write(root, name)
+        self.commit_all(root)
+        for name in names:
+            write(root, name, "changed\n")
+        write(root, "new file.txt")
+        expected = subprocess.run(["git", "-c", "core.quotepath=off", "status", "--porcelain=v1", "--untracked-files=normal"],
+                                  cwd=root, check=True, capture_output=True).stdout.decode().splitlines()
+        self.assertIn(' M "with space.txt"', expected)
+        self.assertEqual(gitinfo.snapshot(root)["dirty_files"], expected)
+
+    def test_each_kind_of_entry_matches_porcelain_v1(self):
+        root = self.repo()
+        for name in ("mod.txt", "gone.txt", "staged.txt", "link.txt"):
+            write(root, name, "one\ntwo\nthree\n")
+        self.commit_all(root)
+        write(root, "mod.txt", "changed\n")
+        os.remove(os.path.join(root, "gone.txt"))
+        write(root, "staged.txt", "changed\n")
+        git(root, "add", "staged.txt")
+        write(root, "added.txt")
+        git(root, "add", "added.txt")
+        write(root, "untracked.txt")
+        os.remove(os.path.join(root, "link.txt"))
+        os.symlink("mod.txt", os.path.join(root, "link.txt"))
+        expected = subprocess.run(["git", "status", "--porcelain=v1", "--untracked-files=normal"], cwd=root, check=True,
+                                  capture_output=True).stdout.decode().splitlines()
+        self.assertEqual(len(expected), 6)
+        self.assertEqual(gitinfo.snapshot(root)["dirty_files"], expected)
+
+    def test_merge_conflicts_show_as_unmerged(self):
+        root = self.repo()
+        write(root, "c.txt", "base\n")
+        self.commit_all(root)
+        git(root, "checkout", "-q", "-b", "other")
+        write(root, "c.txt", "other\n")
+        git(root, "commit", "-q", "-am", "chore: other")
+        git(root, "checkout", "-q", "main")
+        write(root, "c.txt", "main\n")
+        git(root, "commit", "-q", "-am", "chore: main")
+        subprocess.run(["git"] + IDENT + ["merge", "other"], cwd=root, capture_output=True)
+        snap = gitinfo.snapshot(root)
+        self.assertEqual(snap["dirty_files"], ["UU c.txt"])
+
+    def test_a_worktree_whose_git_is_a_file(self):
+        root = self.repo()
+        write(root, "a.txt")
+        self.commit_all(root)
+        linked = os.path.join(self.tmp, "linked")
+        git(root, "worktree", "add", "-q", linked, "-b", "side")
+        write(linked, "b.txt")
+        self.assertTrue(os.path.isfile(os.path.join(linked, ".git")))
+        snap = gitinfo.snapshot(linked)
+        self.assertEqual((snap["repo_root"], snap["branch"], snap["dirty_files"]), (linked, "side", ["?? b.txt"]))
+
+    def test_a_symlinked_directory_reports_the_real_root(self):
+        root = self.repo()
+        write(root, "a.txt")
+        link = os.path.join(self.tmp, "link")
+        os.symlink(root, link)
+        self.assertEqual(gitinfo.snapshot(link)["repo_root"], root)
 
 
 class Degraded(Base):
@@ -201,17 +305,52 @@ class Degraded(Base):
         self.assertEqual(gitinfo.snapshot(path), self.EMPTY)
 
     def test_git_missing(self):
-        with mock.patch("hcp.gitinfo.subprocess.run", side_effect=FileNotFoundError("git")):
+        with mock.patch("hcp.gitinfo.subprocess.Popen", side_effect=FileNotFoundError("git")):
             self.assertEqual(gitinfo.snapshot(self.tmp), self.EMPTY)
 
     def test_git_timeout(self):
-        with mock.patch("hcp.gitinfo.subprocess.run", side_effect=subprocess.TimeoutExpired("git", 2)):
+        proc = mock.MagicMock()
+        proc.communicate.side_effect = subprocess.TimeoutExpired("git", 2)
+        with mock.patch("hcp.gitinfo.subprocess.Popen", return_value=proc), \
+                mock.patch("hcp.gitinfo._toplevel", return_value=self.tmp):
+            snap = gitinfo.snapshot(self.tmp)
+        self.assertEqual(snap, dict(self.EMPTY, repo_root=self.tmp))   # a slow repo still has a root
+        proc.kill.assert_called()
+
+    def test_a_directory_git_rejects_gives_nothing(self):
+        proc = mock.MagicMock(returncode=128)
+        proc.communicate.return_value = (b"", b"")
+        with mock.patch("hcp.gitinfo.subprocess.Popen", return_value=proc), \
+                mock.patch("hcp.gitinfo._toplevel", return_value=self.tmp):
             self.assertEqual(gitinfo.snapshot(self.tmp), self.EMPTY)
 
     def test_snapshots_are_independent_copies(self):
         a = gitinfo.snapshot("")
         a["dirty_files"].append("x")
         self.assertEqual(gitinfo.snapshot("")["dirty_files"], [])
+
+
+class Parse(unittest.TestCase):
+    def test_header_and_entries(self):
+        text = "\0".join(["# branch.oid " + "a" * 40, "# branch.head main", "# branch.upstream origin/main", "# branch.ab +1 -0",
+                         "1 .M N... 100644 100644 100644 " + "b" * 40 + " " + "b" * 40 + " a b.txt",
+                         "2 R. N... 100644 100644 100644 " + "c" * 40 + " " + "c" * 40 + " R100 new.txt", "old.txt",
+                         "u UU N... 100644 100644 100644 100644 " + "d" * 40 + " " + "e" * 40 + " " + "f" * 40 + " c.txt",
+                         "? u.txt", ""])
+        self.assertEqual(gitinfo._parse(text), ("main", "a" * 12, [' M "a b.txt"', "R  old.txt -> new.txt", "UU c.txt", "?? u.txt"]))
+
+    def test_detached_and_unborn_have_no_branch_or_sha(self):
+        self.assertEqual(gitinfo._parse("# branch.oid " + "a" * 40 + "\0# branch.head (detached)\0"), ("", "a" * 12, []))
+        self.assertEqual(gitinfo._parse("# branch.oid (initial)\0# branch.head trunk\0"), ("trunk", "", []))
+
+    def test_a_truncated_rename_does_not_raise(self):
+        entry = "2 R. N... 100644 100644 100644 " + "c" * 40 + " " + "c" * 40 + " R100 new.txt"
+        self.assertEqual(gitinfo._parse(entry)[2], ["R   -> new.txt"])
+
+    def test_quote(self):
+        self.assertEqual(gitinfo._quote("plain/é.txt"), "plain/é.txt")
+        self.assertEqual(gitinfo._quote("a b"), '"a b"')
+        self.assertEqual(gitinfo._quote('q"\\\t\n\x01\x7f'), '"q\\"\\\\\\t\\n\\001\\177"')
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ table until `tokens.count_json` fits the budget.
 """
 from __future__ import annotations
 
+import bisect
 import copy
 import os
 import re
@@ -307,9 +308,95 @@ def _run(step: Step, cp: dict, units: int) -> int:
     return done
 
 
+def _clone(cp: dict) -> dict:
+    """A copy a step can edit without touching `cp`: every list and dict is new, strings are shared."""
+    out = dict(cp)
+    for key, value in cp.items():
+        if type(value) is list:
+            out[key] = [dict(v) if type(v) is dict else v for v in value]
+        elif type(value) is dict:
+            out[key] = dict(value)
+    return out
+
+
 def _fit(cp: dict, max_tokens: int) -> None:
-    """Shrink `cp` in place. Each step is applied only as far as needed: the smallest number of units
-    that fits is found by bisection on copies, so the cost is a few serializations per step."""
+    """Shrink `cp` in place until `tokens.count_json` is at most `max_tokens`, cutting as little as possible.
+
+    The result is the one `_fit_stepwise` gives, found with a handful of counts. Applying every step
+    of `STEPS`, one unit at a time, makes a line of states, and the answer is the first one that fits.
+    A pass over the line records the state at the end of each step. The search then counts states,
+    starting where a straight line between the two ends meets the budget. A fit is accepted only
+    after an exact count of the final envelope. When the search cannot vouch for its answer (nothing
+    fits, or the count of `provenance.dropped` tips the result over), `_fit_stepwise` decides.
+    """
+    provenance = cp["provenance"]
+    provenance["dropped"] += _run(_cut(HARD_STR), cp, 1 << 30)
+    size = tokens.count_json(compact(cp))
+    if size <= max_tokens:
+        return
+    ends: List[int] = []
+    steps: List[Step] = []
+    states: List[dict] = []   # the state at the end of each step that did something
+    work, total = _clone(cp), 0
+    for _, step in STEPS:
+        units = _run(step, work, 1 << 30)
+        if units:
+            total += units
+            ends.append(total)
+            steps.append(step)
+            states.append(_clone(work))
+    dropped = provenance["dropped"]
+
+    def state_at(t: int) -> dict:
+        i = bisect.bisect_left(ends, t)
+        if ends[i] == t:
+            return states[i]
+        out = _clone(states[i - 1] if i else cp)
+        _run(steps[i], out, t - (ends[i - 1] if i else 0))
+        return out
+
+    def count(t: int, drop: Optional[int] = None) -> int:
+        """Tokens after `t` units. `_fit_stepwise` leaves out the units of the step it is in when it
+        probes, and only adds them once the step is done; `drop=None` copies that."""
+        out = dict(state_at(t))
+        i = bisect.bisect_left(ends, t)
+        out["provenance"] = dict(out["provenance"], dropped=dropped + (ends[i - 1] if i else 0) if drop is None else drop)
+        return tokens.count_json(compact(out))
+
+    floor = count(total) if total else size
+    if floor <= max_tokens:
+        # Find the first step that fits when applied in full, then the fewest of its units that fit.
+        first, over, last, under = -1, size, len(ends) - 1, floor    # `over` > budget >= `under`
+        tries = 0
+        while last - first > 1:
+            at = first + 1 + (last - first - 1) // 2
+            if tries % 3 != 2:   # where the line from (start, over) to (last, under) meets the budget
+                aim = -(-(over - max_tokens) * (ends[last] - (ends[first] if first >= 0 else 0)) // (over - under))
+                at = min(last - 1, max(first + 1, bisect.bisect_left(ends, (ends[first] if first >= 0 else 0) + aim)))
+            tries += 1
+            fit = count(ends[at])
+            if fit <= max_tokens:
+                last, under = at, fit
+            else:
+                first, over = at, fit
+        start = ends[last - 1] if last else 0
+        lo, hi = 1, ends[last] - start
+        while lo < hi:
+            mid = (lo + hi) // 2
+            lo, hi = (lo, mid) if count(start + mid) <= max_tokens else (mid + 1, hi)
+        need = start + lo
+        if count(need, dropped + need) <= max_tokens:
+            final = _clone(state_at(need))
+            final["provenance"]["dropped"] = dropped + need
+            cp.clear()
+            cp.update(final)
+            return
+    _fit_stepwise(cp, max_tokens)
+
+
+def _fit_stepwise(cp: dict, max_tokens: int) -> None:
+    """The reference fit. Each step is applied only as far as needed: the smallest number of units
+    that fits is found by bisection on copies. It costs a few serializations per step."""
     fits = lambda c: tokens.count_json(compact(c)) <= max_tokens  # noqa: E731
     provenance = cp["provenance"]
     provenance["dropped"] += _run(_cut(HARD_STR), cp, 1 << 30)
@@ -332,17 +419,17 @@ def _fit(cp: dict, max_tokens: int) -> None:
     raise SkeletonTooLarge("the checkpoint skeleton alone needs %d tokens, over the %d budget" % (tokens.count_json(compact(cp)), max_tokens))
 
 
+def _applied(step: Step, cp: dict, units: int) -> dict:
+    trial = copy.deepcopy(cp)
+    _run(step, trial, units)
+    return trial
+
+
 def _cap(cp: dict) -> None:
     """Drop list items beyond the per-list caps, oldest first (failures last for commands)."""
     for key, cap in CAPS.items():
         step = _keep_commands(cap, True) if key == "recent_commands_or_errors" else _keep(key, cap, key in ("recent_intents", "files_touched"))
         cp["provenance"]["dropped"] += _run(step, cp, 1 << 30)
-
-
-def _applied(step: Step, cp: dict, units: int) -> dict:
-    trial = copy.deepcopy(cp)
-    _run(step, trial, units)
-    return trial
 
 
 def build(session: Optional[Session], cwd: str, *, max_tokens: int = schema.DEFAULT_TOKENS,

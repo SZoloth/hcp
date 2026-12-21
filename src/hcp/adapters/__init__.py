@@ -23,10 +23,29 @@ malformed store: a bad file yields fewer refs or an emptier Session.
 """
 from __future__ import annotations
 
-from hcp.adapters import claude_code, codex, cursor, gemini, opencode
+import importlib
+from collections.abc import Mapping
 
-ADAPTERS = {m.NAME: m for m in (claude_code, codex, gemini, opencode, cursor)}
+MODULES = ("claude_code", "codex", "gemini", "opencode", "cursor")   # one module name per adapter; add a new adapter here
 ALIASES = {"claude": "claude_code", "claude-code": "claude_code", "gemini-cli": "gemini", "gemini_cli": "gemini"}
+
+
+class _Registry(Mapping):
+    """NAME -> adapter module. A module is imported on first use, so `hcp status --harness codex` loads one."""
+
+    def __getitem__(self, name: str):
+        if name not in MODULES:
+            raise KeyError(name)
+        return importlib.import_module("hcp.adapters." + name)
+
+    def __iter__(self):
+        return iter(MODULES)
+
+    def __len__(self) -> int:
+        return len(MODULES)
+
+
+ADAPTERS = _Registry()
 
 
 def get(name: str):

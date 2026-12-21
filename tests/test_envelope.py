@@ -175,6 +175,44 @@ class Fit(Base):
         self.assertLessEqual(tokens.count_json(self.build(None, max_tokens=100)), 100)
         self.assertLessEqual(tokens.count_json(self.build(rich(sid=UUID), max_tokens=200)), 200)
 
+    def test_the_search_gives_the_stepwise_reference_result(self):
+        sessions = [rich(sid=UUID)] + [noisy(seed, events=60 + 50 * seed, width=300 + 700 * seed) for seed in range(4)]
+        for n, sess in enumerate(sessions):
+            for budget in (FLOOR_UUID, 250, 300, 350, 400, 450, 500):
+                with self.subTest(session=n, budget=budget):
+                    fast = self.build(sess, max_tokens=budget)
+                    with mock.patch("hcp.envelope._fit", envelope._fit_stepwise):
+                        slow = self.build(sess, max_tokens=budget)
+                    self.assertEqual(json.dumps(fast), json.dumps(slow))
+
+    def test_the_search_agrees_with_the_reference_when_nothing_fits(self):
+        for budget in (50, 120, 195):
+            with self.subTest(budget=budget):
+                with self.assertRaises(envelope.SkeletonTooLarge) as fast:
+                    self.build(rich(sid=UUID), max_tokens=budget)
+                with mock.patch("hcp.envelope._fit", envelope._fit_stepwise), \
+                        self.assertRaises(envelope.SkeletonTooLarge) as slow:
+                    self.build(rich(sid=UUID), max_tokens=budget)
+                self.assertEqual(str(fast.exception), str(slow.exception))
+
+    def test_fitting_counts_tokens_far_less_than_once_per_step(self):
+        calls = []
+        real = tokens.count_json
+        with mock.patch("hcp.tokens.count_json", lambda o: calls.append(1) or real(o)):
+            for seed in range(4):
+                calls.clear()
+                self.build(noisy(seed, events=200, width=1500), max_tokens=400)
+                self.assertLessEqual(len(calls), 16, seed)
+
+    def test_the_final_count_is_exact_when_dropped_tips_a_digit(self):
+        # `provenance.dropped` is part of the count, so a fit is only accepted once it has been counted with its true value.
+        for start in (0, 9, 99, 998):
+            cp = envelope._assemble(rich(sid=UUID), self.plain, 75, 90)
+            cp["provenance"]["dropped"] = start
+            envelope._fit(cp, 300)
+            self.assertLessEqual(tokens.count_json(envelope.compact(cp)), 300, start)
+            self.assertGreaterEqual(cp["provenance"]["dropped"], start)
+
     def test_budget_is_capped_at_the_protocol_ceiling(self):
         cp = self.build(noisy(1), max_tokens=9999)
         self.assertLessEqual(tokens.count_json(cp), schema.MAX_TOKENS)

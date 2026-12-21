@@ -5,7 +5,6 @@ import dataclasses
 import json
 import os
 import re
-import tempfile
 import time
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -62,8 +61,9 @@ def sessions(cwd: Optional[str], harness: Optional[str] = None, limit: int = 20,
         mods = list(adapters.ADAPTERS.values())
     wheres: List[Optional[str]] = [None]
     if cwd is not None:
+        # a harness may have stored the project under a symlink's own spelling or its target's
         root = repo_root(cwd)
-        wheres = [os.path.realpath(cwd)] + ([root] if root and root != os.path.realpath(cwd) else [])
+        wheres = list(dict.fromkeys([os.path.abspath(cwd), os.path.realpath(cwd)] + ([root] if root else [])))
     seen = set()
     out: List[Ref] = []
     for mod in mods:
@@ -219,6 +219,7 @@ def write_atomic(path: str, text: str, only_if_changed: bool = False) -> bool:
                     return False
         except OSError:
             pass
+    import tempfile   # not at the top: status never writes, and tempfile costs 5 ms to import
     folder, name = os.path.split(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".%s." % name, suffix=".tmp")   # O_EXCL, unpredictable name
     try:

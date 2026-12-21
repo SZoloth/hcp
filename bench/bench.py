@@ -1,6 +1,6 @@
 """Latency of hcp on synthetic Claude Code transcripts of 1, 10 and 50 MB.
 
-Usage: python3 bench/bench.py [--sizes 1,10,50] [--runs 7] [--json]
+Usage: python3 bench/bench.py [--sizes 1,10,50] [--runs 7] [--json] [--breakdown] [--src DIR]
 
 Three transcript profiles, each written once per size into a temp store:
   long      a realistic loop of turns: a user ask, an assistant reply, a shell call with a
@@ -16,6 +16,18 @@ For each it reports, as median [min-max] over --runs:
   cli_status_ms   wall clock of `python3 -m hcp status --json` (includes interpreter start)
   cli_cp_ms       wall clock of `python3 -m hcp checkpoint claude_code`
   scanned_mb      bytes the checkpoint scan read
+
+--breakdown adds, for the first size's `long` profile, where a checkpoint and a cold `hcp status`
+spend their time:
+  scan_ms         adapter load (the transcript read)
+  git_ms          gitinfo.snapshot of the working directory
+  build_fit_ms    envelope.build with the git snapshot held fixed (assemble, scrub, fit)
+  fit_ms          the share of build_fit_ms spent in the token-budget fit alone
+  python_ms       `python3 -c pass`, the floor for any CLI
+  import_ms       `python3 -c "import hcp.cli"` (interpreter start included)
+  cli_status_ms   a cold `python3 -m hcp status --json`, one fresh process per run
+
+--src DIR measures the hcp package under DIR instead of this checkout's src (for before/after runs).
 """
 from __future__ import annotations
 
@@ -30,9 +42,12 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "src"))
+SRC = os.path.join(ROOT, "src")
+if "--src" in sys.argv:
+    SRC = os.path.abspath(sys.argv[sys.argv.index("--src") + 1])
+sys.path.insert(0, SRC)
 
-from hcp import envelope  # noqa: E402
+from hcp import envelope, gitinfo  # noqa: E402
 from hcp.adapters import claude_code  # noqa: E402
 
 CWD = ""  # set in main(): a real git repo in the temp dir, so git and path work are measured as in use
@@ -131,11 +146,40 @@ def cli(env: dict, args: list):
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def breakdown(ref, env: dict, runs: int) -> dict:
+    """Per-step medians (ms) for one transcript: where an in-process checkpoint and a cold `hcp status` go."""
+    scan, sess = timed(lambda: claude_code.load(ref), runs)
+    git, snap = timed(lambda: gitinfo.snapshot(CWD), runs)
+    spent = []
+    real_fit, real_snapshot = envelope._fit, gitinfo.snapshot
+
+    def timed_fit(cp, max_tokens):
+        t = time.perf_counter()
+        try:
+            return real_fit(cp, max_tokens)
+        finally:
+            spent.append((time.perf_counter() - t) * 1000)
+
+    envelope._fit, gitinfo.snapshot = timed_fit, lambda cwd: {k: (list(v) if isinstance(v, list) else v) for k, v in snap.items()}
+    try:
+        build, _ = timed(lambda: envelope.build(sess, CWD), runs)
+    finally:
+        envelope._fit, gitinfo.snapshot = real_fit, real_snapshot
+    run = lambda *argv: timed(lambda: subprocess.run([sys.executable] + list(argv), env=env, cwd=CWD,  # noqa: E731
+                                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), runs)[0]
+    return {"scan_ms": summary(scan), "git_ms": summary(git), "build_fit_ms": summary(build), "fit_ms": summary(spent),
+            "checkpoint_ms": summary([x + y + z for x, y, z in zip(scan, git, build)]),
+            "python_ms": summary(run("-c", "pass")), "import_ms": summary(run("-c", "import hcp.cli")),
+            "cli_status_ms": summary(run("-m", "hcp", "status", "--json", "--cwd", CWD))}
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="hcp latency benchmark")
     p.add_argument("--sizes", default="1,10,50")
     p.add_argument("--runs", type=int, default=7)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--breakdown", action="store_true", help="also time each step of a checkpoint and a cold `hcp status`")
+    p.add_argument("--src", metavar="DIR", help="measure the hcp package under DIR instead of this checkout's src")
     a = p.parse_args()
     global CWD
     rows = []
@@ -148,7 +192,8 @@ def main() -> int:
         os.makedirs(proj)
         os.environ.update({"HOME": tmp, "CLAUDE_CONFIG_DIR": cfg, "CODEX_HOME": os.path.join(tmp, ".codex"),
                            "GEMINI_CLI_HOME": tmp, "OPENCODE_DATA_DIR": os.path.join(tmp, "oc")})
-        env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src"))
+        env = dict(os.environ, PYTHONPATH=SRC)
+        steps = None
         for size_mb in [int(s) for s in a.sizes.split(",")]:
             for profile in ("long", "bloated", "sparse"):
                 path = os.path.join(proj, SID + ".jsonl")
@@ -164,9 +209,14 @@ def main() -> int:
                              "scanned_mb": round(sess.bytes_scanned / MB, 2), "events": len(sess.events),
                              "status_ms": summary(st), "checkpoint_ms": summary(cps),
                              "cli_status_ms": summary(cli_st), "cli_cp_ms": summary(cli_cp)})
+                if a.breakdown and steps is None and profile == "long":
+                    steps = breakdown(ref, env, max(a.runs, 15))
                 os.remove(path)
     if a.json:
-        print(json.dumps({"python": sys.version.split()[0], "runs": a.runs, "rows": rows}, indent=2))
+        doc = {"python": sys.version.split()[0], "runs": a.runs, "rows": rows}
+        if steps:
+            doc["breakdown"] = steps
+        print(json.dumps(doc, indent=2))
         return 0
     fmt = "{:>5} {:8} {:>8} {:>8}  {:>22} {:>22} {:>22} {:>22}"
     print("python %s, %d runs, median [min-max] ms" % (sys.version.split()[0], a.runs))
@@ -175,6 +225,14 @@ def main() -> int:
         cell = lambda s: "%.1f [%.1f-%.1f]" % (s["median"], s["min"], s["max"])
         print(fmt.format(r["size_mb"], r["profile"], r["scanned_mb"], r["events"], cell(r["status_ms"]),
                          cell(r["checkpoint_ms"]), cell(r["cli_status_ms"]), cell(r["cli_cp_ms"])))
+    if steps:
+        print("\nbreakdown, first size, long profile, median [min-max] ms over %d runs" % max(a.runs, 15))
+        for key, label in (("scan_ms", "transcript scan"), ("git_ms", "git snapshot"), ("build_fit_ms", "envelope build + fit (git held fixed)"),
+                           ("fit_ms", "  of which the token-budget fit"), ("checkpoint_ms", "checkpoint, in-process (scan + git + build)"),
+                           ("python_ms", "python3 -c pass"), ("import_ms", "python3 -c 'import hcp.cli'"),
+                           ("cli_status_ms", "cold `hcp status --json`")):
+            s = steps[key]
+            print("  %-46s %6.1f [%.1f-%.1f]" % (label, s["median"], s["min"], s["max"]))
     return 0
 
 

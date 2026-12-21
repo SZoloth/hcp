@@ -7,11 +7,9 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Tuple
-from urllib.parse import quote
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, error_line, iso_ms,
@@ -101,8 +99,19 @@ def _dict(v: object) -> dict:
     return v if isinstance(v, dict) else {}
 
 
+def _store_errors() -> tuple:
+    """What a read of a store can raise. sqlite3 loads only once a database is in play."""
+    try:
+        import sqlite3
+    except ImportError:
+        return (OSError,) + HOSTILE
+    return (sqlite3.Error, OSError) + HOSTILE
+
+
 class _Db:
     def __init__(self, path: str):
+        import sqlite3
+        from urllib.parse import quote
         self.path = path
         self.conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True, timeout=1.0)
         self.conn.text_factory = lambda b: b.decode("utf-8", errors="replace")
@@ -433,7 +442,7 @@ def _sql_sessions(cwd: Optional[str], limit: int, sid: Optional[str] = None) -> 
     try:
         with closing(_Db(_db_path())) as db:
             refs = [r for s in db.schemas for r in db.sessions(s, wanted, limit, sid)]
-    except (sqlite3.Error, OSError) + HOSTILE:
+    except _store_errors():
         return []
     refs.sort(key=lambda r: r.mtime, reverse=True)
     return refs[:limit]
@@ -465,7 +474,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             if schema is None:
                 return Session(ref=ref)
             return _run(ref, _SqlStore(db, schema), want)
-    except (sqlite3.Error, OSError) + HOSTILE:
+    except _store_errors():
         return Session(ref=ref)
 
 

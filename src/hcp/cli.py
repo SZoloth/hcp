@@ -4,14 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
-import subprocess
 import sys
 import time
 from typing import List, Optional
 
-from hcp import __version__, adapters, core, envelope, handoff, schema, tokens, validate, watch
-from hcp.adapters import generic
+from hcp import __version__, adapters, core, schema
 from hcp.model import CRITICAL_PCT, WARN_PCT
 from hcp.scrub import Scrubber
 
@@ -51,7 +48,32 @@ class UsageError(Exception):
     pass
 
 
+def _columns() -> int:
+    """The terminal width the way `shutil.get_terminal_size` finds it, without importing shutil (3 ms)."""
+    try:
+        columns = int(os.environ["COLUMNS"])
+    except (KeyError, ValueError):
+        columns = 0
+    if columns <= 0:
+        try:
+            columns = os.get_terminal_size(sys.__stdout__.fileno()).columns
+        except (AttributeError, ValueError, OSError):
+            columns = 0
+    return columns if columns > 0 else 80
+
+
+class _Formatter(argparse.HelpFormatter):
+    """argparse builds a formatter for every argument it checks; without a width it imports shutil to ask."""
+
+    def __init__(self, prog, indent_increment=2, max_help_position=24, width=None):
+        super().__init__(prog, indent_increment, max_help_position, _columns() - 2 if width is None else width)
+
+
 class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("formatter_class", _Formatter)
+        super().__init__(*args, **kwargs)
+
     def error(self, message):
         sys.stderr.write("%s\nhcp: %s\nRun '%s --help' for usage.\n" % (self.format_usage().rstrip(), message, self.prog))
         raise SystemExit(2)
@@ -134,7 +156,10 @@ def _err(text: str) -> None:
 
 
 def _cwd(a: argparse.Namespace) -> str:
-    cwd = os.path.realpath(os.path.expanduser(a.cwd)) if a.cwd else os.path.realpath(os.getcwd())
+    """The project directory as an absolute path, symlinks left in. A harness may have stored the session
+    under the spelling the user typed; discovery matches that and the resolved path."""
+    raw = os.path.expanduser(a.cwd) if a.cwd else os.getcwd()
+    cwd = os.path.realpath(raw) if ".." in raw.split(os.sep) else os.path.abspath(raw)   # `link/..` means the target's parent
     if not os.path.isdir(cwd):
         raise UsageError("--cwd %s is not a directory" % a.cwd)
     return cwd
@@ -205,18 +230,20 @@ def _find_session(source: Optional[str], cwd: str):
             what = "%s session for %s" % (source, cwd) if adapters.get(source) else "session with id %s" % source
             raise NoSession("no %s; run 'hcp status --all' to list sessions" % what)
         _err("hcp: no session found for %s; emitting a git-only checkpoint" % cwd)
-        return None, cwd
+        return None, os.path.realpath(cwd)
     session = adapters.get(ref.harness).load(ref)
     session.signals = core.live_signals(session.signals, ref.mtime, time.time())   # same expiry rule as status
-    return session, (ref.cwd if ref.cwd and os.path.isdir(ref.cwd) else cwd)
+    return session, (ref.cwd if ref.cwd and os.path.isdir(ref.cwd) else os.path.realpath(cwd))
 
 
 def _checkpoint(a: argparse.Namespace, source: Optional[str], cwd: str, transcript: Optional[str] = None) -> dict:
+    from hcp import envelope
+    from hcp.adapters import generic
     max_tokens = a.max_tokens
     if transcript:
         if not os.path.isfile(transcript):
             raise UsageError("--transcript %s is not a file" % transcript)
-        session, where = generic.load_file(transcript), cwd
+        session, where = generic.load_file(transcript), os.path.realpath(cwd)
     else:
         session, where = _find_session(source, cwd)
     try:
@@ -228,6 +255,7 @@ def _checkpoint(a: argparse.Namespace, source: Optional[str], cwd: str, transcri
 
 
 def cmd_checkpoint(a: argparse.Namespace) -> int:
+    from hcp import envelope, tokens
     _budget(a.max_tokens)
     _thresholds(a)
     if a.transcript and a.source:
@@ -243,6 +271,8 @@ def cmd_checkpoint(a: argparse.Namespace) -> int:
 
 
 def _copy(text: str) -> bool:
+    import shutil
+    import subprocess
     for argv in CLIPBOARDS:
         exe = shutil.which(argv[0])
         if exe:
@@ -275,6 +305,7 @@ def _check_source(source: str, from_session: str, cwd: str) -> None:
 
 
 def cmd_handoff(a: argparse.Namespace) -> int:
+    from hcp import handoff, tokens
     _budget(a.max_tokens)
     target = handoff.target_name(a.target)
     if target is None:
@@ -307,6 +338,7 @@ def cmd_handoff(a: argparse.Namespace) -> int:
 
 
 def cmd_watch(a: argparse.Namespace) -> int:
+    from hcp import watch
     _thresholds(a)
     if a.interval <= 0:
         raise UsageError("--interval must be greater than 0")
@@ -334,6 +366,7 @@ def _read_stdin() -> Optional[bytes]:
 
 
 def cmd_inspect(a: argparse.Namespace) -> int:
+    from hcp import tokens, validate
     if a.file == "-":
         raw = _read_stdin()
         if raw is None:
