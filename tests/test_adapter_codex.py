@@ -295,6 +295,23 @@ class LoadTests(Base):
         js = "const f = 'a.py';\ntext(await tools.exec_command({cmd: `python ${f}`}))"
         self.assertEqual(self.exec_commands(js, self.exec_output("e1", 0, "x")), [])
 
+    def test_a_boolean_exit_code_is_unknown_and_never_hides_a_real_one(self):
+        p = self.write()
+        r = self.rec()
+        results = ({"output": "fine", "exit_code": True}, {"output": "fine", "exit_code": False},
+                   {"output": "boom\n", "exit_code": False, "metadata": {"exit_code": 2}})
+        for n, body in enumerate(results):
+            fx.append(p, r.call("shell", {"command": ["job%d" % n]}, "j%d" % n), r.output("j%d" % n, json.dumps(body)))
+        cmds = self.kinds(self.load(), "command")[-3:]
+        self.assertEqual([(c.text, c.ok) for c in cmds], [("job0", None), ("job1", None), ("job2", False)])
+
+    def test_a_boolean_context_window_is_not_a_window(self):
+        p = self.write()
+        rec = self.rec().tokens(136_000, 10.0)
+        rec["payload"]["info"]["model_context_window"] = True
+        fx.append(p, rec)
+        self.assertEqual(self.load().signals.context_window, 272_000)
+
     def test_exec_without_an_exit_code_has_unknown_outcome(self):
         js = "text((await tools.exec_command({cmd:`ls`})).output)"
         out = self.exec_output("e1", tail="README.md\nsrc")

@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, text_of,
-                                  user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, real_int,
+                                  text_of, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "opencode"
@@ -337,8 +337,8 @@ class _Scan:
             cmd = inp.get("command")
             if not isinstance(cmd, str):
                 return
-            code = _dict(state.get("metadata")).get("exit")
-            if status == "error" or (status == "completed" and isinstance(code, int) and code != 0):
+            code = real_int(_dict(state.get("metadata")).get("exit"))
+            if status == "error" or (status == "completed" and code not in (None, 0)):
                 ok = False
             else:
                 ok = True if status == "completed" else None

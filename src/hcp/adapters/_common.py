@@ -55,22 +55,38 @@ _NOISE_LINE = re.compile(r"^(?:Exit code:? -?\d+|Wall time|Process exited|[.sxFE
 ERROR_SCAN = 4096    # characters read from each end of a long output
 
 
+_FAILURE_HEADING = re.compile(r"^\s*\d+\)\s+\S")
+
+
 def error_line(text: object, limit: int = 160) -> str:
     """The most informative line of a failed tool's output, folded to `limit`; "" when it holds none.
 
     A tool's own failure marker wins ("E   AssertionError: ...", "FAILED tests/x.py::t", "error[E0308]:",
-    "fatal: ..."), then the first line with an error word, then the first line that is not noise.
+    "fatal: ..."), then the first line with an error word, then the first line that is not noise. When the
+    chosen line is indented under a numbered failure heading ("1) [webkit] › spec.ts:42 › applies coupon"),
+    the heading comes with it, because it says which test and project failed.
     """
     s = str(text or "")
     if len(s) > 2 * ERROR_SCAN:
         s = s[:ERROR_SCAN] + "\n" + s[-ERROR_SCAN:]
-    lines = [ln.strip() for ln in s.splitlines()]
-    lines = [ln for ln in lines if ln and not _NOISE_LINE.match(ln)]
+    raw = [ln.rstrip() for ln in s.splitlines()]
+    kept = [(i, ln.strip()) for i, ln in enumerate(raw) if ln.strip() and not _NOISE_LINE.match(ln.strip())]
     for pattern in (_ERROR_MARK, _ERROR_WORD):
-        for ln in lines:
+        for n, (i, ln) in enumerate(kept):
             if pattern.search(ln):
-                return fold(ln, limit)
-    return fold(lines[0], limit) if lines else ""
+                return fold(_with_heading(raw, kept, n, i, ln), limit)
+    return fold(kept[0][1], limit) if kept else ""
+
+
+def _with_heading(raw: List[str], kept: List[Tuple[int, str]], n: int, i: int, line: str) -> str:
+    """`line` (kept[n], at raw[i]) prefixed with the numbered failure heading just above it, when it has one."""
+    if n == 0:
+        return line
+    j, heading = kept[n - 1]
+    indent = len(raw[i]) - len(raw[i].lstrip())
+    if _FAILURE_HEADING.match(raw[j]) and indent > len(raw[j]) - len(raw[j].lstrip()):
+        return heading + " " + line
+    return line
 
 
 def first_line(text: object, limit: int = 160) -> str:
@@ -83,6 +99,11 @@ def first_line(text: object, limit: int = 160) -> str:
 def as_int(v: object) -> int:
     """`v` when it is a real integer (not a bool), else 0."""
     return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+def real_int(v: object) -> Optional[int]:
+    """`v` when it is a real integer (JSON `true` and `false` are not), else None: an unknown value."""
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def context_window_override() -> Optional[int]:
@@ -161,16 +182,12 @@ def session_files(directory: str, suffixes: Tuple[str, ...] = (".jsonl",), prefi
     return out
 
 
-def head_goal(path: str, user_of: Callable[[dict], str], marker: bytes = b"") -> str:
-    """The first human ask in the first tail.HEAD_BYTES of a JSONL transcript, "" when there is none.
+WIDE_HEAD_BYTES = 512 << 10    # the retry read when the first HEAD_BYTES hold no human ask
 
-    The reverse scan keeps only the newest asks and can run out of budget long before the start of
-    a large file, so the session's original goal is read from the head instead. `user_of` maps one
-    record to its cleaned user text ("" for any other record); `marker` skips lines that lack it.
-    """
-    data = tail.head(path)
+
+def _first_ask(data: bytes, full: bool, user_of: Callable[[dict], str], marker: bytes) -> str:
     lines = data.split(b"\n")
-    if len(data) >= tail.HEAD_BYTES:
+    if full:
         lines.pop()   # the last line is cut by the head read
     for line in lines:
         if not line.strip() or (marker and marker not in line):
@@ -183,5 +200,24 @@ def head_goal(path: str, user_of: Callable[[dict], str], marker: bytes = b"") ->
         except HOSTILE:
             continue
         if text:
+            return text
+    return ""
+
+
+def head_goal(path: str, user_of: Callable[[dict], str], marker: bytes = b"") -> str:
+    """The first human ask at the head of a JSONL transcript, "" when there is none.
+
+    The reverse scan keeps only the newest asks and can run out of budget long before the start of
+    a large file, so the session's original goal is read from the head instead. It is nearly always in
+    the first tail.HEAD_BYTES. An interactive Codex rollout puts session metadata, project instructions
+    and environment records first, so when that read is full and holds no ask, one bounded read of
+    WIDE_HEAD_BYTES follows. `user_of` maps one record to its cleaned user text ("" for any other
+    record); `marker` skips lines that lack it.
+    """
+    for size in (tail.HEAD_BYTES, WIDE_HEAD_BYTES):
+        data = tail.head(path, size)
+        full = len(data) >= size
+        text = _first_ask(data, full, user_of, marker)
+        if text or not full:
             return text
     return ""

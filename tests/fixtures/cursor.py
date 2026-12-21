@@ -243,15 +243,16 @@ def write_session(home, cwd: str, *, session_id: str, context_pct: float = 40.0,
 
 
 def write_turns(home: Path, cwd: str, session_id: str, turns: list, mtime: float, *,
-                context_pct: Optional[float] = None) -> Path:
+                context_pct: Optional[float] = None, layout: str = "headers") -> Path:
     """Render `turns` in order into one chat the adapter reads back.
 
     Turns: {"user": str}, {"assistant": str}, {"cmd": str, "ok": bool, "output": str}, {"edit": path},
     {"error": str}, {"pad": n} (about n bytes of successful tool traffic, written as 512 KiB rows one at a
-    time). `context_pct` records the chat's context use as the composer row's `tokenCount`.
+    time). `context_pct` records the chat's context use as the composer row's `tokenCount`. `layout` is as in
+    `write_session`.
     """
     extra = {}
     if context_pct is not None:
         used = _usage(context_pct)
         extra = {"tokenCount": {"inputTokens": used - 300, "outputTokens": 300}}
-    return _write(home, cwd, session_id, _render(turns), mtime=mtime, composer_extra=extra)
+    return _write(home, cwd, session_id, _render(turns), mtime=mtime, composer_extra=extra, layout=layout)

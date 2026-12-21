@@ -478,6 +478,15 @@ class SchemaV2Shapes(OpenCodeCase):
         self.assertEqual([(c.text, c.ok, c.detail) for c in cmds[-2:]], [
             ("make all", False, "make: *** [all] Error 2"), ("git status", True, "")])
 
+    def test_a_boolean_exit_is_not_a_failure_code(self):
+        self.write(schema="v2")
+        ok = [{"type": "text", "text": "done"}]
+        self.add_reply(None, [self.shell("s1", "job one", "completed", ok, True),
+                              self.shell("s2", "job two", "completed", ok, False),
+                              self.shell("s3", "job three", "completed", ok, 1)])
+        cmds = self.kinds(self.load(), "command")[-3:]
+        self.assertEqual([(c.text, c.ok) for c in cmds], [("job one", True), ("job two", True), ("job three", False)])
+
     def test_failed_non_shell_tool_reports_the_block_output(self):
         self.write(schema="v2")
         part = {"type": "tool", "name": "read", "callID": "r1", "state": {

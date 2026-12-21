@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import unittest
 from unittest import mock
 
+from hcp import tail
 from hcp.adapters import _common
 
 
@@ -37,3 +40,75 @@ class ModelWindow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _ask(rec: dict) -> str:
+    return rec["text"] if rec.get("kind") == "ask" else ""
+
+
+class HeadGoal(unittest.TestCase):
+    def transcript(self, preamble_bytes: int, tmp: str) -> str:
+        """session metadata and a big instructions record, then the first human ask, then a second one."""
+        path = os.path.join(tmp, "rollout.jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"kind": "meta", "text": "x" * 1000}) + "\n")
+            for _ in range(preamble_bytes // 4000):
+                f.write(json.dumps({"kind": "context", "text": "y" * 4000}) + "\n")
+            f.write(json.dumps({"kind": "ask", "text": "first real ask"}) + "\n")
+            f.write(json.dumps({"kind": "ask", "text": "second ask"}) + "\n")
+        return path
+
+    def goal(self, preamble_bytes: int) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            return _common.head_goal(self.transcript(preamble_bytes, tmp), _ask)
+
+    def test_an_ask_at_the_start_is_found_with_one_small_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.transcript(8_000, tmp)
+            with mock.patch.object(tail, "head", wraps=tail.head) as head:
+                self.assertEqual(_common.head_goal(path, _ask), "first real ask")
+        self.assertEqual([c.args[1] for c in head.call_args_list], [tail.HEAD_BYTES])
+
+    def test_an_ask_past_the_first_64_kib_is_found_by_the_wider_read(self):
+        self.assertEqual(self.goal(190_000), "first real ask")
+
+    def test_an_ask_past_the_wide_read_is_not_found(self):
+        self.assertEqual(self.goal(_common.WIDE_HEAD_BYTES + 10_000), "")
+
+    def test_a_short_file_without_an_ask_is_read_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.jsonl")
+            with open(path, "w") as f:
+                f.write(json.dumps({"kind": "meta", "text": "x"}) + "\n")
+            with mock.patch.object(tail, "head", wraps=tail.head) as head:
+                self.assertEqual(_common.head_goal(path, _ask), "")
+        self.assertEqual(head.call_count, 1)
+
+    def test_a_first_line_longer_than_the_small_read_does_not_hide_the_ask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.jsonl")
+            with open(path, "w") as f:
+                f.write(json.dumps({"kind": "meta", "text": "x" * 100_000}) + "\n")
+                f.write(json.dumps({"kind": "ask", "text": "after the big record"}) + "\n")
+            self.assertEqual(_common.head_goal(path, _ask), "after the big record")
+
+
+class ErrorLine(unittest.TestCase):
+    def test_a_numbered_failure_heading_stays_with_its_error(self):
+        out = ("  1) [webkit] › checkout.spec.ts:42:5 › applies coupon\n"
+               "    Error: Timed out 5000ms waiting for expect(locator).toHaveText(\"$90.00\")")
+        got = _common.error_line(out)
+        self.assertTrue(got.startswith("1) [webkit] › checkout.spec.ts:42:5 › applies coupon Error: Timed out"), got)
+
+    def test_a_heading_the_error_is_not_indented_under_stays_out(self):
+        self.assertEqual(_common.error_line("1) first run\nError: not nested under it"), "Error: not nested under it")
+
+    def test_a_plain_error_line_is_unchanged(self):
+        self.assertEqual(_common.error_line("building\nerror[E0308]: mismatched types\n  --> src/a.rs"),
+                         "error[E0308]: mismatched types")
+
+
+class ExitCodes(unittest.TestCase):
+    def test_real_int_rejects_booleans_and_non_integers(self):
+        self.assertEqual([_common.real_int(v) for v in (0, 3, -1)], [0, 3, -1])
+        self.assertEqual([_common.real_int(v) for v in (True, False, None, "1", 1.0, [])], [None] * 6)

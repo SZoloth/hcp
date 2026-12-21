@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -331,6 +332,27 @@ class Generations(CursorCase):
         self.assertEqual(len(self.kinds(s, "user")), 3)
         self.assertEqual(s.ref.session_id, SID)
 
+    def long_chunked_chat(self):
+        turns = [{"user": "Port the importer to async"}] + [{"assistant": "step %d" % i} for i in range(230)]
+        turns.append({"user": "newest ask after a long chat"})
+        fx.write_turns(self.home, CWD, SID, turns, mtime=1_767_700_000, layout="chunked")
+
+    def test_a_long_chunked_chat_keeps_its_newest_turns_and_its_goal(self):
+        self.long_chunked_chat()
+        with mock.patch.object(cursor, "MAX_CHUNKS", 2):
+            s = self.load(want={"user": 6, "assistant": 3})
+        self.assertEqual(self.kinds(s, "user")[-1].text, "newest ask after a long chat")
+        self.assertEqual([e.text for e in self.kinds(s, "assistant")], ["step 227", "step 228", "step 229"])
+        self.assertEqual(s.goal, "Port the importer to async")
+        self.assertTrue(s.truncated)
+
+    def test_chunks_that_all_fit_are_not_truncated(self):
+        self.long_chunked_chat()
+        s = self.load(want={"user": 6, "assistant": 3})
+        self.assertEqual(len(self.kinds(s, "user")), 2)
+        self.assertFalse(s.truncated)
+        self.assertEqual(s.goal, "Port the importer to async")
+
     def test_chunk_count_is_bounded(self):
         self.write(layout="chunked", pad_bytes=60 * fx.PAD_ROW)
         with mock.patch.object(cursor, "MAX_CHUNKS", 1):
@@ -632,6 +654,31 @@ class Load(CursorCase):
                                                           ("stop", False)])
         self.assertEqual(last[2].detail, "boom")
 
+    def test_a_boolean_exit_code_is_unknown_not_0_or_1(self):
+        self.write()
+        for n, value in enumerate((True, False)):
+            self.append(fx._tool(fx.SHELL, "b%d" % n, "running", {"command": "job%d" % n}, {"exitCodeV2": value}),
+                        bid="zzb%d" % n)
+        self.append(fx._tool(fx.SHELL, "b2", "running", {"command": "job2"}, {"exitCodeV2": True, "exit_code": 3}),
+                    bid="zzb2")
+        last = self.kinds(self.load(), "command")[-3:]
+        self.assertEqual([(c.text, c.ok) for c in last], [("job0", None), ("job1", None), ("job2", False)])
+
+    def test_failed_command_detail_is_the_error_line_not_the_first_line(self):
+        self.write()
+        out = "> app@1.0 build\n> tsc -p .\nsrc/a.ts(3,1): error TS2304: Cannot find name 'x'.\n"
+        self.append(fx._tool(fx.SHELL, "d1", "completed", {"command": "npm run build"}, {"output": out, "exitCodeV2": 2}))
+        self.assertEqual(self.kinds(self.load(), "command")[-1].detail, "src/a.ts(3,1): error TS2304: Cannot find name 'x'.")
+
+    def test_error_detail_is_built_only_for_events_the_slice_keeps(self):
+        self.write()
+        for n in range(4):
+            self.append(fx._tool(fx.SHELL, "w%d" % n, "error", {"command": "make %d" % n}, "", "boom %d" % n), bid="zzw%d" % n)
+        with mock.patch.object(cursor, "error_line", wraps=cursor.error_line) as spy:
+            s = self.load(want={"command": 2})
+        self.assertEqual([c.detail for c in self.kinds(s, "command")], ["boom 2", "boom 3"])
+        self.assertEqual(spy.call_count, 2)
+
     def test_edit_tools_and_paths(self):
         self.write()
         patch = "*** Begin Patch\n*** Update File: src/a.py\n@@\n-x\n+y\n*** Add File: src/b.py\n+z\n*** End Patch"
@@ -699,6 +746,30 @@ class Load(CursorCase):
         s = self.load(want={"user": 1, "assistant": 1})
         self.assertEqual([e.text for e in self.kinds(s, "user")], ["keep going 29"])
         self.assertEqual(s.goal, "Port the importer to async")
+
+    def test_model_falls_back_to_the_composer_when_no_bubble_names_one(self):
+        fx.write_turns(self.home, CWD, SID, [{"user": "just a question"}], mtime=1_767_700_000)
+        self.assertEqual(self.load().model, fx.MODEL)
+
+    def test_assistant_events_carry_the_unfolded_text(self):
+        long = "Checked the importer. " + "It reads rows one at a time. " * 30 + "The last step is verifying the output."
+        fx.write_turns(self.home, CWD, SID, [{"user": "go"}, {"assistant": long}], mtime=1_767_700_000)
+        ev = self.kinds(self.load(), "assistant")[-1]
+        self.assertTrue(ev.text.endswith("…"))
+        self.assertLess(len(ev.text), 300)
+        self.assertEqual(ev.detail, long)
+
+    def test_inline_chats_and_empty_key_lists_query_no_bubble_rows(self):
+        self.write(layout="inline")
+        with mock.patch.object(cursor._Db, "kv", autospec=True, side_effect=cursor._Db.kv) as kv:
+            s = self.load()
+        self.assertEqual(len(self.kinds(s, "user")), 3)
+        self.assertEqual([c for c in kv.call_args_list if c.args[1] and c.args[1][0].startswith("bubbleId:")], [])
+        with closing(cursor._Db(str(fx.global_db(self.home)))) as db:
+            statements = []
+            db.conn.set_trace_callback(statements.append)
+            self.assertEqual(db.bubbles(SID, []), {})
+        self.assertEqual(statements, [])
 
     def test_goal_needs_the_user_kind(self):
         self.write()

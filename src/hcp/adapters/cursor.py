@@ -21,8 +21,8 @@ change is a local edit.
 primary-key lookup (`key IN (...)`) or a key range (`key >= 'p:' AND key < 'p;'`) with a length bound.
 
 Chat turn order comes in three generations, all read: `fullConversationHeadersOnly` in the composer row;
-chunked `composerConvHeaders:<id>:000000...` rows when that list is empty (newer builds); and bubbles inline
-in `conversation` (oldest builds).
+chunked `composerConvHeaders:<id>:000000...` rows when that list is empty (newer builds; the newest MAX_CHUNKS
+rows are read, and the oldest one apart for the goal); and bubbles inline in `conversation` (oldest builds).
 
 Launch and resume use the Cursor CLI (`cursor-agent`). The desktop IDE has no flag that takes a prompt
 (`cursor <dir>` only opens a folder), so a handoff into the IDE is a paste of the resume prompt.
@@ -39,8 +39,9 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, first_line, iso_ms, known_window, user_text
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
+from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, real_int, user_text
+from hcp.model import (Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home,
+                       safe_id)
 
 NAME = "cursor"
 LABEL = "Cursor"
@@ -163,6 +164,12 @@ def _headers(listed: object) -> List[str]:
     """Bubble ids of a header list (`[{bubbleId, type}]`), oldest first."""
     return [h["bubbleId"] for h in listed if isinstance(h, dict) and isinstance(h.get("bubbleId"), str)] \
         if isinstance(listed, list) else []
+
+
+def _chunk_ids(raw: object) -> List[str]:
+    """Bubble ids of one `composerConvHeaders` row: a bare header list or {"headers": [...]}."""
+    chunk = _json(raw)
+    return _headers(chunk.get("headers") if isinstance(chunk, dict) else chunk)
 
 
 def _inline(composer: dict) -> Tuple[List[str], Dict[str, dict]]:
@@ -334,22 +341,32 @@ class _Db:
                 out[str(key)] = data
         return out
 
-    def key_range(self, prefix: str, cap: int, limit: int) -> List[Tuple[str, object]]:
-        """(key, value) rows whose key starts with `prefix`, key ascending, as a key range on the primary key
-        (never LIKE, which would scan the whole table). Values over `cap` bytes are not read."""
+    def key_range(self, prefix: str, cap: int, limit: int, newest: bool = False) -> List[Tuple[str, object]]:
+        """(key, value) rows whose key starts with `prefix`, key ascending (descending when `newest`), as a key
+        range on the primary key (never LIKE, which would scan the whole table). Values over `cap` bytes are
+        not read."""
         upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
-        sql = "SELECT key, value FROM %s WHERE key >= ? AND key < ? AND length(value) <= ? ORDER BY key LIMIT ?" % KV_TABLE
+        sql = "SELECT key, value FROM %s WHERE key >= ? AND key < ? AND length(value) <= ? ORDER BY key %s LIMIT ?" % (
+            KV_TABLE, "DESC" if newest else "")
         rows = self.conn.execute(sql, (prefix, upper, cap, limit)).fetchall()
         self.bytes += sum(_size(v) for _, v in rows)
         return [(str(k), v) for k, v in rows]
 
-    def chunk_headers(self, sid: str) -> List[str]:
-        """Bubble ids from the chunked `composerConvHeaders:<id>:000000...` rows, oldest first."""
+    def chunk_headers(self, sid: str) -> Tuple[List[str], Optional[List[str]]]:
+        """(bubble ids oldest first, ids of the oldest chunk) from the chunked `composerConvHeaders:<id>:000000...`
+        rows. A long chat's recent turns are the ones a handoff needs, so the ids come from the newest MAX_CHUNKS
+        rows. The oldest chunk is None when every row was read, and otherwise it is read apart for the chat's goal."""
+        prefix = HEADER_CHUNKS % sid
+        rows = self.key_range(prefix, MAX_INDEX_ROW, MAX_CHUNKS, newest=True)
+        first: Optional[List[str]] = None
+        if len(rows) >= MAX_CHUNKS:
+            oldest = self.key_range(prefix, MAX_INDEX_ROW, 1)
+            if oldest and oldest[0][0] != rows[-1][0]:
+                first = _chunk_ids(oldest[0][1])
         out: List[str] = []
-        for _, raw in self.key_range(HEADER_CHUNKS % sid, MAX_INDEX_ROW, MAX_CHUNKS):
-            chunk = _json(raw)
-            out += _headers(chunk.get("headers") if isinstance(chunk, dict) else chunk)
-        return out
+        for _, raw in reversed(rows):
+            out += _chunk_ids(raw)
+        return out, first
 
     def has_chunks(self, sid: str) -> bool:
         prefix = HEADER_CHUNKS % sid
@@ -362,6 +379,8 @@ class _Db:
         return {k[len(COMPOSER_KEY):]: v for k, v in rows.items()}
 
     def bubbles(self, sid: str, ids: List[str]) -> Dict[str, dict]:
+        if not ids:
+            return {}
         prefix = BUBBLE_KEY % (sid, "")
         return {k[len(prefix):]: v for k, v in self.kv([prefix + i for i in ids], MAX_ROW).items()}
 
@@ -467,11 +486,26 @@ def _candidates(gdb: _Db, wanted: Optional[List[str]]) -> Dict[str, Candidate]:
     return found
 
 
-def _turns(db: _Db, sid: str, composer: dict) -> Tuple[List[str], Dict[str, dict]]:
-    """Bubble ids oldest first and any bubbles stored inline, from whichever generation the chat uses."""
-    order = _headers(composer.get("fullConversationHeadersOnly")) or db.chunk_headers(sid)
+class _Turns(NamedTuple):
+    order: List[str]              # bubble ids, oldest first
+    inline: Dict[str, dict]       # bubbles stored in the composer row itself
+    head: List[str]               # the ids the first ask is looked for in
+    skipped: bool                 # header chunks older than `order` were left unread
+
+
+def _turns(db: _Db, sid: str, composer: dict) -> _Turns:
+    """The turn order and any inline bubbles, from whichever generation the chat uses."""
+    order, first = _headers(composer.get("fullConversationHeadersOnly")), None
+    if not order:
+        order, first = db.chunk_headers(sid)
     inline_order, inline = _inline(composer)
-    return order or inline_order, inline
+    order = order or inline_order
+    return _Turns(order, inline, order if first is None else first, first is not None)
+
+
+def _fetch(db: _Db, sid: str, ids: List[str], inline: Dict[str, dict]) -> Dict[str, dict]:
+    """The stored bubbles among `ids`; the ones the composer row already holds are not queried."""
+    return db.bubbles(sid, [i for i in ids if i not in inline])
 
 
 def _has_conversation(db: _Db, sid: str, composer: dict) -> bool:
@@ -582,7 +616,7 @@ class _Scan:
         if isinstance(b.get("toolFormerData"), dict):
             self._tool(b["toolFormerData"])
         if not err and not b.get("isThought"):
-            self.col.add(Event("assistant", fold(_text(b), 280)))
+            self.col.add(assistant_event(_text(b)))
 
     def _error(self, message: str, probe: str) -> None:
         self.col.add(Event("error", fold(message, 200)))
@@ -593,26 +627,32 @@ class _Scan:
         name = str(tool.get("name") or "").lower()
         status = str(tool.get("status") or "").lower()
         args, res = _args(tool), _result(tool)
-        detail = ""
-        for source in (tool.get("error"), *(res.get(k) for k in DETAIL_KEYS)):
-            detail = first_line(source) if isinstance(source, str) else ""
-            if detail:
-                break
         if name in SHELL_TOOLS:
             cmd = next((args[k] for k in ARG_COMMAND_KEYS if isinstance(args.get(k), str)), None)
             if cmd is None:
                 return
-            code = next((as_int(res[k]) for k in EXIT_KEYS if isinstance(res.get(k), int)), None)
+            code = next((c for c in map(real_int, (res.get(k) for k in EXIT_KEYS)) if c is not None), None)
             if status in NOT_APPLIED or (code is not None and code != 0):
                 ok: Optional[bool] = False
             else:
                 ok = True if status in DONE or code == 0 else None
-            self.col.add(Event("command", fold(cmd, 200), ok, detail if ok is False else ""))
+            detail = _detail(tool, res) if ok is False and self.col.wants("command") else ""
+            self.col.add(Event("command", fold(cmd, 200), ok, detail))
         elif status in FAILED:
+            detail = _detail(tool, res) if self.col.wants("error") else ""
             self.col.add(Event("error", fold("%s: %s" % (name, detail) if detail else name, 200)))
         elif name in EDIT_TOOLS and status not in NOT_APPLIED:
             for p in reversed(_edit_paths(args)):     # newest first, like the scan
                 self.col.add(Event("edit", p))
+
+
+def _detail(tool: dict, res: dict) -> str:
+    """The most informative line of a failed tool's own error or output, "" when it has none."""
+    for source in (tool.get("error"), *(res.get(k) for k in DETAIL_KEYS)):
+        detail = error_line(source) if isinstance(source, str) else ""
+        if detail:
+            return detail
+    return ""
 
 
 def _chat_context(composer: dict) -> Optional[int]:
@@ -636,7 +676,7 @@ def _goal(db: _Db, sid: str, order: List[str], inline: Dict[str, dict]) -> str:
         chunk = order[i:min(i + size, stop)]
         i += len(chunk)
         size *= 2
-        rows = db.bubbles(sid, chunk)
+        rows = _fetch(db, sid, chunk, inline)
         for bid in chunk:
             b = rows.get(bid) or inline.get(bid)
             if not isinstance(b, dict) or b.get("type") != USER:
@@ -652,7 +692,8 @@ def _goal(db: _Db, sid: str, order: List[str], inline: Dict[str, dict]) -> str:
 
 def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -> Session:
     scan = _Scan(want, composer)
-    order, inline = _turns(db, ref.session_id, composer)
+    turns = _turns(db, ref.session_id, composer)
+    order, inline = turns.order, turns.inline
     limit = MAX_BUBBLES if scan.col.want else SIGNAL_BUBBLES
     newest = order[::-1]
     broke = spent = False
@@ -661,7 +702,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
         chunk = newest[i:min(i + size, stop)]
         i += len(chunk)
         size = min(size * 2, BATCH)
-        rows = db.bubbles(ref.session_id, chunk)
+        rows = _fetch(db, ref.session_id, chunk, inline)
         for bid in chunk:
             b = rows.get(bid) or inline.get(bid)
             if b is None:
@@ -679,20 +720,21 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
             spent = True
             break
     ctx = scan.ctx if scan.ctx is not None else scan.chat_ctx
-    goal = _goal(db, ref.session_id, order, inline) if scan.col.want.get("user") else ""
+    model = scan.model or _model({}, composer)
+    goal = _goal(db, ref.session_id, turns.head, inline) if scan.col.want.get("user") else ""
     return Session(
         ref=ref,
         signals=Signals(
             context_tokens=ctx,
-            context_window=_window(scan.model or _model({}, composer)) if ctx is not None else None,
+            context_window=_window(model) if ctx is not None else None,
             rate_limited=scan.limited,
             rate_limit_note=scan.note,
         ),
         events=scan.col.events(),
-        model=scan.model,
+        model=model,
         last_active=scan.last_active or iso_ms(_updated_ms(composer)),
         bytes_scanned=db.bytes,
-        truncated=not broke and (spent or len(newest) > limit),
+        truncated=not broke and (spent or len(newest) > limit or turns.skipped),
         goal=goal,
     )
 

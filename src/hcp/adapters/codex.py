@@ -8,7 +8,8 @@ import shlex
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, context_window_override, error_line, head_goal, iso_ms, unquote_json, user_text
+from hcp.adapters._common import (HOSTILE, context_window_override, error_line, head_goal, iso_ms, real_int,
+                                  unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "codex"
@@ -162,10 +163,12 @@ def _outcome(output: object, need_exit: bool = False) -> Tuple[Optional[bool], s
     if isinstance(j, dict) and "output" in j:
         body = str(j["output"])
         meta = j.get("metadata")
-        code = j.get("exit_code") if isinstance(j.get("exit_code"), int) else (
-            meta.get("exit_code") if isinstance(meta, dict) else None)
-        if isinstance(code, int) and not isinstance(code, bool):
+        found = (j.get("exit_code"), meta.get("exit_code") if isinstance(meta, dict) else None)
+        code = next((c for c in map(real_int, found) if c is not None), None)
+        if code is not None:
             text = "Exit code: %d\n%s" % (code, body)
+        elif any(isinstance(c, bool) for c in found):
+            need_exit = True
     m = _EXIT.search(text)
     if not m:
         running = "Process running with session" in text or text.startswith("Script running")
@@ -255,8 +258,8 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                             total = last.get("total_tokens") if isinstance(last, dict) else None
                             if isinstance(total, int) and not isinstance(total, bool):
                                 sig.context_tokens, have_ctx = total, True
-                                w = info.get("model_context_window")
-                                window = w if isinstance(w, int) and w > 0 else None
+                                w = real_int(info.get("model_context_window"))
+                                window = w if w and w > 0 else None
                     elif ptype == "task_complete":
                         msg = p.get("last_agent_message")
                         event = assistant_event(msg) if isinstance(msg, str) else None
