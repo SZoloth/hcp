@@ -14,7 +14,7 @@ It runs on Python 3.9+ with the standard library only. It reads Claude Code, Cod
 
 ## Zero tokens, no hooks
 
-HCP answers a public request for an open, MCP-like standard for quota management and session continuity across coding harnesses. The request came with two conditions.
+HCP answers [Muratcan Koylan's call](https://x.com/muratcan/status/2134717862870909358) for an open, MCP-like standard for quota management and session continuity across coding harnesses. The request came with two conditions.
 
 1. **Pay no extra tokens to manage continuity.** Every field comes from records the harness already wrote: user turns, tool calls and their exit codes, usage counters, rate-limit errors, and `git`. No model summarizes anything. `hcp` makes no network call at all.
 2. **No hook, wrapper, or note-taking orchestrator.** `hcp` installs nothing into your harness. It reads the native stores after the fact, read-only, so it works on a session that was never set up for it, including one that has already hit its limit.

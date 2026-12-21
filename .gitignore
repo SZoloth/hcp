@@ -9,3 +9,5 @@ build/
 .DS_Store
 .hcp/
 .hcp-evidence/
+.claude/memory/
+REVIEW-READY.md
