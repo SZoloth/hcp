@@ -151,7 +151,7 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
                                         └──▶ status / watch: ok · warn · critical · rate_limited
 ```
 
-- **Layer 1, adapters.** Each adapter finds sessions for a directory and reads one bounded slice from the end of the transcript, never the whole file. Lines over 1 MiB, such as pasted attachments, are skipped without parsing. The scan stops at the sixth-newest thing you typed, because older detail is stale. A second bounded read of the first 64 KiB finds the ask that started the session, so a long or sparse session keeps its goal.
+- **Layer 1, adapters.** Each adapter finds sessions for a directory and reads one bounded slice from the end of the transcript, never the whole file. Lines over 1 MiB, such as pasted attachments, are skipped without parsing. The scan stops at the sixth-newest thing you typed, because older detail is stale. A second bounded read of the head (64 KiB, or 512 KiB when a harness preamble fills that) finds the ask that started the session, so a long or sparse session keeps its goal.
 - **Layer 2, envelope.** The slice and `git status` become `hcp.checkpoint.v1`. Every string passes through a deterministic scrubber that removes API keys, tokens, JWTs, private keys, URL credentials, and emails, and rewrites home paths to `~`. A fixed, ordered list of shrink steps then fits the envelope to the budget, so the same session always gives the same bytes. Empty fields are omitted, so the budget goes to content.
 - **Layer 3, handoff.** The envelope becomes a prompt and an argv for the target harness.
 
@@ -163,7 +163,7 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
 |---|---|---|---|---|---|
 | Claude Code | `projects/<cwd-slug>/<id>.jsonl` | `CLAUDE_CONFIG_DIR` | `usage` on the newest assistant turn; 200k window, or 1M for `[1m]` models and models with a native 1M window | `"error":"rate_limit"` records with the reset text | `claude --resume <id>` |
 | Codex CLI | `sessions/YYYY/MM/DD/rollout-*.jsonl` | `CODEX_HOME` | `token_count` events with `model_context_window` | `rate_limits.primary` and `.secondary` `used_percent` and `resets_at` | `codex resume <id>` |
-| Gemini CLI | `tmp/<project>/chats/session-*.json[l]` | `GEMINI_CLI_HOME` | `tokens` on the newest model turn; 1,048,576 window | `429`, `RESOURCE_EXHAUSTED`, and quota errors | `gemini --resume <id>` |
+| Gemini CLI | `tmp/<project>/chats/session-*.json[l]`, the project found by `.project_root`, `projects.json`, or the cwd hash | `GEMINI_CLI_HOME` | `tokens` (`total`, else input + output + thoughts + tool) on the newest model turn; 1,048,576 window | `429`, `RESOURCE_EXHAUSTED`, and quota errors | `gemini --resume <id>` |
 | OpenCode | `opencode.db` (both schema generations) or `storage/` JSON | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` | assistant `tokens`; window by model family | `429` and rate-limit errors | `opencode --session <id>` |
 | Cursor | `User/globalStorage/state.vscdb` (`cursorDiskKV`), indexed per folder in `User/workspaceStorage/` | `CURSOR_DATA_DIR` | bubble `tokenCount`; window by model family | `429` and rate-limit errors on the newest bubble | `cursor-agent --resume <id>` (CLI chats only) |
 | any JSONL chat | `--transcript FILE` | n/a | n/a | n/a | n/a |

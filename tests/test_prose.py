@@ -79,7 +79,7 @@ class Determinism(unittest.TestCase):
         self.assertEqual(kinds(text), [DEAD_END, SUSPECT, DEAD_END])
 
     def test_notes_are_bounded(self):
-        [(_, note)] = prose.notes("I tried " + "very " * 200 + "hard and it failed.")
+        [(_, note)] = prose.notes("I tried " + "very " * 100 + "hard and it failed.")
         self.assertLessEqual(len(note), prose.MAX_NOTE)
 
 

@@ -101,7 +101,10 @@ RULES: List[Rule] = [
     # header and payload alone are enough to leak the claims: a JWT cut before its signature still counts
     _rule("jwt", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?…?"),
     # the password may hold "@"; the userinfo ends at the last "@" before the host
-    _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:)" + _NOT_REDACTED + r"[^\s/?#]+(?=@)"),
+    # The password ends at "@", or, when a cut made before scrubbing removed the "@", at the cut ("…" or the
+    # end of the text). A cut tail must be 8+ characters and not all digits, so "host:8080" stays a port.
+    _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:)" + _NOT_REDACTED
+          + r"(?:[^\s/?#]+(?=@)|(?![0-9]+(?:…|$))[^\s/?#@…]{8,}(?=…|$))"),
     _rule("cli_password", r"(?P<keep>\bcurl\b" + _SAME_COMMAND + r"\s(?:-u|--user)(?:\s+|=))" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _credential_pair),
     _rule("cli_password", r"(?P<keep>(?<![\w-])--(?:password|passwd|pwd)(?:=|[ \t]+))" + _NOT_REDACTED

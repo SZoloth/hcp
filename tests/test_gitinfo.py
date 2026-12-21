@@ -311,11 +311,13 @@ class Degraded(Base):
     def test_git_timeout(self):
         proc = mock.MagicMock()
         proc.communicate.side_effect = subprocess.TimeoutExpired("git", 2)
+        proc.pid = 4242
         with mock.patch("hcp.gitinfo.subprocess.Popen", return_value=proc), \
-                mock.patch("hcp.gitinfo._toplevel", return_value=self.tmp):
+                mock.patch("hcp.gitinfo._toplevel", return_value=self.tmp), \
+                mock.patch("hcp.gitinfo.os.killpg") as killpg, mock.patch.object(gitinfo.os, "name", "posix"):
             snap = gitinfo.snapshot(self.tmp)
         self.assertEqual(snap, dict(self.EMPTY, repo_root=self.tmp))   # a slow repo still has a root
-        proc.kill.assert_called()
+        killpg.assert_called_with(4242, gitinfo.signal.SIGKILL)   # the whole group, so a wrapper's child dies too
 
     def test_a_directory_git_rejects_gives_nothing(self):
         proc = mock.MagicMock(returncode=128)

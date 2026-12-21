@@ -7,6 +7,7 @@ about one `git` start-up of wall time, not three.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import time
 from typing import Dict, List, Optional, Tuple, Union
@@ -14,7 +15,9 @@ from typing import Dict, List, Optional, Tuple, Union
 TIMEOUT_S = 2.0
 MAX_DIRTY = 20
 SHA_LEN = 12
-# A repo's own config must not run anything: no pager, fsmonitor or external diff driver.
+# Turn off what a repo's config could run during a snapshot: the pager, fsmonitor, and external diff
+# drivers. A clean filter defined in .git/config can still run when status re-hashes a file; reading a
+# repo whose .git/config an attacker wrote is out of scope, as it is for git itself.
 _GIT = ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.quotepath=off"]
 _STATUS = ["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z"]
 _DIFF = ["diff", "--no-textconv", "--no-ext-diff", "--shortstat", "HEAD"]
@@ -40,7 +43,7 @@ def _env() -> Dict[str, str]:
 def _start(cwd: str, args: List[str], env: Dict[str, str]) -> Optional["subprocess.Popen[bytes]"]:
     try:
         return subprocess.Popen(_GIT + ["-C", cwd] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, env=env)
+                                stderr=subprocess.DEVNULL, env=env, start_new_session=os.name == "posix")
     except (OSError, ValueError):
         return None
 
@@ -51,9 +54,16 @@ def _finish(proc: Optional["subprocess.Popen[bytes]"], deadline: float) -> Run:
     try:
         out, _ = proc.communicate(timeout=max(0.05, deadline - time.monotonic()))
     except (OSError, subprocess.SubprocessError, ValueError):
+        # Kill the whole process group: a `git` wrapper's child can hold stdout open after git dies.
         try:
-            proc.kill()
-            proc.communicate()
+            if os.name == "posix" and isinstance(proc.pid, int) and proc.pid > 1:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except (OSError, ValueError):
+            pass
+        try:
+            proc.communicate(timeout=0.5)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
         return None

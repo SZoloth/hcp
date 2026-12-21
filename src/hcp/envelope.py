@@ -18,7 +18,7 @@ from hcp.scrub import Scrubber
 
 SCRUB_LIMIT = 2000        # longer strings are cut before scrubbing so a 1 MB tool output costs nothing
 HARD_STR = 400            # schema maxLength for every free-text field
-FORWARD = re.compile(r"\b(next|then i['’]ll|i['’]ll|i will|todo|remaining|still need|i['’]m going to|i am going to|"
+FORWARD = re.compile(r"\b(next(?![.\-]\w)|then i['’]ll|i['’]ll|i will|todo|remaining|still need|i['’]m going to|i am going to|"
                      r"going to|plan is to|need to|let me|we['’]ll|we will)\b", re.I)
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 NOTE_LABELS = {prose.DEAD_END: "dead end: ", prose.SUSPECT: "suspect: ", prose.CHECK: "to check: "}
@@ -94,19 +94,23 @@ def _commands(events: List[Event], skip: frozenset = frozenset()) -> List[dict]:
 
 
 # Errors that block the model API, not the work: a resuming agent in another harness never meets them.
-TRANSIENT = re.compile(r"\b(?:429|503|529|rate[\s_-]?limit|quota|resource[\s_]?exhausted|overloaded|too many requests|"
-                       r"service unavailable|stream (?:error|disconnected)|transport error|connection reset|"
-                       r"ECONNRESET|socket hang up)\b", re.I)
+# A bare 429 or 503 is a line number or a port as often as a status, so the numbers need status context.
+TRANSIENT = re.compile(r"(?:\b(?:HTTP|status|code|error)\W{0,3}|[\"']code[\"']\s*:\s*)(?:429|503|529)\b|"
+                       r"\b(?:rate[\s_-]?limit(?:ed)?|quota|resource[\s_]?exhausted|overloaded|too many requests|"
+                       r"service unavailable|stream (?:error|disconnected)|API error)\b", re.I)
 _RUNNERS = re.compile(r"^(?:python3?(?:\.\d+)? -m|npx|pnpm exec|uv run|poetry run|bundle exec|yarn)\s+")
-_QUOTED_ARG = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
-_NOT_FOUND = re.compile(r"command not found|not recognized as|no such file or directory", re.I)
+# Only a message argument is free text that does not change what runs (`git commit -m "..."`); the
+# quoted argument of `psql -c`, `python -c` or `grep` is the command itself.
+_MESSAGE_ARG = re.compile(r"(\s(?:-[A-Za-z]*m|--message)(?:=|\s+))(?:\"(?:[^\"\\]|\\.)*\"|'[^']*')")
+_BARE_EXIT = re.compile(r"(?:exit(?:ed with)?(?: code| status)?|error|returned)\W*-?\d+\W*", re.I)   # says nothing
+_NOT_FOUND = re.compile(r"command not found|not recognized as an internal or external command", re.I)
 
 
 def _same_tool(cmd: str) -> str:
     """`cmd` with what does not change what it runs removed: a module or package runner prefix,
-    quoted arguments (a commit message) and trailing slashes. Two spellings of one invocation match."""
+    a message argument (`-m "..."`) and trailing slashes. Two spellings of one invocation match."""
     key = _RUNNERS.sub("", fold(cmd))
-    key = _QUOTED_ARG.sub('""', key)
+    key = _MESSAGE_ARG.sub(r'\1""', key)
     return " ".join(t.rstrip("/") or t for t in key.split())
 
 
@@ -138,7 +142,7 @@ def _failures(events: List[Event]) -> List[Tuple[int, str, str]]:
                 last_ok[key] = i
             else:
                 last_fail[key] = i
-                if e.detail and not re.fullmatch(r"(?:exit code|exited with|error) \d+", e.detail.strip(), re.I):
+                if e.detail and not _BARE_EXIT.fullmatch(e.detail.strip()):
                     reason[key] = fold(e.detail)
         elif e.kind == "error" and not TRANSIENT.search(e.text):
             errors.append(i)
@@ -151,7 +155,7 @@ def _failures(events: List[Event]) -> List[Tuple[int, str, str]]:
         if _NOT_FOUND.search(e.detail) and any(j > i and _typo_of(key, k) for k, j in last_ok.items()):
             continue
         detail = fold(e.detail)
-        if not detail or detail.lower().startswith(("exit code", "error ")) and key in reason:
+        if not detail or _BARE_EXIT.fullmatch(detail) and key in reason:
             detail = reason.get(key, detail)
         out.append((i, fold(e.text), detail))
     out += [(i, "(error)", fold(events[i].text)) for i in errors if i > newest_ok]
@@ -180,16 +184,16 @@ def _prose_notes(events: List[Event]) -> List[Tuple[int, str]]:
     A suspicion is dropped once a later sentence says it was confirmed, fixed or ruled out. A note
     repeated in a later turn is kept once, at its newest position.
     """
-    found: List[Tuple[int, str, str]] = []
+    found: List[Tuple[int, str, str]] = []   # every sentence, notes and plain ones, in order
     for i, e in enumerate(events):
         if e.kind in ("assistant", "user"):
-            found += [(i, kind, note) for kind, note in prose.notes(e.detail or e.text)]
+            found += [(i, kind, text) for kind, text in prose.sentences(e.detail or e.text)]
     out: List[Tuple[int, str]] = []
     seen = set()
     for n in range(len(found) - 1, -1, -1):
         i, kind, note = found[n]
         key = note.lower()
-        if key in seen:
+        if not kind or key in seen:
             continue
         seen.add(key)
         if kind != prose.DEAD_END and any(prose.resolves(later, note) for _, _, later in found[n + 1:]):
@@ -327,6 +331,9 @@ def _slots(cp: dict, classes: Tuple[str, ...] = ALL) -> Iterator[Slot]:
                     yield item, key, "right"
 
 
+# A word ending in "=" or ":" just before a cut ("API_KEY=…") would make the scrubber read the text
+# after the cut as a secret value, so a scrubbed string would no longer scrub to itself. It goes too.
+_LEAD_IN = re.compile(r"(?<![\w\]])[\w.-]*[=:][\s\"']*$")
 _HEAD_SHARE = 0.6   # a middle cut keeps this share of the room from the start, the rest from the end
 
 
@@ -370,7 +377,7 @@ def _cut_text(s: str, limit: int, left: object) -> str:
     for m in MARKER.finditer(s):
         if m.start() < at < m.end():
             at = m.end() if left else m.start()
-    return "…" + s[at:].lstrip() if left else s[:at].rstrip() + "…"
+    return "…" + s[at:].lstrip() if left else _LEAD_IN.sub("", s[:at]).rstrip().rstrip("…") + "…"
 
 
 def _cut(limit: int, *classes: str) -> Step:
@@ -494,7 +501,10 @@ def _clone(cp: dict) -> dict:
 def _fit(cp: dict, max_tokens: int) -> None:
     """Shrink `cp` in place until `tokens.count_json` is at most `max_tokens`, cutting as little as possible.
 
-    The result is the one `_fit_stepwise` gives, found with a handful of counts. Applying every step
+    The result is the one `_fit_stepwise` gives, found with a handful of counts, whenever every unit of
+    every step lowers the count. A cut can raise it by a token ("…" costs more than the character or two
+    it replaces), and then the search may stop a few units later than the stepwise fit would. Both
+    results fit the budget and are deterministic; tests compare the two on realistic sessions. Applying every step
     of `STEPS`, one unit at a time, makes a line of states, and the answer is the first one that fits.
     A pass over the line records the state at the end of each step. The search then counts states,
     starting where a straight line between the two ends meets the budget. A fit is accepted only
@@ -673,9 +683,17 @@ def build(session: Optional[Session], cwd: str, *, max_tokens: int = schema.DEFA
     _run(_cut(SCRUB_LIMIT), cp, 1 << 30)
     cp = scrubber.walk(cp)
     cp["redactions_applied"] = scrubber.count
+    budget = min(max_tokens, schema.MAX_TOKENS)
     before = _clone(cp)
-    _fit(cp, min(max_tokens, schema.MAX_TOKENS))
-    _refill(before, cp, min(max_tokens, schema.MAX_TOKENS))
+    _fit(cp, budget)
+    _refill(before, cp, budget)
+    # A cut can strand a secret's lead-in ("API_KEY=…tail") that scrubs again. Scrubbed output must scrub
+    # to itself (SPEC 4.3), so scrub once more and refit if that changed anything. redactions_applied
+    # keeps its pre-fit count.
+    again = Scrubber(home=os.path.expanduser("~")).walk(cp)
+    if again != cp:
+        cp = again
+        _fit(cp, budget)
     return compact(cp)
 
 

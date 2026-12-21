@@ -49,7 +49,7 @@ An adapter MUST locate sessions without any setup in the harness. It MUST resolv
 |---|---|---|---|
 | `claude_code` | `CLAUDE_CONFIG_DIR` | `~/.claude` | `projects/<slug>/<session-id>.jsonl`, where `<slug>` is the cwd with every character outside `[A-Za-z0-9]` replaced by `-` |
 | `codex` | `CODEX_HOME` | `~/.codex` | `sessions/YYYY/MM/DD/rollout-<time>-<session-id>.jsonl`; the cwd is in the first line's `session_meta` |
-| `gemini` | `GEMINI_CLI_HOME` (replaces `~`) | `~/.gemini` | `tmp/<project>/chats/session-*.json` or `.jsonl`; `<project>` matches by its `.project_root` file or by `sha256(cwd)` |
+| `gemini` | `GEMINI_CLI_HOME` (replaces `~`) | `~/.gemini` | `tmp/<project>/chats/session-*.json` or `.jsonl`; `<project>` matches by its `.project_root` file, by its entry in `projects.json`, or by `sha256(cwd)` |
 | `opencode` | `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/opencode` | `~/.local/share/opencode` | `opencode.db` (sqlite), or the legacy `storage/` JSON tree |
 | `cursor` | `CURSOR_DATA_DIR` (the directory holding `User/`) | macOS `~/Library/Application Support/Cursor`, Linux `$XDG_CONFIG_HOME/Cursor` or `~/.config/Cursor`, Windows `%APPDATA%/Cursor` | `User/globalStorage/state.vscdb` (sqlite, table `cursorDiskKV`); a project's chats are listed in `User/workspaceStorage/<hash>/state.vscdb`, and `workspace.json` there names the folder |
 
@@ -63,7 +63,7 @@ An adapter MUST read append-only transcripts from the end. It MUST bound the byt
 
 When a store format can only be parsed whole (Gemini `.json`), the adapter MUST refuse files larger than its budget and report the session as truncated.
 
-The reverse scan keeps only the newest asks, so it can lose the ask that started the session: a sparse session with one ask and 50 MB of tool output runs out of budget long before byte 0. An adapter SHOULD therefore also read the session's **goal**, its first human ask, from a bounded head read: the first 64 KiB of a transcript, or the oldest few rows of a database. Status reads, which need only signals, skip it.
+The reverse scan keeps only the newest asks, so it can lose the ask that started the session: a sparse session with one ask and 50 MB of tool output runs out of budget long before byte 0. An adapter SHOULD therefore also read the session's **goal**, its first human ask, from a bounded head read: the first 64 KiB of a transcript, then, when that is full and holds no human ask (harness preambles can run to about 200 KiB), the first 512 KiB; or the oldest few rows of a database. Status reads, which need only signals, skip it.
 
 ### 3.3 Pressure signals
 

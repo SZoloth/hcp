@@ -21,6 +21,8 @@ DEAD_END = "dead_end"
 SUSPECT = "suspect"
 CHECK = "check"     # an open question the agent said it would check next
 MAX_NOTE = 220
+MAX_TEXT = 8000      # characters of one text read; the work per text stays bounded on hostile input
+MAX_SENTENCE = 600   # characters of one sentence the patterns see
 SHORT = 40    # a note shorter than this ("That didn't work.") borrows the sentence before it
 
 # Spans that are someone else's words or code, removed before matching.
@@ -39,10 +41,10 @@ _HYPOTHETICAL = re.compile(
     re.I)
 _REPORTED = re.compile(r"\b(?:says|said|states|reads|docs?|documentation|readme|comment|changelog|the guide)\b", re.I)
 
-_FAILED = (r"(?:fail(?:ed|s)?|didn'?t (?:work|help|fix\b)|did not (?:work|help|fix\b)|doesn'?t work|does not work|"
+_FAILED = (r"(?:fail(?:ed|s)?\b|didn'?t (?:work|help|fix\b)|did not (?:work|help|fix\b)|doesn'?t work|does not work|"
            r"broke\b|made (?:it|things) worse|no luck|had no effect|still (?:fails|failing|broken)|"
            r"(?:was|is) a dead end|went nowhere)")
-_UNDO = r"(?:reverted|rolled (?:it |that |this )?back|backed (?:it |that |this )?out|undid|abandoned|gave up on|dropped)"
+_UNDO = r"(?:reverted|rolled (?:it |that |this )?back|backed (?:it |that |this )?out|undid|abandoned|gave up on)"
 _DEAD_PATTERNS = [
     # "I tried X, reverted because Y" / "we tried X but it failed"
     re.compile(r"\b(?:i|we)(?:'ve| have)?\s+(?:already\s+|also\s+|first\s+)?(?:tried|attempted)\b.*\b(?:" + _UNDO + "|" + _FAILED + r")", re.I),
@@ -51,7 +53,7 @@ _DEAD_PATTERNS = [
                r"(?:approach|attempt|fix|change|idea|workaround|patch|strategy|migration|refactor|plan|option|solution|hack)s?\s+"
                r"(?:also\s+|just\s+|still\s+)?" + _FAILED, re.I),
     # "Reverted the cache change because it deadlocked" / "we rolled back the migration since ..."
-    re.compile(r"(?:^|\b(?:i|we)(?:'ve| have)?\s+)" + _UNDO + r"\b.*\b(?:because|since|as|due to|after|when|it|so)\b", re.I),
+    re.compile(r"(?:^|\b(?:i|we)(?:'ve| have)?\s+)" + _UNDO + r"\b.*\b(?:because|since|due to|after|when)\b", re.I),
     # "Tried X but it failed" / "That didn't work." (a short one borrows the sentence before it)
     re.compile(r"^(?:tried|attempted)\b.*\b(?:" + _UNDO + "|" + _FAILED + r")", re.I),
     re.compile(r"^(?:that|this|it)\s+(?:also\s+|still\s+|just\s+)?" + _FAILED, re.I),
@@ -96,21 +98,32 @@ def _kind(sentence: str) -> str:
     return ""
 
 
-def notes(text: str) -> List[Tuple[str, str]]:
-    """(kind, sentence) for each dead end or suspicion stated in `text`, in order of appearance."""
+_HSPACE = re.compile(r"[^\S\n]+")
+_VSPACE = re.compile(r"\s*\n\s*")
+
+
+def sentences(text: str) -> List[Tuple[str, str]]:
+    """(kind, sentence) for every sentence of `text` in order; kind is "" for a sentence that is no note.
+    A later plain sentence can still resolve an earlier suspicion ("Confirmed: the cache race was it.")."""
     out: List[Tuple[str, str]] = []
     prev = ""
-    for raw in _SENTENCE.split(_clean(text or "")):
+    # One space or one newline per whitespace run, so splitting stays linear in the length of the text.
+    flat = _VSPACE.sub("\n", _HSPACE.sub(" ", _clean((text or "")[:MAX_TEXT])))
+    for raw in _SENTENCE.split(flat):
         sentence = fold(raw)
         if not sentence:
             continue
-        kind = _kind(sentence)
-        if kind:
-            if len(sentence) < SHORT and prev and not _kind(prev):
-                sentence = prev + " " + sentence
-            out.append((kind, fold(sentence, MAX_NOTE)))
+        kind = _kind(sentence[:MAX_SENTENCE])
+        if kind and len(sentence) < SHORT and prev and not _kind(prev[:MAX_SENTENCE]):
+            sentence = prev + " " + sentence
+        out.append((kind, fold(sentence, MAX_NOTE)))
         prev = sentence
     return out
+
+
+def notes(text: str) -> List[Tuple[str, str]]:
+    """(kind, sentence) for each dead end, suspicion or pending check stated in `text`, in order."""
+    return [(k, s) for k, s in sentences(text) if k]
 
 
 def keywords(text: str) -> frozenset:
