@@ -1,0 +1,33 @@
+{
+  "schema": "hcp.checkpoint.v1",
+  "source_harness": "claude_code",
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "repo_root": "~/code/app",
+  "branch": "main",
+  "head_sha": "34319638",
+  "pressure": {
+    "level": "rate_limited",
+    "context_pct": 82.0,
+    "note": "You've hit your session limit · resets 5pm (America/Denver)"
+  },
+  "recent_intents": [
+    "Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.",
+    "Great. Run the linter and summarize what changed."
+  ],
+  "last_assistant_state": "Lint is clean. I fixed the token check in x.py and added a regression test.",
+  "recent_commands_or_errors": [
+    {
+      "cmd": "pytest -x tests/test_login.py",
+      "ok": false,
+      "error": "FAILED tests/test_login.py::test_login - AssertionError: to…"
+    }
+  ],
+  "open_blockers": [
+    "pytest -x tests/test_login.py failed: FAILED tests/test_log…"
+  ],
+  "next_action": "Fix: pytest -x tests/test_login.py",
+  "redactions_applied": 11,
+  "provenance": {
+    "dropped": 19
+  }
+}

@@ -1,0 +1,216 @@
+# Harness Continuity Protocol (HCP) v0.1
+
+Status: draft for review. Protocol version `0.1`. Envelope schema id `hcp.checkpoint.v1`.
+
+HCP lets a coding session continue in a different harness, or in a fresh session of the same harness, after a quota limit, a full context window, or a deliberate switch. It has two hard constraints:
+
+1. **Zero extra LLM tokens.** Nothing in the protocol asks a model to summarize, index, or take notes. Every field is extracted from records the harness already wrote.
+2. **No hooks, wrappers, or daemons.** A producer reads the harness's native session store after the fact. It works on a session that hit its limit an hour ago and was never configured for HCP.
+
+HCP sits beside two existing protocols. MCP connects an agent to tools. ACP connects an editor to an agent over a live wire. HCP is the portable record of where a session stopped and how much pressure it was under.
+
+The key words MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119.
+
+## 1. Layers
+
+| Layer | What it defines | Reference code |
+|---|---|---|
+| 1. Harness adapter contract | How to find a harness's sessions and read pressure signals and a normalized session slice from its native store | `src/hcp/adapters/`, `src/hcp/model.py`, `src/hcp/tail.py` |
+| 2. Checkpoint envelope | `hcp.checkpoint.v1`: a scrubbed JSON object of at most 500 tokens, plus a Markdown rendering | `schemas/checkpoint.v1.json`, `src/hcp/envelope.py` |
+| 3. Handoff adapters | A resume prompt and the exact launch command for a target harness | `src/hcp/handoff.py` |
+
+```
+ native stores (read-only)          Layer 1                 Layer 2                    Layer 3
+ ┌──────────────────────────┐   ┌──────────────┐   ┌───────────────────────┐   ┌─────────────────────┐
+ │ ~/.claude/projects/*.jsonl│──▶│              │   │ scrub → fit ≤ 500 tok │   │ prompt + launch argv│
+ │ ~/.codex/sessions/**      │──▶│  adapters:   │──▶│ hcp.checkpoint.v1     │──▶│ claude / codex /    │
+ │ ~/.gemini/tmp/*/chats/*   │──▶│  Ref, Signals│   │ JSON  +  HANDOFF.md   │   │ gemini / opencode   │
+ │ opencode.db (sqlite, ro)  │──▶│  Slice       │   └───────────────────────┘   └─────────────────────┘
+ └──────────────────────────┘   └──────┬───────┘
+                                       └──▶ status / watch: ok · warn · critical · rate_limited
+```
+
+## 2. Terms
+
+- **Harness:** an interactive coding agent with a local session store, such as Claude Code, Codex CLI, Gemini CLI, or OpenCode.
+- **Store:** the files or database where a harness writes its sessions. A store belongs to its harness. HCP never writes to it.
+- **Producer:** a program that reads stores and emits HCP data. `hcp` is the reference producer.
+- **Consumer:** a person, harness, or script that reads an envelope and continues the work.
+- **Slice:** the bounded, normalized list of recent events that a producer extracts from one session.
+
+## 3. Layer 1: harness adapter contract
+
+### 3.1 Discovery
+
+An adapter MUST locate sessions without any setup in the harness. It MUST resolve its store root from an environment variable when that variable is set, and from the harness's documented default otherwise. It MUST read the variable at call time, not at import time.
+
+| Adapter | Root override | Default root | Sessions |
+|---|---|---|---|
+| `claude_code` | `CLAUDE_CONFIG_DIR` | `~/.claude` | `projects/<slug>/<session-id>.jsonl`, where `<slug>` is the cwd with every character outside `[A-Za-z0-9]` replaced by `-` |
+| `codex` | `CODEX_HOME` | `~/.codex` | `sessions/YYYY/MM/DD/rollout-<time>-<session-id>.jsonl`; the cwd is in the first line's `session_meta` |
+| `gemini` | `GEMINI_CLI_HOME` (replaces `~`) | `~/.gemini` | `tmp/<project>/chats/session-*.json` or `.jsonl`; `<project>` matches by its `.project_root` file or by `sha256(cwd)` |
+| `opencode` | `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/opencode` | `~/.local/share/opencode` | `opencode.db` (sqlite), or the legacy `storage/` JSON tree |
+
+A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them.
+
+### 3.2 Reading
+
+An adapter MUST be read-only. It MUST NOT write, lock, migrate, or truncate a store. It MUST open sqlite stores read-only.
+
+An adapter MUST read append-only transcripts from the end. It MUST bound the bytes it reads per session. The reference budget is 32 MiB, and a typical session needs one 64 KiB chunk. It MUST skip a single line longer than 1 MiB without parsing it, because such lines are attachments or snapshots, never conversation. It MUST treat a malformed line, invalid UTF-8, or a truncated final line as absent data, not as an error.
+
+When a store format can only be parsed whole (Gemini `.json`), the adapter MUST refuse files larger than its budget and report the session as truncated.
+
+### 3.3 Pressure signals
+
+Each loaded session carries `Signals`:
+
+| Field | Meaning |
+|---|---|
+| `context_tokens` | Tokens in the newest model call: input, cache read, cache write, and output. `null` when the store records no usage. |
+| `context_window` | The model's window from the store, else the adapter default. `HCP_CONTEXT_WINDOW` overrides both. |
+| `context_pct` | `100 × context_tokens ÷ context_window`, one decimal place. |
+| `headroom_tokens` | `context_window − context_tokens`, floored at 0. |
+| `quota_used_pct` | Plan quota used in the store's own window (for example, a 5-hour or weekly limit), 0 to 100. |
+| `rate_limited` | `true` only when the newest rate-limit or quota-exhausted record is newer than the newest successful model turn. A limit that a later turn got past is not active. |
+| `rate_limit_note` | The harness's own words, such as `You've hit your session limit · resets 5pm`. |
+| `resets_at` | ISO 8601 UTC when the store gives a machine-readable reset time. |
+
+A producer derives one **level** per session from these signals:
+
+| Level | Rule |
+|---|---|
+| `rate_limited` | `rate_limited` is true |
+| `critical` | the larger of `context_pct` and `quota_used_pct` is at least 90 |
+| `warn` | that value is at least 75 |
+| `ok` | that value is below 75 |
+| `unknown` | the store reports neither value |
+
+The thresholds are producer options. The defaults are 75 and 90.
+
+### 3.4 Session slice
+
+A slice is a chronological list of events. A producer MUST keep at most the newest N events of each kind. The reference limits follow.
+
+| Kind | Keeps | Content |
+|---|---|---|
+| `user` | 6 | What the human typed. Tool results, harness-injected blocks (system reminders, `<command-...>` wrappers, `Caveat:` lines, continuation summaries, AGENTS.md echoes), and meta records are removed. A slash command with arguments counts. |
+| `assistant` | 3 | The visible text of a model turn. Reasoning and thinking blocks are excluded. |
+| `command` | 12 | A shell command with `ok` (`true`, `false`, or `null` when no result was seen) and the first error line when it failed. |
+| `edit` | 20 | A path the agent wrote with a write, edit, or patch tool. |
+| `error` | 4 | An API or tool error that is not tied to a shell command. |
+
+The scan stops as soon as every kind is full and the signals are found, or when the byte budget runs out.
+
+## 4. Layer 2: checkpoint envelope (`hcp.checkpoint.v1`)
+
+The normative schema is [`schemas/checkpoint.v1.json`](schemas/checkpoint.v1.json). `hcp schema` prints the same document.
+
+### 4.1 Fields
+
+Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo_root`, `branch`, `head_sha`, `pressure` (with its `level`), and `redactions_applied`. A producer MUST omit every other field when its value is empty (`""`, `[]`, `0`, `false`, or `null`), and a consumer MUST read a missing field as that empty value. The budget is then spent on what the session did, not on keys.
+
+| Field | Type | Source |
+|---|---|---|
+| `schema` | `"hcp.checkpoint.v1"` | constant |
+| `source_harness` | string | adapter name, or `generic` for the git-only fallback |
+| `session_id` | string | native session id |
+| `model` | string | newest model id the store recorded |
+| `captured_at` | string | ISO 8601 time of the newest record read, to the second. It is not the wall clock, so the same store gives the same envelope. |
+| `repo_root` | string | `git rev-parse --show-toplevel`, or the session cwd when it is not a git repo (`head_sha` is then `""`) |
+| `branch` | string | current branch |
+| `head_sha` | string | HEAD SHA, first 8 characters |
+| `dirty_files` | string[] | `git status --porcelain` lines |
+| `diff_stat` | string | `git diff --shortstat HEAD` |
+| `pressure` | object | `level`, and when known `context_pct`, `quota_used_pct`, `note` (the harness's rate-limit message), and `resets_at` (section 3.3). `level` is `rate_limited` exactly when the source harness is blocked by a limit. |
+| `recent_intents` | string[] | `user` events, oldest first |
+| `last_assistant_state` | string | newest `assistant` event |
+| `files_touched` | string[] | unique `edit` paths, relative to `repo_root` when inside it |
+| `recent_commands_or_errors` | object[] | `{cmd, ok, error?}`; failures are kept longest when trimming |
+| `open_blockers` | string[] | dead ends: each failed command that no later run of the same command fixed, and each error event that no later successful command followed. A consumer must not repeat these blindly. Quota and context pressure are not blockers here; they live in `pressure`, because they block the source harness, not the one that resumes. |
+| `next_action` | string | rule in section 4.4 |
+| `redactions_applied` | integer | count of scrubber replacements in this envelope |
+| `provenance` | object | `truncated` (the scan stopped on its byte budget before the start of the transcript) and `dropped` (items and cuts made to fit the token budget). Every content field is a heuristic extraction from native records. |
+
+### 4.2 Token budget
+
+An envelope MUST NOT exceed 500 tokens. The reference producer fits to 450 by default.
+
+Tokens are counted on the compact serialization: `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`. No tokenizer is bundled, so HCP defines a deterministic estimator (`src/hcp/tokens.py`). The budget must hold on the densest mainstream tokenizer, and today that is Claude's: the tokenizer introduced with Claude Opus 4.7 counts 1.55 times as many tokens as OpenAI's `o200k_base` on the same text, on average. The estimator is calibrated so that it never counts fewer tokens than Claude, `o200k_base`, or `cl100k_base` on any sample of a pinned corpus (`tests/data/token_calibration.json`, rebuilt by `bench/calibrate_tokens.py`). A test enforces the bound. `BENCHMARKS.md` records the ratios.
+
+A producer MUST fit an envelope by a fixed, ordered list of shrink steps, so the same input always gives the same output. The reference order keeps breadth before depth: cut long strings in stages of 280, 160, 100, and 60 characters, then trim the oldest list items down to fixed floors (failed commands go last), then clear optional scalars. Every removed item or cut counts in `provenance.dropped`.
+
+### 4.3 Scrubbing
+
+A producer MUST scrub every string in the envelope before it emits or writes it. The scrubber MUST be deterministic. It MUST replace at least these patterns with `[REDACTED:<kind>]`:
+
+- Anthropic, OpenAI, Google API, GitHub, Slack, and AWS keys
+- `Bearer` tokens and bare JWTs
+- PEM private key blocks
+- credentials inside URLs (`scheme://user:password@host`)
+- `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents
+- email addresses
+
+It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements. A scrubbed string MUST scrub to itself.
+
+Scrubbing is a safety net, not a guarantee. A consumer that sends an envelope to a third-party model should still read it first.
+
+### 4.4 Next action
+
+`next_action` comes from the first rule that matches:
+
+1. The newest user ask has no assistant reply after it: `Answer: <ask>`.
+2. The newest assistant text has a forward-looking sentence (`next`, `then I'll`, `I will`, `TODO`, `remaining`, `still need`): that sentence.
+3. A dead end exists: `Fix: <command>` for the newest one. Its error text is already in `open_blockers`.
+4. A user ask exists: `Continue: <newest ask>`.
+5. Otherwise: `""`.
+
+### 4.5 Markdown rendering
+
+The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: goal, where it stopped, next action, blockers and dead ends, commands, files touched, and git state. Empty sections are omitted.
+
+## 5. Layer 3: handoff adapters
+
+A handoff turns one envelope into what a target harness needs to continue.
+
+- **Prompt.** One line that names the source harness, session, repo, and branch, then the Markdown rendering, then an instruction to check git state first and not repeat the listed dead ends.
+- **Launch command.** An argv that starts the target interactively with the prompt as its first message.
+- **Resume command.** When the source and target are the same harness, the argv that resumes the original session.
+
+| Target | Launch | Resume |
+|---|---|---|
+| `claude_code` | `claude <prompt>` | `claude --resume <id>` |
+| `codex` | `codex <prompt>` | `codex resume <id>` |
+| `gemini` | `gemini -i <prompt>` | `gemini --resume <id>` |
+| `opencode` | `opencode --prompt <prompt>` | `opencode --session <id>` |
+
+Any source can hand off to any target, because the envelope is harness-neutral.
+
+## 6. Pressure files
+
+A watcher MAY write the newest envelope to `<repo>/.hcp/latest.json` and its Markdown to `<repo>/.hcp/HANDOFF.md` when a session reaches `warn` or above. It MUST write them atomically, through a temporary file and a rename. It MUST NOT rewrite identical content. It SHOULD write `<repo>/.hcp/.gitignore` containing `*`, so the folder never lands in a commit. Any harness can read these files without HCP installed.
+
+## 7. Conformance
+
+A conforming producer:
+
+- emits envelopes that validate against `schemas/checkpoint.v1.json` and count at most 500 tokens
+- scrubs per section 4.3 and reports an honest `redactions_applied`
+- makes no network call and no model call, and writes nothing to any store
+- gives the same envelope for the same store contents and git state
+
+A conforming consumer:
+
+- ignores fields it does not know, so later minor versions stay readable
+- treats `open_blockers` as dead ends to check before retrying
+- checks `repo_root`, `branch`, and `head_sha` against the working tree before acting
+
+## 8. Versioning
+
+The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change (`0.2`) and keeps the schema id, because consumers ignore unknown fields. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
+
+## 9. Out of scope for v0.1
+
+- Writing a native session file into the target harness. Stores change shape between releases, and HCP stays read-only.
+- Model-written summaries. They cost tokens, which constraint 1 rules out.
+- Cross-machine transport. An envelope is a small JSON file. Any channel can carry it.

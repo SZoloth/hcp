@@ -1,0 +1,84 @@
+"""Regenerate examples/ from the real CLI on a fresh fixture sandbox.
+
+    python3 examples/regen.py
+
+checkpoint.json, HANDOFF.md, handoff-codex.txt and status.txt are verbatim CLI output, and the
+samples in README.md are rewritten from them. over-budget.json
+is the checkpoint at --max-tokens 500 with realistic extra items appended until it no longer fits
+(schema-valid, too big). invalid.json is the checkpoint with `branch` removed and
+`redactions_applied` given the wrong type.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path[:0] = [ROOT, os.path.join(ROOT, "src")]
+
+from hcp import schema, tokens  # noqa: E402
+from tests.fixtures import sandbox_env, seed  # noqa: E402
+
+
+def hcp(args, env, cwd) -> str:
+    out = subprocess.run([sys.executable, "-m", "hcp"] + args, env=env, cwd=cwd, capture_output=True, text=True)
+    if out.returncode not in (0, 1):
+        raise SystemExit("hcp %s failed (%d): %s" % (" ".join(args), out.returncode, out.stderr))
+    return out.stdout
+
+
+def write(name: str, text: str) -> None:
+    with open(os.path.join(HERE, name), "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        s = seed(tmp)
+        env = dict(os.environ, **sandbox_env(tmp), PYTHONPATH=os.path.join(ROOT, "src"))
+        repo = s["repo"]
+        write("status.txt", hcp(["status"], env, repo))
+        write("checkpoint.json", hcp(["checkpoint", "claude_code"], env, repo))
+        write("HANDOFF.md", hcp(["checkpoint", "claude_code", "--format", "md"], env, repo))
+        write("handoff-codex.txt", hcp(["handoff", "claude_code", "--to", "codex", "--format", "cmd"], env, repo))
+        big = json.loads(hcp(["checkpoint", "claude_code", "--max-tokens", "500"], env, repo))
+    i = 0
+    while tokens.count_json(big) <= schema.MAX_TOKENS + 200:
+        i += 1
+        big.setdefault("files_touched", []).append("src/auth/handlers/session_%d.py" % i)
+        big.setdefault("recent_commands_or_errors", []).append(
+            {"cmd": "pytest -q tests/test_session_%d.py" % i, "ok": False, "error": "AssertionError: expired token accepted"})
+    write("over-budget.json", json.dumps(big, indent=2, ensure_ascii=False) + "\n")
+    bad = json.loads(open(os.path.join(HERE, "checkpoint.json"), encoding="utf-8").read())
+    inspect = hcp(["inspect", os.path.join(HERE, "checkpoint.json")], dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src")), ROOT)
+    del bad["branch"]
+    bad["redactions_applied"] = "twelve"
+    write("invalid.json", json.dumps(bad, indent=2, ensure_ascii=False) + "\n")
+    read = lambda name: open(os.path.join(HERE, name), encoding="utf-8").read()  # noqa: E731
+    readme(STATUS=("text", "$ hcp status\n" + read("status.txt")),
+           CHECKPOINT=("json", read("checkpoint.json")),
+           INSPECT=("text", "$ hcp inspect checkpoint.json\n" + inspect),
+           HANDOFF=("markdown", read("HANDOFF.md")))
+    return 0
+
+
+def readme(**blocks) -> None:
+    """Replace each <!-- BEGIN X --> ... <!-- END X --> block in README.md with a fenced sample."""
+    path = os.path.join(ROOT, "README.md")
+    text = open(path, encoding="utf-8").read()
+    for name, (lang, body) in blocks.items():
+        fenced = "<!-- BEGIN %s -->\n```%s\n%s```\n<!-- END %s -->" % (name, lang, body.rstrip("\n") + "\n", name)
+        text, n = re.subn(r"<!-- BEGIN %s -->.*?<!-- END %s -->" % (name, name), lambda m: fenced, text, flags=re.S)
+        if n != 1:
+            raise SystemExit("README.md has no %s block" % name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
