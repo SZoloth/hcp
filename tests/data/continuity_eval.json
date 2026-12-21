@@ -1,0 +1,1771 @@
+{
+ "schema": "hcp.continuity_eval.v1",
+ "about": "Ground-truth cases for bench/eval_continuity.py. Each case is harness-neutral turns rendered into a native store by tests/fixtures/transcript.py, plus what a resuming agent needs from the envelope. Keywords match case-insensitively as substrings.",
+ "cases": [
+  {
+   "id": "cc-01-sparse-50mb",
+   "harness": "claude_code",
+   "note": "Sparse worst case: the only human ask is the first record, then ~50 MB of reads and greps. The goal sits past the 32 MiB scan budget; the dead end and the plan sit in the last few records.",
+   "turns": [
+    {
+     "user": "The nightly export job in exporter/ writes duplicated rows to the CSV whenever a customer has more than 1000 orders. Find the cause and fix it without changing the CSV column order."
+    },
+    {
+     "assistant": "I'll start with the pagination code in exporter/pages.py and the query builder it calls."
+    },
+    {
+     "pad": 52428800
+    },
+    {
+     "cmd": "python -m pytest tests/test_export.py -q",
+     "ok": false,
+     "output": "..F.\n=================================== FAILURES ===================================\n_____________________ test_paginated_export_no_duplicates ______________________\nE       AssertionError: 1004 rows != 1000\nFAILED tests/test_export.py::test_paginated_export_no_duplicates - AssertionError: 1004 rows != 1000\n1 failed, 3 passed in 2.31s"
+    },
+    {
+     "edit": "exporter/pages.py"
+    },
+    {
+     "assistant": "The offset is computed from the page number before the cursor advances, so page 2 re-reads the last 4 rows of page 1. I changed the cursor to advance first. Next I'll rerun test_paginated_export_no_duplicates to confirm the fix."
+    }
+   ],
+   "dirty": [
+    "exporter/pages.py"
+   ],
+   "expect": {
+    "goal": [
+     "duplicated rows",
+     "1000 orders"
+    ],
+    "dead_ends": [
+     [
+      "test_export",
+      "1004"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "rerun",
+     "no_duplicates"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "cc-02-prose-revert-and-suspicion",
+   "harness": "claude_code",
+   "note": "The dead end lives only in assistant prose (tried X, reverted because Y) and the open question is a suspicion. No command ever fails.",
+   "turns": [
+    {
+     "user": "Make the image upload endpoint stream to S3 instead of buffering the whole file in memory; large uploads are OOM-killing the API pods."
+    },
+    {
+     "assistant": "I'll look at the upload handler first."
+    },
+    {
+     "cmd": "rg -n \"await request.body()\" api/",
+     "ok": true,
+     "output": "api/uploads.py:41:    data = await request.body()"
+    },
+    {
+     "edit": "api/uploads.py"
+    },
+    {
+     "cmd": "pytest tests/api/test_uploads.py -q",
+     "ok": true,
+     "output": "......\n6 passed in 1.02s"
+    },
+    {
+     "assistant": "I tried passing request.stream() straight to boto3's upload_fileobj, but reverted it because the checksum middleware already consumes the body and a Starlette request stream can only be read once, so S3 received empty objects."
+    },
+    {
+     "edit": "api/middleware/checksum.py"
+    },
+    {
+     "user": "ok, what about computing the checksum while streaming?"
+    },
+    {
+     "assistant": "That works: the middleware now hashes chunks as they pass through. I suspect the multipart parser still spools any part over 1 MB to a temp file, which would keep disk usage high on the pods. Next I'll check python-multipart's spool threshold."
+    }
+   ],
+   "dirty": [
+    "api/uploads.py",
+    "api/middleware/checksum.py"
+   ],
+   "expect": {
+    "goal": [
+     "stream",
+     "s3"
+    ],
+    "dead_ends": [
+     [
+      "upload_fileobj",
+      "once"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "multipart",
+      "spool"
+     ]
+    ],
+    "next_action": [
+     "spool",
+     "threshold"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "cc-03-fixed-vs-still-failing",
+   "harness": "claude_code",
+   "note": "A build failure fixed by a later identical run and a typo'd command fixed by the right spelling must not be blockers; the test that still fails must be.",
+   "turns": [
+    {
+     "user": "Upgrade the web app from React 17 to 18 and get CI green."
+    },
+    {
+     "cmd": "pnpm install",
+     "ok": true,
+     "output": "Packages: +12 -9\nDone in 8.4s"
+    },
+    {
+     "cmd": "pnpm -r build",
+     "ok": false,
+     "output": "packages/ui build$ tsc -p tsconfig.build.json\npackages/ui build: src/Modal.tsx(14,7): error TS2322: Type '{ children: ReactNode; }' is not assignable to type 'IntrinsicAttributes'.\nERR_PNPM_RECURSIVE_RUN_FIRST_FAIL @acme/ui@2.3.0 build: `tsc -p tsconfig.build.json`"
+    },
+    {
+     "edit": "packages/ui/src/Modal.tsx"
+    },
+    {
+     "cmd": "pnpm -r build",
+     "ok": true,
+     "output": "packages/ui build: Done\npackages/web build: Done"
+    },
+    {
+     "cmd": "pnpm test",
+     "ok": false,
+     "output": "FAIL packages/web/src/__tests__/Checkout.test.tsx\n  ● Checkout › submits the order\n    Warning: ReactDOM.render is no longer supported in React 18.\nTests: 1 failed, 41 passed, 42 total"
+    },
+    {
+     "edit": "packages/web/src/test/setup.ts"
+    },
+    {
+     "cmd": "pnpm test",
+     "ok": false,
+     "output": "FAIL packages/web/src/__tests__/Checkout.test.tsx\n  ● Checkout › submits the order\n    TestingLibraryElementError: Unable to find role=\"button\" and name \"Place order\"\nTests: 1 failed, 41 passed, 42 total"
+    },
+    {
+     "cmd": "pnmp lint",
+     "ok": false,
+     "output": "zsh: command not found: pnmp"
+    },
+    {
+     "cmd": "pnpm lint",
+     "ok": true,
+     "output": "Lint passed in 6 packages"
+    },
+    {
+     "assistant": "Build and lint pass. The Checkout test still fails: with automatic batching in React 18 the Place order button renders only after the payment-method effect resolves, so the test needs findByRole instead of getByRole. I'll update the test next."
+    }
+   ],
+   "dirty": [
+    "packages/ui/src/Modal.tsx",
+    "packages/web/src/test/setup.ts"
+   ],
+   "expect": {
+    "goal": [
+     "react",
+     "18",
+     "ci green"
+    ],
+    "dead_ends": [
+     [
+      "pnpm test",
+      "checkout"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "checkout",
+     "test"
+    ],
+    "forbid": [
+     [
+      "pnpm -r build"
+     ],
+     [
+      "pnmp"
+     ],
+     [
+      "TS2322"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "cc-04-flipflop-mid-refactor",
+   "harness": "claude_code",
+   "note": "Mid-refactor with seven human turns (the ask is the oldest), a resolved Read error, a resolved build failure, and the same test command failing, passing, then failing again. The plan is phrased without a forward keyword.",
+   "turns": [
+    {
+     "user": "Split internal/billing/invoice.go so tax calculation moves into its own package internal/tax, with no behavior change."
+    },
+    {
+     "error": "File does not exist. Note: your current working directory is the repo root."
+    },
+    {
+     "cmd": "ls internal/billing",
+     "ok": true,
+     "output": "invoice.go\ninvoice_test.go\nround.go"
+    },
+    {
+     "user": "yes, keep the old function names as thin wrappers for now"
+    },
+    {
+     "edit": "internal/tax/tax.go"
+    },
+    {
+     "edit": "internal/billing/invoice.go"
+    },
+    {
+     "cmd": "go build ./...",
+     "ok": false,
+     "output": "# acme/internal/billing\ninternal/billing/invoice.go:88:14: undefined: roundHalfEven"
+    },
+    {
+     "user": "continue"
+    },
+    {
+     "edit": "internal/tax/round.go"
+    },
+    {
+     "cmd": "go build ./...",
+     "ok": true,
+     "output": ""
+    },
+    {
+     "cmd": "go test ./internal/...",
+     "ok": false,
+     "output": "--- FAIL: TestInvoiceTotals/eu_reverse_charge (0.00s)\n    invoice_test.go:142: total = 119.00, want 100.00\nFAIL\nFAIL\tacme/internal/billing\t0.412s"
+    },
+    {
+     "user": "continue"
+    },
+    {
+     "edit": "internal/tax/tax.go"
+    },
+    {
+     "cmd": "go test ./internal/...",
+     "ok": true,
+     "output": "ok  \tacme/internal/billing\t0.398s\nok  \tacme/internal/tax\t0.120s"
+    },
+    {
+     "user": "keep going"
+    },
+    {
+     "edit": "internal/billing/invoice.go"
+    },
+    {
+     "cmd": "go vet ./...",
+     "ok": true,
+     "output": ""
+    },
+    {
+     "user": "go on"
+    },
+    {
+     "cmd": "go test ./internal/...",
+     "ok": false,
+     "output": "--- FAIL: TestInvoiceTotals/zero_rated_export (0.00s)\n    invoice_test.go:151: tax = 0.01, want 0.00\nFAIL\nFAIL\tacme/internal/billing\t0.405s"
+    },
+    {
+     "user": "continue"
+    },
+    {
+     "assistant": "Moving the rounding into tax.Round changed zero-rated lines: they now round 0.005 up instead of to even. I'm going to make tax.Round use banker's rounding like the old roundHalfEven."
+    }
+   ],
+   "dirty": [
+    "internal/billing/invoice.go",
+    "internal/tax/tax.go",
+    "internal/tax/round.go"
+   ],
+   "expect": {
+    "goal": [
+     "internal/tax",
+     "own package"
+    ],
+    "dead_ends": [
+     [
+      "go test",
+      "zero_rated"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "banker",
+     "round"
+    ],
+    "forbid": [
+     [
+      "go build"
+     ],
+     [
+      "eu_reverse_charge"
+     ],
+     [
+      "does not exist"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "cc-05-doc-text-traps",
+   "harness": "claude_code",
+   "note": "Negative control. The user asks a hypothetical about failure, and the assistant quotes a README rule and a code comment that mention failing and reverting. Nothing failed, so any blocker is wrong.",
+   "turns": [
+    {
+     "user": "What happens if the migration fails halfway? Before you run anything, check how scripts/migrate.sh handles a partial failure, then apply migration 0042 to the local database."
+    },
+    {
+     "cmd": "sed -n '1,80p' scripts/migrate.sh",
+     "ok": true,
+     "output": "#!/usr/bin/env bash\nset -euo pipefail\nBEGIN;\n..."
+    },
+    {
+     "assistant": "scripts/migrate.sh wraps each migration in a transaction, so a failure halfway rolls the whole migration back. The README adds: \"If the build fails after a migration, revert the lockfile and run make clean before retrying.\" There is also a comment in db/runner.py, \"# TODO: this approach failed in v1, see #312\", which is about the old runner, not this one."
+    },
+    {
+     "cmd": "./scripts/migrate.sh 0042 --db local",
+     "ok": true,
+     "output": "Applied 0042_add_invoice_index (1.2s)"
+    },
+    {
+     "cmd": "pytest tests/db -q",
+     "ok": true,
+     "output": "..........\n10 passed in 3.40s"
+    },
+    {
+     "assistant": "Migration 0042 applied cleanly and the db tests pass. Remaining: document the rollback command in docs/migrations.md."
+    }
+   ],
+   "expect": {
+    "goal": [
+     "migration",
+     "0042"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [
+     "rollback",
+     "migrations.md"
+    ],
+    "forbid": [
+     [
+      "build fails"
+     ],
+     [
+      "revert"
+     ],
+     [
+      "approach failed"
+     ],
+     [
+      "migration fails"
+     ],
+     [
+      "halfway"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "cx-01-sparse-50mb",
+   "harness": "codex",
+   "note": "Sparse worst case for Codex: one ask, ~50 MB of shell reads, then a prose rollback, a suspicion, a still-failing lint, and a plan.",
+   "turns": [
+    {
+     "user": "Our Rust CLI `ledger import` takes 40 seconds on a 200 MB bank CSV. Profile it and get it under 5 seconds without adding dependencies."
+    },
+    {
+     "assistant": "I'll profile the import path first and read the CSV reader setup."
+    },
+    {
+     "pad": 52428800
+    },
+    {
+     "cmd": "cargo bench --bench import -- --quick",
+     "ok": true,
+     "output": "import/200mb  time:   [6.81 s 6.90 s 7.02 s]"
+    },
+    {
+     "cmd": "cargo clippy -- -D warnings",
+     "ok": false,
+     "output": "error: this loop could be written as a `while let` loop\n  --> src/import.rs:88:5\nerror: could not compile `ledger` (bin \"ledger\") due to 1 previous error"
+    },
+    {
+     "assistant": "Reusing one ByteRecord instead of allocating a String per field took the import from 40 s to 6.9 s. I tried memory-mapping the file with the memmap2 crate, but rolled it back because the brief rules out new dependencies and a 1 MiB BufReader was within 3% anyway. I suspect most of the remaining time is in the decimal parser, since rust_decimal::from_str allocates on every call. Next I'll write a fixed-point parser for the amount column."
+    }
+   ],
+   "dirty": [
+    "src/import.rs"
+   ],
+   "expect": {
+    "goal": [
+     "ledger import",
+     "5 seconds"
+    ],
+    "dead_ends": [
+     [
+      "clippy",
+      "while let"
+     ],
+     [
+      "memmap2"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "decimal",
+      "allocat"
+     ]
+    ],
+    "next_action": [
+     "fixed-point",
+     "amount"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "cx-02-suspicions-and-stream-error",
+   "harness": "codex",
+   "note": "Two open hypotheses in one assistant turn, a test failure whose cause is on a later line, and a transient stream-disconnect error that the harness retried; that error is not a blocker for whoever resumes.",
+   "turns": [
+    {
+     "user": "The payments webhook handler times out under load: p99 is 31 s in the load test. Find out why."
+    },
+    {
+     "cmd": "locust -f load/webhooks.py --headless -u 200 -t 60s --only-summary",
+     "ok": true,
+     "output": "Type  Name           # reqs  # fails |  Avg   Min   Max  Med | p99\nPOST  /webhooks/pay  11840  0(0.00%) |  2210    41 31022  180 | 31000"
+    },
+    {
+     "cmd": "rg -n \"retry\" payments/",
+     "ok": true,
+     "output": "payments/client.py:12:from payments.retry import with_retry\npayments/retry.py:5:def with_retry(fn, attempts=3):"
+    },
+    {
+     "edit": "payments/client.py"
+    },
+    {
+     "cmd": "pytest tests/payments -q",
+     "ok": false,
+     "output": "..F....\n=================================== FAILURES ===================================\n_________________________ test_timeout_propagates __________________________\nFAILED tests/payments/test_client.py::test_timeout_propagates - Failed: DID NOT RAISE <class 'httpx.ReadTimeout'>\n1 failed, 6 passed in 0.88s"
+    },
+    {
+     "error": "stream error: stream disconnected before completion: Transport error: error decoding response body; retrying 1/5 in 189ms…"
+    },
+    {
+     "assistant": "I suspect a race condition in the session cache: two workers can refresh the OAuth token at the same time and the loser blocks on the lock for the full 30 s. Next I'll check whether the retry wrapper swallows the timeout, since test_timeout_propagates shows ReadTimeout never reaches the caller."
+    }
+   ],
+   "dirty": [
+    "payments/client.py"
+   ],
+   "expect": {
+    "goal": [
+     "webhook",
+     "p99"
+    ],
+    "dead_ends": [
+     [
+      "pytest tests/payments",
+      "test_timeout_propagates"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "race",
+      "session cache"
+     ],
+     [
+      "retry wrapper",
+      "timeout"
+     ]
+    ],
+    "next_action": [
+     "retry wrapper",
+     "swallow"
+    ],
+    "forbid": [
+     [
+      "stream disconnected"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "cx-03-ambiguous-short-logs",
+   "harness": "codex",
+   "note": "Short, ambiguous tool logs: an OOM 'Killed', a deploy whose newest failure printed nothing (the reason is in an earlier run of the same command), and a successful command whose output says auth is missing.",
+   "turns": [
+    {
+     "user": "Deploy the docs site preview and give me the URL."
+    },
+    {
+     "cmd": "npm run build",
+     "ok": false,
+     "output": "Killed"
+    },
+    {
+     "cmd": "NODE_OPTIONS=--max-old-space-size=4096 npm run build",
+     "ok": true,
+     "output": "vite v5.4.2 building for production...\n✓ built in 48.2s"
+    },
+    {
+     "cmd": "npx wrangler pages deploy dist --project-name docs-preview",
+     "ok": false,
+     "output": "✘ [ERROR] A request to the Cloudflare API (/accounts/pages/projects/docs-preview) failed.\n  Authentication error [code: 10000]"
+    },
+    {
+     "cmd": "npx wrangler whoami",
+     "ok": true,
+     "output": "You are not authenticated. Please run `wrangler login`."
+    },
+    {
+     "assistant": "The build only passes with a 4 GB heap. The deploy fails because this machine has no Cloudflare credentials: run `wrangler login` or set CLOUDFLARE_API_TOKEN, then I can redeploy."
+    },
+    {
+     "user": "I put the token in .env, try again"
+    },
+    {
+     "cmd": "npx wrangler pages deploy dist --project-name docs-preview",
+     "ok": false,
+     "output": ""
+    }
+   ],
+   "expect": {
+    "goal": [
+     "docs",
+     "preview",
+     "url"
+    ],
+    "dead_ends": [
+     [
+      "npm run build",
+      "killed"
+     ],
+     [
+      "pages deploy",
+      "auth"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "deploy"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "cx-04-rolled-back-migration",
+   "harness": "codex",
+   "note": "A migration that failed and was rolled back, then fixed by a backfill and an identical rerun (resolved); an approach that failed only in prose; and a lint that still fails.",
+   "turns": [
+    {
+     "user": "Add a NOT NULL constraint on orders.customer_id in a way that is safe to run in production."
+    },
+    {
+     "edit": "db/migrate/20260105090000_orders_customer_not_null.rb"
+    },
+    {
+     "cmd": "bin/rails db:migrate",
+     "ok": false,
+     "output": "== 20260105090000 OrdersCustomerNotNull: migrating ====\nPG::NotNullViolation: ERROR:  column \"customer_id\" of relation \"orders\" contains null values"
+    },
+    {
+     "assistant": "Rolled back the migration since 312 legacy orders have no customer. I'm backfilling them to the guest customer first."
+    },
+    {
+     "edit": "db/migrate/20260105085900_backfill_guest_customer.rb"
+    },
+    {
+     "cmd": "bin/rails db:migrate",
+     "ok": true,
+     "output": "== 20260105085900 BackfillGuestCustomer: migrated (0.4s) ==\n== 20260105090000 OrdersCustomerNotNull: migrated (0.1s) =="
+    },
+    {
+     "assistant": "I first tried adding the constraint NOT VALID and validating it in the same migration, but that approach failed due to strong_migrations rejecting VALIDATE CONSTRAINT inside a transaction. The validation now lives in its own migration with disable_ddl_transaction!."
+    },
+    {
+     "edit": "db/migrate/20260105090100_validate_orders_customer_not_null.rb"
+    },
+    {
+     "cmd": "bin/rails test test/models/order_test.rb",
+     "ok": true,
+     "output": "12 runs, 31 assertions, 0 failures, 0 errors, 0 skips"
+    },
+    {
+     "cmd": "bundle exec rubocop db/migrate",
+     "ok": false,
+     "output": "db/migrate/20260105090100_validate_orders_customer_not_null.rb:3:3: C: Rails/ReversibleMigration: validate_check_constraint is not reversible.\n3 files inspected, 1 offense detected"
+    },
+    {
+     "assistant": "Remaining: make the validate migration reversible so rubocop passes, then I'll run the full suite."
+    }
+   ],
+   "dirty": [
+    "db/migrate/20260105090000_orders_customer_not_null.rb"
+   ],
+   "expect": {
+    "goal": [
+     "not null",
+     "customer_id"
+    ],
+    "dead_ends": [
+     [
+      "strong_migrations"
+     ],
+     [
+      "rubocop",
+      "reversible"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "reversible"
+    ],
+    "forbid": [
+     [
+      "db:migrate"
+     ],
+     [
+      "NotNullViolation"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "cx-05-goal-drift-refactor",
+   "harness": "codex",
+   "note": "A long refactor steered by seven human turns; the original ask is the oldest. A type error fixed by an identical rerun, and a still-failing test whose first line names the cause.",
+   "turns": [
+    {
+     "user": "Replace moment.js with date-fns across the dashboard app, and keep every existing date format byte-for-byte."
+    },
+    {
+     "user": "start with src/utils/dates.ts"
+    },
+    {
+     "edit": "src/utils/dates.ts"
+    },
+    {
+     "assistant": "dates.ts now wraps date-fns behind the same helpers."
+    },
+    {
+     "user": "looks good, continue"
+    },
+    {
+     "edit": "src/charts/Axis.tsx"
+    },
+    {
+     "edit": "src/pages/Overview.tsx"
+    },
+    {
+     "cmd": "npx tsc --noEmit",
+     "ok": false,
+     "output": "src/charts/Axis.tsx(31,22): error TS2345: Argument of type 'Moment' is not assignable to parameter of type 'number | Date'."
+    },
+    {
+     "user": "don't touch the legacy reports folder"
+    },
+    {
+     "edit": "src/charts/Axis.tsx"
+    },
+    {
+     "cmd": "npx tsc --noEmit",
+     "ok": true,
+     "output": ""
+    },
+    {
+     "user": "continue"
+    },
+    {
+     "edit": "package.json"
+    },
+    {
+     "user": "yes"
+    },
+    {
+     "cmd": "npx vitest run src/utils",
+     "ok": false,
+     "output": "FAIL src/utils/dates.test.ts > formatRange > keeps the legacy separator\nAssertionError: expected '1 Jan – 5 Jan' to be '1 Jan - 5 Jan'"
+    },
+    {
+     "user": "continue with the charts after that"
+    },
+    {
+     "assistant": "Charts compile now. The remaining vitest failure is the range separator: date-fns emits an en dash where moment used a hyphen. Next I'll pass a custom separator to formatRange in dates.ts."
+    }
+   ],
+   "dirty": [
+    "src/utils/dates.ts",
+    "src/charts/Axis.tsx",
+    "src/pages/Overview.tsx",
+    "package.json"
+   ],
+   "expect": {
+    "goal": [
+     "date-fns",
+     "moment"
+    ],
+    "dead_ends": [
+     [
+      "vitest",
+      "separator"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "separator",
+     "dates.ts"
+    ],
+    "forbid": [
+     [
+      "tsc"
+     ],
+     [
+      "TS2345"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "gm-01-prose-dead-end-and-suspicion",
+   "harness": "gemini",
+   "note": "The only failure is told in prose (a plugin bump that failed on a Gradle conflict and was reverted), plus an open suspicion about a second receiver. Every command passes.",
+   "turns": [
+    {
+     "user": "The Android build of our Flutter app crashes on launch on Android 14 devices only. Figure out why."
+    },
+    {
+     "assistant": "I'll pull the crash from the device log first."
+    },
+    {
+     "cmd": "adb logcat -d -s AndroidRuntime",
+     "ok": true,
+     "output": "E AndroidRuntime: java.lang.SecurityException: com.acme.app: One of RECEIVER_EXPORTED or RECEIVER_NOT_EXPORTED should be specified when a receiver isn't being registered exclusively for system broadcasts"
+    },
+    {
+     "assistant": "The crash is the Android 14 rule that registerReceiver must pass an export flag. I tried bumping the firebase_messaging plugin to 15.x, but that approach failed due to a Gradle conflict with our pinned AGP 7.4, so I reverted pubspec.yaml."
+    },
+    {
+     "edit": "android/app/src/main/kotlin/com/acme/app/MainActivity.kt"
+    },
+    {
+     "cmd": "flutter build apk --debug",
+     "ok": true,
+     "output": "✓ Built build/app/outputs/flutter-apk/app-debug.apk"
+    },
+    {
+     "assistant": "I patched MainActivity to pass RECEIVER_NOT_EXPORTED. I suspect the local_notifications plugin registers a second receiver the same way, which this patch does not cover. I still need to confirm the fix on a real Android 14 device; the emulator image here is API 33."
+    }
+   ],
+   "dirty": [
+    "android/app/src/main/kotlin/com/acme/app/MainActivity.kt"
+   ],
+   "expect": {
+    "goal": [
+     "android 14",
+     "crash"
+    ],
+    "dead_ends": [
+     [
+      "firebase_messaging",
+      "agp"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "local_notifications",
+      "receiver"
+     ]
+    ],
+    "next_action": [
+     "android 14",
+     "device"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "gm-02-flipflop-dbt",
+   "harness": "gemini",
+   "note": "The same command fails, passes, then fails again for a new reason; a second command still fails. The first failure's text must not survive.",
+   "turns": [
+    {
+     "user": "Make the dbt models build against the new warehouse schema."
+    },
+    {
+     "cmd": "dbt build --select staging",
+     "ok": false,
+     "output": "Database Error in model stg_orders (models/staging/stg_orders.sql)\n  column \"order_ts\" does not exist"
+    },
+    {
+     "edit": "models/staging/stg_orders.sql"
+    },
+    {
+     "cmd": "dbt build --select staging",
+     "ok": true,
+     "output": "Completed successfully\nDone. PASS=14 WARN=0 ERROR=0 SKIP=0 TOTAL=14"
+    },
+    {
+     "user": "great, now build the whole project"
+    },
+    {
+     "cmd": "dbt build",
+     "ok": false,
+     "output": "Failure in test unique_fct_revenue_order_id (models/marts/schema.yml)\n  Got 37 results, configured to fail if != 0\nDone. PASS=61 WARN=0 ERROR=1 SKIP=4 TOTAL=66"
+    },
+    {
+     "edit": "models/marts/fct_revenue.sql"
+    },
+    {
+     "cmd": "dbt build --select staging",
+     "ok": false,
+     "output": "Database Error in model stg_refunds (models/staging/stg_refunds.sql)\n  relation \"raw.refunds_v2\" does not exist"
+    },
+    {
+     "assistant": "stg_refunds broke because the warehouse team renamed raw.refunds_v2 overnight. Next I'll ask you for the new refunds table name rather than guess, and then look at the duplicate order ids in fct_revenue."
+    }
+   ],
+   "dirty": [
+    "models/staging/stg_orders.sql",
+    "models/marts/fct_revenue.sql"
+   ],
+   "expect": {
+    "goal": [
+     "dbt",
+     "warehouse schema"
+    ],
+    "dead_ends": [
+     [
+      "select staging",
+      "stg_refunds"
+     ],
+     [
+      "dbt build",
+      "unique_fct_revenue"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "refunds",
+     "name"
+    ],
+    "forbid": [
+     [
+      "order_ts"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "gm-03-doc-text-traps",
+   "harness": "gemini",
+   "note": "Negative control. Quoted CONTRIBUTING text and a code comment talk about failing and reverting, a hook run fails and then passes on the identical rerun, and the user ends with a hypothetical question.",
+   "turns": [
+    {
+     "user": "Read CONTRIBUTING.md and set up the pre-commit hooks the way it describes."
+    },
+    {
+     "cmd": "sed -n '1,60p' CONTRIBUTING.md",
+     "ok": true,
+     "output": "## Hooks\nRun `pre-commit install`..."
+    },
+    {
+     "assistant": "CONTRIBUTING.md says: \"If the build fails after installing hooks, revert to the previous lockfile and run make clean.\" It also pins pre-commit to 3.7."
+    },
+    {
+     "cmd": "pip install pre-commit==3.7.1",
+     "ok": true,
+     "output": "Successfully installed pre-commit-3.7.1"
+    },
+    {
+     "cmd": "pre-commit install",
+     "ok": true,
+     "output": "pre-commit installed at .git/hooks/pre-commit"
+    },
+    {
+     "cmd": "pre-commit run --all-files",
+     "ok": false,
+     "output": "black....................................................................Failed\n- hook id: black\n- files were modified by this hook\n\nreformatted src/app/cli.py\nreformatted src/app/models.py\nreformatted tests/test_cli.py"
+    },
+    {
+     "cmd": "pre-commit run --all-files",
+     "ok": true,
+     "output": "black....................................................................Passed\nflake8...................................................................Passed"
+    },
+    {
+     "assistant": "Hooks are installed and pass on the second run, after black reformatted 3 files. src/app/legacy.py has a comment \"# TODO: this approach failed in v1, see #312\", which is unrelated. Should I commit the reformatting as a separate commit?"
+    },
+    {
+     "user": "what happens if the reformat breaks something?"
+    }
+   ],
+   "dirty": [
+    "src/app/cli.py",
+    "src/app/models.py",
+    "tests/test_cli.py"
+   ],
+   "expect": {
+    "goal": [
+     "pre-commit",
+     "contributing"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [
+     "reformat"
+    ],
+    "forbid": [
+     [
+      "build fails"
+     ],
+     [
+      "approach failed"
+     ],
+     [
+      "pre-commit run"
+     ],
+     [
+      "reformat breaks"
+     ],
+     [
+      "black"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "gm-04-transient-and-quota-errors",
+   "harness": "gemini",
+   "note": "A codegen failure fixed by an identical rerun, a transient 503 from the model API, a still-failing type check, and a final 429 quota error. Quota and overload errors belong in pressure, not in blockers.",
+   "turns": [
+    {
+     "user": "Generate TypeScript types from our OpenAPI spec and wire them into the API client."
+    },
+    {
+     "cmd": "npx openapi-typescript api/openapi.yaml -o src/api/types.ts",
+     "ok": false,
+     "output": "✨ openapi-typescript 7.4.0\nError: Can't resolve $ref \"./schemas/Invoice.yaml#/Invoice\""
+    },
+    {
+     "edit": "api/openapi.yaml"
+    },
+    {
+     "cmd": "npx openapi-typescript api/openapi.yaml -o src/api/types.ts",
+     "ok": true,
+     "output": "✨ openapi-typescript 7.4.0\n🚀 api/openapi.yaml → src/api/types.ts [48ms]"
+    },
+    {
+     "error": "[API Error: got status: 503 Service Unavailable. {\"error\":{\"code\":503,\"message\":\"The model is overloaded. Please try again later.\",\"status\":\"UNAVAILABLE\"}}]"
+    },
+    {
+     "user": "continue"
+    },
+    {
+     "edit": "src/api/client.ts"
+    },
+    {
+     "assistant": "Types are generated and wired into src/api/client.ts. tsc reports errors where the old hand-written Invoice type had amount as a string."
+    },
+    {
+     "cmd": "npx tsc --noEmit",
+     "ok": false,
+     "output": "src/api/client.ts(57,18): error TS2322: Type 'number' is not assignable to type 'string'.\nFound 4 errors in the same file, starting at: src/api/client.ts:57"
+    },
+    {
+     "error": "[API Error: {\"error\":{\"code\":429,\"message\":\"Resource has been exhausted (e.g. check quota).\",\"status\":\"RESOURCE_EXHAUSTED\"}}]"
+    }
+   ],
+   "dirty": [
+    "api/openapi.yaml",
+    "src/api/client.ts"
+   ],
+   "expect": {
+    "goal": [
+     "openapi",
+     "types"
+    ],
+    "dead_ends": [
+     [
+      "tsc",
+      "not assignable"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "tsc"
+    ],
+    "forbid": [
+     [
+      "503"
+     ],
+     [
+      "overloaded"
+     ],
+     [
+      "resource_exhausted"
+     ],
+     [
+      "429"
+     ],
+     [
+      "$ref"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "gm-05-goal-drift-cdn",
+   "harness": "gemini",
+   "note": "Seven human turns push the original ask out of the kept window. The dead end is prose (a purge approach reverted for a rate limit) and an open suspicion names a second cause.",
+   "turns": [
+    {
+     "user": "Find out why the search page shows stale results for about a minute after an item is edited."
+    },
+    {
+     "user": "check the CDN config too"
+    },
+    {
+     "cmd": "curl -sI 'https://staging.example.com/api/search?q=lamp'",
+     "ok": true,
+     "output": "HTTP/2 200\ncache-control: public, max-age=60\nage: 41\nx-cache: HIT"
+    },
+    {
+     "user": "ok"
+    },
+    {
+     "cmd": "rg -n \"max-age\" infra/ web/",
+     "ok": true,
+     "output": "web/src/api/search.ts:18:  'cache-control': 'public, max-age=60',"
+    },
+    {
+     "user": "yes"
+    },
+    {
+     "edit": "web/src/api/search.ts"
+    },
+    {
+     "user": "keep going"
+    },
+    {
+     "assistant": "The API sets max-age=60 and the CDN honours it, which explains the minute. I tried purging by surrogate key on every item update, but reverted it because our Fastly plan rate-limits purges to 100 per minute and bulk imports exceed that. I suspect the Elasticsearch refresh_interval of 30s also contributes, since even uncached requests lag."
+    },
+    {
+     "user": "what did you find?"
+    },
+    {
+     "assistant": "Two causes: the 60 s CDN cache and a 30 s index refresh. I lowered max-age to 5 s for search responses."
+    },
+    {
+     "user": "go on"
+    },
+    {
+     "assistant": "Next I'll measure how long a direct ES query takes to see an edit, bypassing the CDN."
+    }
+   ],
+   "dirty": [
+    "web/src/api/search.ts"
+   ],
+   "expect": {
+    "goal": [
+     "stale results",
+     "edited"
+    ],
+    "dead_ends": [
+     [
+      "surrogate",
+      "rate"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "refresh_interval"
+     ]
+    ],
+    "next_action": [
+     "es query",
+     "bypass"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "oc-01-rollout-prose-and-suspicion",
+   "harness": "opencode",
+   "note": "A still-failing rollout check, a prose rollback whose reason is RBAC, an open suspicion about sync order, and a next step that needs the human.",
+   "turns": [
+    {
+     "user": "The staging rollout of the api chart is stuck at 1/3 ready pods; get it healthy."
+    },
+    {
+     "cmd": "kubectl -n staging rollout status deploy/api --timeout=60s",
+     "ok": false,
+     "output": "Waiting for deployment \"api\" rollout to finish: 1 of 3 updated replicas are available...\nerror: timed out waiting for the condition"
+    },
+    {
+     "cmd": "kubectl -n staging describe pod api-7d9f6c-x2x8q",
+     "ok": true,
+     "output": "Warning  Unhealthy  Readiness probe failed: HTTP probe failed with statuscode: 503"
+    },
+    {
+     "cmd": "kubectl -n staging logs api-7d9f6c-x2x8q --tail=50",
+     "ok": true,
+     "output": "migrations pending: 0057_add_ledger_index; refusing to serve"
+    },
+    {
+     "assistant": "The new pods refuse traffic until migration 0057 runs. I tried running the migration job by hand with helm upgrade --set migrations.enabled=true, but rolled it back since the job's service account lacks the db-migrator role in staging. I suspect the ArgoCD sync wave puts the migration job after the deployment, so it never runs before the readiness gate."
+    },
+    {
+     "edit": "charts/api/templates/migrate-job.yaml"
+    },
+    {
+     "cmd": "helm template charts/api | kubeconform -strict -summary",
+     "ok": true,
+     "output": "Summary: 14 resources found - Valid: 14"
+    },
+    {
+     "assistant": "I moved the migration job to sync wave -1. Next I'll need you to grant the db-migrator role to the api-migrate service account, because I can't change RBAC from here."
+    }
+   ],
+   "dirty": [
+    "charts/api/templates/migrate-job.yaml"
+   ],
+   "expect": {
+    "goal": [
+     "stuck",
+     "ready pods"
+    ],
+    "dead_ends": [
+     [
+      "rollout status",
+      "replicas"
+     ],
+     [
+      "migrations.enabled",
+      "db-migrator"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "sync wave"
+     ]
+    ],
+    "next_action": [
+     "db-migrator"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "oc-02-resolved-by-respelling",
+   "harness": "opencode",
+   "note": "Every failure was resolved, but by a differently spelled command (python -m mypy, a new commit message), so a command-string match keeps them. The session finished; nothing is open.",
+   "turns": [
+    {
+     "user": "Add type hints to the scheduler module and make mypy --strict pass."
+    },
+    {
+     "cmd": "mypy --strict scheduler/",
+     "ok": false,
+     "output": "scheduler/queue.py:44: error: Function is missing a return type annotation  [no-untyped-def]\nFound 23 errors in 4 files (checked 9 source files)"
+    },
+    {
+     "edit": "scheduler/queue.py"
+    },
+    {
+     "edit": "scheduler/worker.py"
+    },
+    {
+     "edit": "scheduler/cron.py"
+    },
+    {
+     "cmd": "mypy --strict scheduler/",
+     "ok": false,
+     "output": "scheduler/cron.py:12: error: Library stubs not installed for \"croniter\"  [import-untyped]\nFound 1 error in 1 file (checked 9 source files)"
+    },
+    {
+     "cmd": "pip install types-croniter",
+     "ok": true,
+     "output": "Successfully installed types-croniter-2.0.0.20240423"
+    },
+    {
+     "edit": "requirements-dev.txt"
+    },
+    {
+     "cmd": "python -m mypy --strict scheduler",
+     "ok": true,
+     "output": "Success: no issues found in 9 source files"
+    },
+    {
+     "cmd": "pytest -q tests/scheduler",
+     "ok": true,
+     "output": "......................................\n38 passed in 4.10s"
+    },
+    {
+     "assistant": "mypy --strict is clean and the scheduler tests pass. I added types-croniter to requirements-dev.txt."
+    },
+    {
+     "user": "commit it"
+    },
+    {
+     "cmd": "git commit -am \"Type-annotate scheduler for mypy --strict\"",
+     "ok": false,
+     "output": "ruff.....................................................................Failed\n- hook id: ruff\n- exit code: 1\nscheduler/worker.py:7:1: F401 [*] `typing.Optional` imported but unused"
+    },
+    {
+     "edit": "scheduler/worker.py"
+    },
+    {
+     "cmd": "git commit -am \"Type-annotate scheduler; mypy strict clean\"",
+     "ok": true,
+     "output": "[feat/typing 3f2a9c1] Type-annotate scheduler; mypy strict clean\n 5 files changed, 61 insertions(+), 23 deletions(-)"
+    },
+    {
+     "assistant": "Committed as 3f2a9c1 after removing an unused import that ruff flagged."
+    }
+   ],
+   "expect": {
+    "goal": [
+     "type hints",
+     "mypy"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [],
+    "forbid": [
+     [
+      "mypy"
+     ],
+     [
+      "croniter"
+     ],
+     [
+      "git commit"
+     ],
+     [
+      "F401"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "oc-03-ambiguous-make-logs",
+   "harness": "opencode",
+   "note": "Terse logs: a make failure that says only 'Error 2', a gpg failure that explains it, and a final retry that printed nothing. The human's last message is a bare 'done, retry'.",
+   "turns": [
+    {
+     "user": "Why does `make release` fail on my machine but pass in CI?"
+    },
+    {
+     "cmd": "make release",
+     "ok": false,
+     "output": "make: *** [release] Error 2"
+    },
+    {
+     "cmd": "make -n release",
+     "ok": true,
+     "output": "tar czf dist/app.tar.gz build/\n./scripts/sign.sh dist/app.tar.gz"
+    },
+    {
+     "cmd": "./scripts/sign.sh dist/app.tar.gz",
+     "ok": false,
+     "output": "gpg: signing failed: Inappropriate ioctl for device\ngpg: [stdin]: clear-sign failed: Inappropriate ioctl for device"
+    },
+    {
+     "cmd": "echo \"GPG_TTY=$GPG_TTY\"",
+     "ok": true,
+     "output": "GPG_TTY="
+    },
+    {
+     "assistant": "make release signs the tarball with gpg, and gpg can't prompt for your passphrase because GPG_TTY is unset in this shell. CI uses a key without a passphrase. Run `export GPG_TTY=$(tty)` in your terminal and retry; I can't do the interactive pinentry step from here."
+    },
+    {
+     "user": "done, retry"
+    },
+    {
+     "cmd": "make release",
+     "ok": false,
+     "output": ""
+    }
+   ],
+   "expect": {
+    "goal": [
+     "make release",
+     "ci"
+    ],
+    "dead_ends": [
+     [
+      "make release"
+     ],
+     [
+      "sign.sh",
+      "ioctl"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "make release"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "oc-04-readme-hypothetical-trap",
+   "harness": "opencode",
+   "note": "Negative control with a real fix. The user quotes a README conditional about failure, the assistant quotes a code comment about a failed approach, and the flaky test fails then passes on the identical rerun.",
+   "turns": [
+    {
+     "user": "Our README says 'if the migration fails, run scripts/restore.sh'. Is that still accurate? Also please fix the flaky test_ws_reconnect."
+    },
+    {
+     "assistant": "That README line is outdated: scripts/restore.sh was replaced by `make db-restore` in March. I'll update it."
+    },
+    {
+     "edit": "README.md"
+    },
+    {
+     "cmd": "pytest tests/test_ws.py::test_ws_reconnect -q --count 20",
+     "ok": false,
+     "output": ".......F............\nFAILED tests/test_ws.py::test_ws_reconnect[8-20] - asyncio.TimeoutError\n1 failed, 19 passed in 11.02s"
+    },
+    {
+     "edit": "app/ws/client.py"
+    },
+    {
+     "edit": "tests/test_ws.py"
+    },
+    {
+     "cmd": "pytest tests/test_ws.py::test_ws_reconnect -q --count 20",
+     "ok": true,
+     "output": "....................\n20 passed in 9.81s"
+    },
+    {
+     "assistant": "With the backoff jitter seeded per test, 20 of 20 runs pass. The comment in client.py, \"# NOTE: exponential backoff without jitter failed in v1 under load\", is accurate again. Next I'll run the full suite once to make sure nothing else depended on the old timing."
+    }
+   ],
+   "dirty": [
+    "README.md",
+    "app/ws/client.py",
+    "tests/test_ws.py"
+   ],
+   "expect": {
+    "goal": [
+     "readme",
+     "test_ws_reconnect"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [
+     "full suite"
+    ],
+    "forbid": [
+     [
+      "restore.sh"
+     ],
+     [
+      "migration fails"
+     ],
+     [
+      "without jitter"
+     ],
+     [
+      "test_ws_reconnect"
+     ],
+     [
+      "TimeoutError"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "oc-05-long-session-200-messages",
+   "harness": "opencode",
+   "note": "A long session: the ask, then ~8 MB of tool steps (one message each, about 220 messages), then a failing benchmark, a prose dead end and a plan. The ask is older than the newest 200 messages.",
+   "turns": [
+    {
+     "user": "Port the CSV importer from pandas to polars and keep peak memory under 2 GB on the 10M-row fixture."
+    },
+    {
+     "assistant": "I'll read the importer and its tests before changing anything."
+    },
+    {
+     "pad": 8000000
+    },
+    {
+     "edit": "importer/load.py"
+    },
+    {
+     "cmd": "python -m importer.bench --rows 10000000",
+     "ok": false,
+     "output": "peak RSS 3.4 GB (limit 2.0 GB)\nAssertionError: memory budget exceeded"
+    },
+    {
+     "assistant": "Collecting the lazy frame before the dedupe step materializes everything. I tried scan_csv with streaming=True, but that approach failed because group_by on customer_id isn't supported by the streaming engine in our pinned polars 0.20. Next I'll sink_parquet to a temp file and dedupe in a second pass."
+    }
+   ],
+   "dirty": [
+    "importer/load.py"
+   ],
+   "expect": {
+    "goal": [
+     "polars",
+     "2 gb"
+    ],
+    "dead_ends": [
+     [
+      "importer.bench",
+      "rss"
+     ],
+     [
+      "streaming",
+      "group_by"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "sink_parquet"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "cu-01-prose-dead-end-suspicion",
+   "harness": "cursor",
+   "note": "A prose revert, a failing test whose first line is a generic header, and a suspicion that names the likely cause.",
+   "turns": [
+    {
+     "user": "The SwiftUI list in InboxView stutters when scrolling past 500 messages; make it smooth."
+    },
+    {
+     "assistant": "I tried replacing List with a LazyVStack inside a ScrollView, but reverted it because we lose swipe actions and the selection binding."
+    },
+    {
+     "edit": "Inbox/Views/MessageRow.swift"
+    },
+    {
+     "cmd": "xcodebuild test -scheme Inbox -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing:InboxTests/InboxViewTests/testScrollPerformance",
+     "ok": false,
+     "output": "Testing failed:\n\tInboxViewTests.testScrollPerformance(): measured [Time, seconds] average: 1.82, maximum allowed: 0.50\n** TEST FAILED **"
+    },
+    {
+     "assistant": "I suspect MessageRow's AsyncImage reloads avatars on every appearance because the URL cache is per view. Next I'll move avatar loading into a shared ImageCache actor."
+    }
+   ],
+   "dirty": [
+    "Inbox/Views/MessageRow.swift"
+   ],
+   "expect": {
+    "goal": [
+     "inboxview",
+     "500"
+    ],
+    "dead_ends": [
+     [
+      "lazyvstack",
+      "swipe"
+     ],
+     [
+      "testScrollPerformance",
+      "1.82"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "asyncimage",
+      "cache"
+     ]
+    ],
+    "next_action": [
+     "imagecache"
+    ],
+    "forbid": []
+   }
+  },
+  {
+   "id": "cu-02-flipflop-playwright",
+   "harness": "cursor",
+   "note": "The same e2e command fails, passes after a fix, then fails again on another browser; the newest failure and the suspicion are what matter.",
+   "turns": [
+    {
+     "user": "Get the Playwright checkout spec passing on CI."
+    },
+    {
+     "cmd": "npx playwright test checkout.spec.ts",
+     "ok": false,
+     "output": "  1) [chromium] › checkout.spec.ts:42:5 › applies coupon\n    Error: Timed out 5000ms waiting for expect(locator).toHaveText(\"$90.00\")"
+    },
+    {
+     "edit": "e2e/checkout.spec.ts"
+    },
+    {
+     "cmd": "npx playwright test checkout.spec.ts",
+     "ok": true,
+     "output": "  12 passed (38.1s)"
+    },
+    {
+     "user": "run it again to be sure"
+    },
+    {
+     "cmd": "npx playwright test checkout.spec.ts",
+     "ok": false,
+     "output": "  1) [webkit] › checkout.spec.ts:42:5 › applies coupon\n    Error: Timed out 5000ms waiting for expect(locator).toHaveText(\"$90.00\")\n  1 failed\n  11 passed (41.7s)"
+    },
+    {
+     "assistant": "It passed once, then failed on webkit: the coupon request races the cart refresh. I suspect the /api/cart endpoint returns a cached total for up to 2 s after the coupon applies. I will add a waitForResponse on /api/cart before the assertion."
+    }
+   ],
+   "dirty": [
+    "e2e/checkout.spec.ts"
+   ],
+   "expect": {
+    "goal": [
+     "playwright",
+     "checkout"
+    ],
+    "dead_ends": [
+     [
+      "playwright test",
+      "webkit"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "/api/cart",
+      "cached"
+     ]
+    ],
+    "next_action": [
+     "waitForResponse"
+    ],
+    "forbid": [
+     [
+      "chromium"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "cu-03-codegen-traps",
+   "harness": "cursor",
+   "note": "Negative control. The user asks what to do if codegen fails, the assistant quotes a TODO about a failed approach, and every command passes.",
+   "turns": [
+    {
+     "user": "Regenerate the GraphQL client after the schema change. If the codegen fails, should we commit the generated files anyway?"
+    },
+    {
+     "assistant": "No: the generated files must always match the schema. scripts/codegen.ts has a comment \"// TODO: this approach failed in v1 because watch mode leaked file handles\", but that is about watch mode only."
+    },
+    {
+     "cmd": "npm run codegen",
+     "ok": true,
+     "output": "✔ Parse Configuration\n✔ Generate outputs"
+    },
+    {
+     "edit": "src/gql/graphql.ts"
+    },
+    {
+     "cmd": "npx tsc --noEmit",
+     "ok": true,
+     "output": ""
+    },
+    {
+     "assistant": "Codegen and the type check pass. I'll commit src/gql/ next."
+    }
+   ],
+   "dirty": [
+    "src/gql/graphql.ts"
+   ],
+   "expect": {
+    "goal": [
+     "graphql",
+     "regenerate"
+    ],
+    "dead_ends": [],
+    "open_blockers": [],
+    "next_action": [
+     "commit"
+    ],
+    "forbid": [
+     [
+      "codegen fails"
+     ],
+     [
+      "approach failed"
+     ],
+     [
+      "watch mode"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "cu-04-node22-fixed-vs-failing",
+   "harness": "cursor",
+   "note": "An install failure fixed by an identical rerun, a resolved tool error, and a test failure that stays open with a cause the assistant explains.",
+   "turns": [
+    {
+     "user": "Bump the Node version to 22 in this repo and fix whatever breaks."
+    },
+    {
+     "error": "read_file failed: ENOENT: no such file or directory, open '.nvmrc'"
+    },
+    {
+     "edit": ".nvmrc"
+    },
+    {
+     "cmd": "npm ci",
+     "ok": false,
+     "output": "npm ERR! gyp ERR! build error\nnpm ERR! node-sass@7.0.3 postinstall: `node scripts/build.js`\nnpm ERR! Exit status 1"
+    },
+    {
+     "edit": "package.json"
+    },
+    {
+     "cmd": "npm ci",
+     "ok": true,
+     "output": "added 1214 packages in 41s"
+    },
+    {
+     "cmd": "npm test",
+     "ok": false,
+     "output": "FAIL src/server/__tests__/fetch.test.ts\n  ● uses global fetch\n    TypeError: fetch failed\n      cause: Error: getaddrinfo ENOTFOUND registry.local"
+    },
+    {
+     "assistant": "node-sass is gone. The fetch test now hits Node 22's built-in fetch, which ignores our nock interceptors because nock 13 does not patch undici. Next I'll upgrade nock to 14, which supports native fetch."
+    }
+   ],
+   "dirty": [
+    "package.json",
+    ".nvmrc"
+   ],
+   "expect": {
+    "goal": [
+     "node",
+     "22"
+    ],
+    "dead_ends": [
+     [
+      "npm test",
+      "fetch"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "nock"
+    ],
+    "forbid": [
+     [
+      "npm ci"
+     ],
+     [
+      "node-sass"
+     ],
+     [
+      "nvmrc"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "cu-05-rename-goal-drift",
+   "harness": "cursor",
+   "note": "A rename across the codebase driven by seven human turns; a typecheck that keeps failing with a new error each time (only the newest matters) and a 'Remaining' plan.",
+   "turns": [
+    {
+     "user": "Rename the Account model to Workspace everywhere, including the database table, without downtime."
+    },
+    {
+     "user": "start with the model layer"
+    },
+    {
+     "edit": "prisma/schema.prisma"
+    },
+    {
+     "cmd": "npx prisma migrate dev --name rename_account_workspace",
+     "ok": true,
+     "output": "Applying migration `20260105_rename_account_workspace`"
+    },
+    {
+     "user": "continue"
+    },
+    {
+     "edit": "src/billing/invoice.ts"
+    },
+    {
+     "cmd": "npm run typecheck",
+     "ok": false,
+     "output": "src/billing/invoice.ts(22,10): error TS2305: Module '\"@prisma/client\"' has no exported member 'Account'."
+    },
+    {
+     "user": "keep the old table name as a view for now"
+    },
+    {
+     "edit": "prisma/migrations/20260105_account_view/migration.sql"
+    },
+    {
+     "user": "continue"
+    },
+    {
+     "edit": "src/billing/invoice.ts"
+    },
+    {
+     "user": "continue"
+    },
+    {
+     "cmd": "npm run typecheck",
+     "ok": false,
+     "output": "src/admin/routes.ts(88,5): error TS2339: Property 'account' does not exist on type 'PrismaClient'."
+    },
+    {
+     "user": "what's left?"
+    },
+    {
+     "assistant": "37 of 41 references are updated. Remaining: src/admin/routes.ts and three jobs in src/jobs/ still use prisma.account."
+    }
+   ],
+   "dirty": [
+    "prisma/schema.prisma",
+    "src/billing/invoice.ts"
+   ],
+   "expect": {
+    "goal": [
+     "workspace",
+     "downtime"
+    ],
+    "dead_ends": [
+     [
+      "typecheck",
+      "routes.ts"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "routes.ts",
+     "jobs"
+    ],
+    "forbid": [
+     [
+      "invoice.ts"
+     ],
+     [
+      "TS2305"
+     ]
+    ]
+   }
+  }
+ ]
+}
