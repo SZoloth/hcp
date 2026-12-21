@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harness-continuity"
+version = "0.1.0"
+description = "Harness Continuity Protocol: zero-token session checkpoints and quota pressure across coding harnesses"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+dependencies = []
+classifiers = [
+  "Environment :: Console",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development",
+]
+
+[project.scripts]
+hcp = "hcp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,53 @@
+"""examples/ are real CLI output on the fixture sandbox; they must keep matching the contract."""
+import json
+import re
+import shlex
+import unittest
+from pathlib import Path
+
+from hcp import envelope, schema, tokens, validate
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+LEAKS = re.compile(r"/private|/var/folders|/tmp/|/Users/alice|/home/alice")
+
+
+def load(name):
+    return json.loads((EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+class Examples(unittest.TestCase):
+    def test_checkpoint_is_valid_compact_and_in_budget(self):
+        cp = load("checkpoint.json")
+        self.assertEqual(validate.errors(cp), [])
+        self.assertLessEqual(tokens.count_json(cp), schema.MAX_TOKENS)
+        self.assertEqual(cp["repo_root"], "~/code/app")
+        self.assertEqual(envelope.compact(cp), cp)   # nothing empty is spelled out
+        self.assertNotIn("null", json.dumps(cp))
+
+    def test_over_budget_is_valid_but_too_big(self):
+        cp = load("over-budget.json")
+        self.assertEqual(validate.errors(cp), [])
+        self.assertGreater(tokens.count_json(cp), schema.MAX_TOKENS)
+
+    def test_invalid_misses_a_required_field_and_has_a_wrong_type(self):
+        errs = validate.errors(load("invalid.json"))
+        self.assertEqual(len(errs), 2)
+        self.assertTrue(any(e.endswith(": required") for e in errs), errs)
+        self.assertTrue(any("expected" in e for e in errs), errs)
+
+    def test_handoff_markdown_matches_the_checkpoint(self):
+        self.assertEqual((EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8"), envelope.render_md(load("checkpoint.json")))
+
+    def test_the_codex_command_embeds_the_handoff(self):
+        argv = shlex.split((EXAMPLES / "handoff-codex.txt").read_text(encoding="utf-8"))
+        self.assertEqual((argv[0], len(argv)), ("codex", 2))
+        self.assertIn((EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8").strip(), argv[1])
+
+    def test_no_sandbox_path_or_real_home_leaks(self):
+        for path in EXAMPLES.iterdir():
+            with self.subTest(file=path.name):
+                self.assertIsNone(LEAKS.search(path.read_text(encoding="utf-8")))
+
+
+if __name__ == "__main__":
+    unittest.main()

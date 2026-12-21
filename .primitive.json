@@ -1,0 +1,14 @@
+{
+  "name": "hcp",
+  "cmd": ["env", "PYTHONPATH=src", "python3", "-m", "hcp"],
+  "checks": {
+    "help": {},
+    "bad_usage": {},
+    "clean": {"args": ["inspect", "examples/checkpoint.json"]},
+    "findings": {"args": ["inspect", "examples/over-budget.json"]},
+    "json": {"args": ["schema"]},
+    "tokens": {"args": ["guide"], "budget": 450},
+    "guide": {"budget": 450},
+    "chaos": {"args": ["inspect", "examples/checkpoint.json"]}
+  }
+}

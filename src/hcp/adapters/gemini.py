@@ -1,0 +1,318 @@
+"""Gemini CLI adapter: <home>/.gemini/tmp/<project>/chats/session-<time>-<id>.json or .jsonl.
+
+A .json file is one object holding every message and must be parsed whole, so it is refused
+above the byte budget. A .jsonl file is a header line followed by message records and
+{"$set": {"messages": [...]}} patches, and is read from the end like any other transcript.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from typing import List, Optional, Tuple
+
+from hcp import tail
+from hcp.adapters.generic import RATE_LIMIT, env_window, first_line, text_of, user_text
+from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home
+
+NAME = "gemini"
+LABEL = "Gemini CLI"
+ENV = ("GEMINI_CLI_HOME",)
+
+DEFAULT_WINDOW = 1_048_576
+SHELL_TOOLS = ("run_shell_command",)
+EDIT_TOOLS = ("write_file", "replace", "edit")
+KINDS = ("user", "gemini", "info", "error", "warning")
+FAILED = ("error", "cancelled")
+
+_SESSION_ID = re.compile(rb'"sessionId"\s*:\s*"([^"\\]+)"')
+_EXIT_CODE = re.compile(r"Exit Code:\s*(-?\d+)")
+_REFERENCED = "--- Content from referenced files ---"
+_RESULT_CAP = 4000
+
+
+def root() -> str:
+    return os.path.join(env_path(*ENV) or home(), ".gemini")
+
+
+def _read_text(path: str, n: int = 4096) -> str:
+    return tail.head(path, n).decode("utf-8", errors="replace")
+
+
+def _norm(path: str) -> str:
+    return os.path.normpath(path) if path else ""
+
+
+def _projects(cwd: Optional[str]) -> List[Tuple[str, str]]:
+    """(project dir, project cwd) for every tmp/<project> dir that belongs to `cwd` (all when None)."""
+    tmp = os.path.join(root(), "tmp")
+    try:
+        names = sorted(os.listdir(tmp))
+    except OSError:
+        return []
+    hashes = set()
+    if cwd:
+        for c in {cwd, os.path.realpath(cwd)}:
+            hashes.add(hashlib.sha256(c.encode("utf-8")).hexdigest())
+    wanted = {_norm(cwd), _norm(os.path.realpath(cwd))} if cwd else set()
+    out = []
+    for name in names:
+        d = os.path.join(tmp, name)
+        if not os.path.isdir(d):
+            continue
+        marker = _read_text(os.path.join(d, ".project_root")).strip()
+        if cwd is None:
+            out.append((d, marker))
+        elif marker and _norm(marker) in wanted:
+            out.append((d, marker))
+        elif name in hashes:
+            out.append((d, cwd))
+    return out
+
+
+def _chat_files(project: str) -> List[Tuple[float, str]]:
+    out = []
+    try:
+        with os.scandir(os.path.join(project, "chats")) as it:
+            for e in it:
+                if e.name.startswith("session-") and e.name.endswith((".json", ".jsonl")) and e.is_file():
+                    try:
+                        out.append((e.stat().st_mtime, e.path))
+                    except OSError:
+                        continue
+    except OSError:
+        pass
+    return out
+
+
+def _stem(path: str) -> str:
+    return os.path.basename(path).rsplit(".", 1)[0]
+
+
+def _session_id(path: str) -> str:
+    m = _SESSION_ID.search(tail.head(path, 4096))
+    return m.group(1).decode("utf-8", errors="replace") if m else _stem(path)
+
+
+def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
+    found = []
+    for project, pcwd in _projects(cwd):
+        for mtime, path in _chat_files(project):
+            found.append((mtime, path, pcwd))
+    found.sort(reverse=True)
+    return [Ref(NAME, _session_id(p), p, c, m) for m, p, c in found[:limit]]
+
+
+def by_id(session_id: str) -> Optional[Ref]:
+    if not session_id:
+        return None
+    everything = []
+    for project, pcwd in _projects(None):
+        for mtime, path in _chat_files(project):
+            everything.append((mtime, path, pcwd))
+    everything.sort(reverse=True)
+    short = session_id[:8]
+    likely = [e for e in everything if short in os.path.basename(e[1])]
+    for mtime, path, pcwd in likely + [e for e in everything if e not in likely]:
+        if _session_id(path) == session_id or _stem(path) == session_id:
+            return Ref(NAME, session_id, path, pcwd, mtime)
+    return None
+
+
+def _int(v: object) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+def _strings(obj: object, out: List[str], depth: int = 0) -> None:
+    if depth > 6 or sum(map(len, out)) > _RESULT_CAP:
+        return
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            _strings(v, out, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            _strings(v, out, depth + 1)
+
+
+def _error_line(text: str) -> str:
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("Error:"):
+            body = s[len("Error:"):].strip()
+            if body and body != "(none)":
+                return fold(body, 160)
+    return ""
+
+
+class _Scan:
+    """State of one newest-first pass over Gemini message records."""
+
+    def __init__(self, want: Optional[dict]):
+        self.col = Collector(want)
+        self.seen = set()
+        self.replied = False
+        self.ctx: Optional[int] = None
+        self.limited = False
+        self.note = ""
+        self.model = ""
+        self.last_active = ""
+
+    @property
+    def done(self) -> bool:
+        return self.col.full() and self.ctx is not None and self.replied
+
+    def feed(self, m: dict) -> None:
+        mid = m.get("id")
+        if isinstance(mid, str):
+            if mid in self.seen:
+                return
+            self.seen.add(mid)
+        if not self.last_active and isinstance(m.get("timestamp"), str):
+            self.last_active = m["timestamp"]
+        kind = m.get("type")
+        if kind == "gemini":
+            self._gemini(m)
+        elif kind == "user":
+            self.col.add(Event("user", user_text(self._user(m.get("content")))))
+        elif kind == "error":
+            self._error(m)
+
+    @staticmethod
+    def _user(content: object) -> str:
+        return text_of(content).split(_REFERENCED, 1)[0]
+
+    def _gemini(self, m: dict) -> None:
+        self.replied = True
+        if not self.model and isinstance(m.get("model"), str):
+            self.model = m["model"]
+        tokens = m.get("tokens")
+        if self.ctx is None and isinstance(tokens, dict):
+            total = _int(tokens.get("input")) + _int(tokens.get("output"))
+            if total:
+                self.ctx = total
+        calls = m.get("toolCalls")
+        if isinstance(calls, list):
+            for call in reversed(calls):
+                if isinstance(call, dict):
+                    self._tool(call)
+        self.col.add(Event("assistant", fold(text_of(m.get("content")), 280)))
+
+    def _error(self, m: dict) -> None:
+        text = text_of(m.get("content"))
+        self.col.add(Event("error", fold(text, 200)))
+        if not self.replied and not self.limited and RATE_LIMIT.search(text):
+            self.limited, self.note = True, fold(text, 160)
+
+    def _tool(self, call: dict) -> None:
+        name = call.get("name")
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        status = call.get("status")
+        if name in SHELL_TOOLS:
+            cmd = args.get("command")
+            if isinstance(cmd, str):
+                ok, detail = self._outcome(call)
+                self.col.add(Event("command", fold(cmd, 200), ok, detail))
+        elif status in FAILED:
+            _, detail = self._outcome(call)
+            self.col.add(Event("error", fold("%s: %s" % (name, detail or status), 200)))
+        elif name in EDIT_TOOLS:
+            for key in ("file_path", "absolute_path", "path"):
+                if isinstance(args.get(key), str) and args[key]:
+                    self.col.add(Event("edit", args[key]))
+                    break
+
+    @staticmethod
+    def _outcome(call: dict) -> Tuple[Optional[bool], str]:
+        display = call.get("resultDisplay")
+        parts: List[str] = [display] if isinstance(display, str) else []
+        _strings(call.get("result"), parts)
+        text = "\n".join(parts)[:_RESULT_CAP]
+        m = _EXIT_CODE.search(text)
+        status = call.get("status")
+        detail = _error_line(text) or first_line(display if isinstance(display, str) else text)
+        if status == "cancelled":
+            return False, detail or "cancelled"
+        if status == "error" or (m and int(m.group(1)) != 0):
+            return False, detail
+        if status == "success":
+            return True, ""
+        return None, ""
+
+
+def _finish(ref: Ref, scan: _Scan, scanned: int, truncated: bool) -> Session:
+    sig = Signals(
+        context_tokens=scan.ctx,
+        context_window=env_window() or DEFAULT_WINDOW,
+        rate_limited=scan.limited,
+        rate_limit_note=scan.note,
+    )
+    return Session(
+        ref=ref,
+        signals=sig,
+        events=scan.col.events(),
+        model=scan.model,
+        last_active=scan.last_active,
+        bytes_scanned=scanned,
+        truncated=truncated,
+    )
+
+
+def _load_json(ref: Ref, budget: int, want: Optional[dict]) -> Session:
+    scan = _Scan(want)
+    size = os.path.getsize(ref.path)
+    if size > budget:
+        return _finish(ref, scan, 0, True)
+    with open(ref.path, "rb") as f:
+        data = json.loads(f.read().decode("utf-8", errors="replace"))
+    messages = data.get("messages") if isinstance(data, dict) else None
+    for m in reversed(messages if isinstance(messages, list) else []):
+        if isinstance(m, dict):
+            scan.feed(m)
+            if scan.done:
+                break
+    if isinstance(data, dict) and not scan.last_active and isinstance(data.get("lastUpdated"), str):
+        scan.last_active = data["lastUpdated"]
+    return _finish(ref, scan, size, False)
+
+
+def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
+    scan = _Scan(want)
+    stats = tail.TailStats()
+    broke = False
+    for line in tail.reverse_lines(ref.path, budget, stats):
+        if b'"type"' not in line and b'"$set"' not in line:
+            continue
+        rec = tail.parse(line, stats)
+        if rec is None:
+            continue
+        patch = rec.get("$set")
+        if isinstance(patch, dict):
+            msgs = patch.get("messages")
+            for m in reversed(msgs if isinstance(msgs, list) else []):
+                if isinstance(m, dict):
+                    scan.feed(m)
+        elif rec.get("type") in KINDS:
+            scan.feed(rec)
+        if scan.done:
+            broke = True
+            break
+    return _finish(ref, scan, stats.bytes_read, not broke and not stats.exhausted)
+
+
+def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:
+    loader = _load_json if ref.path.endswith(".json") else _load_jsonl
+    try:
+        return loader(ref, budget, want)
+    except (OSError, ValueError, RecursionError):
+        return _finish(ref, _Scan(want), 0, False)
+
+
+def launch(prompt: str) -> List[str]:
+    return ["gemini", "-i", prompt]
+
+
+def resume(session_id: str) -> List[str]:
+    return ["gemini", "--resume", session_id]

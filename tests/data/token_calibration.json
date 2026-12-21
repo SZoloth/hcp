@@ -1,0 +1,663 @@
+{
+ "about": "Real token counts for hcp.tokens calibration. claude_opus_5_5 from the count_tokens API (baseline message overhead subtracted); o200k_base and cl100k_base from tiktoken.",
+ "samples": [
+  {
+   "kind": "envelope",
+   "text": "{\"schema\":\"hcp.checkpoint.v1\",\"hcp\":\"0.1\",\"source_harness\":\"claude_code\",\"session_id\":\"11111111-1111-4111-8111-111111111111\",\"model\":\"claude-sonnet-4-5\",\"captured_at\":\"2026-01-05T10:02:48.000Z\",\"repo_root\":\"/home/alice/work/repo\",\"branch\":\"main\",\"head_sha\":\"0cf22b88f848\",\"dirty_files\":[\" M app.py\"],\"diff_stat\":\"1 file changed, 1 insertion(+), 1 deletion(-)\",\"pressure\":{\"level\":\"rate_limited\",\"context_pct\":82.0,\"headroom_tokens\":36000,\"quota_used_pct\":null,\"rate_limited\":true,\"note\":\"You've hit your session limit · resets 5pm (America/Denver)\",\"resets_at\":null},\"recent_intents\":[\"Great. Run the linter and summarize what changed.\"],\"last_assistant_state\":\"Lint is clean. I fixed the token check in x.py and added a regression test.\",\"files_touched\":[\"~/secret-project/x.py\",\"~/secret-project/tests/test_regression.py\"],\"recent_commands_or_errors\":[{\"cmd\":\"pytest -x tests/test_login.py\",\"ok\":false,\"error\":\"FAILED tests/test_login.py::test_login - AssertionError: to…\"},{\"cmd\":\"ruff check .\",\"ok\":true}],\"open_blockers\":[\"Rate limited: You've hit your session limit · resets 5pm (America/Denver)\",\"context 82% full\"],\"next_action\":\"Resolve: Rate limited: You've hit your session limit · resets 5pm (America/Denver)\",\"redactions_applied\":10,\"provenance\":{\"extractor\":\"heuristic\",\"bytes_scanned\":13200,\"truncated\":false,\"dropped\":10}}",
+   "claude_opus_5_5": 596,
+   "o200k_base": 380,
+   "cl100k_base": 377
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"pressure\":{\"level\":\"rate_limited\",\"context_pct\":82.0,\"headroom_tokens\":36000,\"quota_used_pct\":null,\"rate_limited\":true,\"note\":\"You've hit your session limit · resets 5pm (America/Denver)\",\"resets_at\":null}}",
+   "claude_opus_5_5": 93,
+   "o200k_base": 59,
+   "cl100k_base": 60
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"recent_intents\":[\"Great. Run the linter and summarize what changed.\"]}",
+   "claude_opus_5_5": 27,
+   "o200k_base": 18,
+   "cl100k_base": 17
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"files_touched\":[\"~/secret-project/x.py\",\"~/secret-project/tests/test_regression.py\"]}",
+   "claude_opus_5_5": 38,
+   "o200k_base": 21,
+   "cl100k_base": 19
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"recent_commands_or_errors\":[{\"cmd\":\"pytest -x tests/test_login.py\",\"ok\":false,\"error\":\"FAILED tests/test_login.py::test_login - AssertionError: to…\"},{\"cmd\":\"ruff check .\",\"ok\":true}]}",
+   "claude_opus_5_5": 91,
+   "o200k_base": 49,
+   "cl100k_base": 48
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"open_blockers\":[\"Rate limited: You've hit your session limit · resets 5pm (America/Denver)\",\"context 82% full\"]}",
+   "claude_opus_5_5": 46,
+   "o200k_base": 31,
+   "cl100k_base": 31
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"provenance\":{\"extractor\":\"heuristic\",\"bytes_scanned\":13200,\"truncated\":false,\"dropped\":10}}",
+   "claude_opus_5_5": 44,
+   "o200k_base": 28,
+   "cl100k_base": 28
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"pressure\":{\"level\":\"rate_limited\",\"context_pct\":82.0,\"headroom_tokens\":36000,\"quota_used_pct\":null,\"rate_limited\":true,\"note\":\"You've hit your session limit · resets 5pm (America/Denver)\",\"resets_at\":null}}",
+   "claude_opus_5_5": 93,
+   "o200k_base": 59,
+   "cl100k_base": 60
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"recent_intents\":[\"Refactor the session loader so every harness adapter shares one reverse scan, keeps the newest usage record, and never reads more than the byte budget allows; then update the docs and the benchmark notes.\",\"Refactor the session loader so every harness adapter shares one reverse scan, keeps the newest usage record, and never reads more than the byte budget allows; then update the docs and the benchmark notes.\",\"Refactor the session loader so every harness adapter shares one reverse scan, keeps the newest usage record, and never reads more than the byte budget allows; then update the docs and the benchmark notes.\",\"Refactor the session loader so every harness adapter shares one reverse scan, keeps the newest usage record, and never reads more than the byte budget allows; then update the docs and the benchmark notes.\",\"Refactor the session loader so every harness adapter shares one reverse scan, keeps the newest usage record, and never reads more than the byte budget allows; then update the docs and the benchmark notes.\",\"Refactor the session loader so every harness adapter shares one reverse scan, keeps the newest usage record, and never reads more than the byte budget allows; then update the docs and the benchmark notes.\",\"Refactor the session loader so every harness adapter shares one reverse scan, keeps the newest usage record, and never reads more than the byte budget allows; then update the docs and the benchmark notes.\",\"Refactor the session loader so every harness adapter shares one reverse scan, keeps the newest usage record, and never reads more than the byte budget allows; then update the docs and the benchmark notes.\"]}",
+   "claude_opus_5_5": 514,
+   "o200k_base": 319,
+   "cl100k_base": 318
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"files_touched\":[\"src/pkg/module_00/handler.py\",\"src/pkg/module_01/handler.py\",\"src/pkg/module_02/handler.py\",\"src/pkg/module_03/handler.py\",\"src/pkg/module_04/handler.py\",\"src/pkg/module_05/handler.py\",\"src/pkg/module_06/handler.py\",\"src/pkg/module_07/handler.py\",\"src/pkg/module_08/handler.py\",\"src/pkg/module_09/handler.py\",\"src/pkg/module_10/handler.py\",\"src/pkg/module_11/handler.py\",\"src/pkg/module_12/handler.py\",\"src/pkg/module_13/handler.py\",\"src/pkg/module_14/handler.py\",\"src/pkg/module_15/handler.py\",\"src/pkg/module_16/handler.py\",\"src/pkg/module_17/handler.py\",\"src/pkg/module_18/handler.py\",\"src/pkg/module_19/handler.py\",\"src/pkg/module_20/handler.py\",\"src/pkg/module_21/handler.py\",\"src/pkg/module_22/handler.py\",\"src/pkg/module_23/handler.py\",\"src/pkg/module_24/handler.py\",\"src/pkg/module_25/handler.py\",\"src/pkg/module_26/handler.py\",\"src/pkg/module_27/handler.py\",\"src/pkg/module_28/handler.py\",\"src/pkg/module_29/handler.py\",\"src/pkg/module_30/handler.py\",\"src/pkg/module_31/handler.py\",\"src/pkg/module_32/handler.py\",\"src/pkg/module_33/handler.py\",\"src/pkg/module_34/handler.py\",\"src/pkg/module_35/handler.py\",\"src/pkg/module_36/handler.py\",\"src/pkg/module_37/handler.py\",\"src/pkg/module_38/handler.py\",\"src/pkg/module_39/handler.py\"]}",
+   "claude_opus_5_5": 610,
+   "o200k_base": 366,
+   "cl100k_base": 365
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"recent_commands_or_errors\":[{\"cmd\":\"pytest -x tests/test_login.py\",\"ok\":false,\"error\":\"FAILED tests/test_login.py::test_login - AssertionError: to…\"},{\"cmd\":\"ruff check .\",\"ok\":true}]}",
+   "claude_opus_5_5": 91,
+   "o200k_base": 49,
+   "cl100k_base": 48
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"open_blockers\":[\"Integration suite fails on the staging fixture: connection reset while seeding the large transcript set\",\"Integration suite fails on the staging fixture: connection reset while seeding the large transcript set\",\"Integration suite fails on the staging fixture: connection reset while seeding the large transcript set\",\"Integration suite fails on the staging fixture: connection reset while seeding the large transcript set\",\"Integration suite fails on the staging fixture: connection reset while seeding the large transcript set\",\"Integration suite fails on the staging fixture: connection reset while seeding the large transcript set\"]}",
+   "claude_opus_5_5": 191,
+   "o200k_base": 114,
+   "cl100k_base": 107
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"provenance\":{\"extractor\":\"heuristic\",\"bytes_scanned\":13200,\"truncated\":false,\"dropped\":10}}",
+   "claude_opus_5_5": 44,
+   "o200k_base": 28,
+   "cl100k_base": 28
+  },
+  {
+   "kind": "envelope",
+   "text": "{\"schema\":\"hcp.checkpoint.v1\",\"hcp\":\"0.1\",\"source_harness\":\"claude_code\",\"session_id\":\"11111111-1111-4111-8111-111111111111\",\"model\":\"claude-sonnet-4-5\",\"captured_at\":\"2026-01-05T10:02:48.000Z\",\"repo_root\":\"/home/alice/work/repo\",\"branch\":\"main\",\"head_sha\":\"not-a-sha\",\"dirty_files\":[\" M app.py\"],\"diff_stat\":\"1 file changed, 1 insertion(+), 1 deletion(-)\",\"recent_intents\":[\"Great. Run the linter and summarize what changed.\"],\"last_assistant_state\":\"Lint is clean. I fixed the token check in x.py and added a regression test.\",\"files_touched\":[\"~/secret-project/x.py\",\"~/secret-project/tests/test_regression.py\"],\"recent_commands_or_errors\":[{\"cmd\":\"pytest -x tests/test_login.py\",\"ok\":false,\"error\":\"FAILED tests/test_login.py::test_login - AssertionError: to…\"},{\"cmd\":\"ruff check .\",\"ok\":true}],\"open_blockers\":[\"Rate limited: You've hit your session limit · resets 5pm (America/Denver)\",\"context 82% full\"],\"next_action\":\"Resolve: Rate limited: You've hit your session limit · resets 5pm (America/Denver)\",\"redactions_applied\":-1,\"provenance\":{\"extractor\":\"heuristic\",\"bytes_scanned\":13200,\"truncated\":false,\"dropped\":10}}",
+   "claude_opus_5_5": 504,
+   "o200k_base": 320,
+   "cl100k_base": 315
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"recent_intents\":[\"Great. Run the linter and summarize what changed.\"]}",
+   "claude_opus_5_5": 27,
+   "o200k_base": 18,
+   "cl100k_base": 17
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"files_touched\":[\"~/secret-project/x.py\",\"~/secret-project/tests/test_regression.py\"]}",
+   "claude_opus_5_5": 38,
+   "o200k_base": 21,
+   "cl100k_base": 19
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"recent_commands_or_errors\":[{\"cmd\":\"pytest -x tests/test_login.py\",\"ok\":false,\"error\":\"FAILED tests/test_login.py::test_login - AssertionError: to…\"},{\"cmd\":\"ruff check .\",\"ok\":true}]}",
+   "claude_opus_5_5": 91,
+   "o200k_base": 49,
+   "cl100k_base": 48
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"open_blockers\":[\"Rate limited: You've hit your session limit · resets 5pm (America/Denver)\",\"context 82% full\"]}",
+   "claude_opus_5_5": 46,
+   "o200k_base": 31,
+   "cl100k_base": 31
+  },
+  {
+   "kind": "envelope-field",
+   "text": "{\"provenance\":{\"extractor\":\"heuristic\",\"bytes_scanned\":13200,\"truncated\":false,\"dropped\":10}}",
+   "claude_opus_5_5": 44,
+   "o200k_base": 28,
+   "cl100k_base": 28
+  },
+  {
+   "kind": "markdown",
+   "text": "# Handoff: repo @ main\n\nclaude_code, session 11111111-1111-4111-8111-111111111111, claude-sonnet-4-5, as of 2026-01-05T10:02:48.000Z | pressure rate_limited, context 82.0%, 36,000 tokens left\n\n## Goal\n- Great. Run the linter and summarize what changed.\n\n## Where it stopped\nLint is clean. I fixed the token check in x.py and added a regression test.\n\n## Next action\nResolve: Rate limited: You've hit your session limit · resets 5pm (America/Denver)\n\n## Blockers / dead ends (do not repeat)\n- Rate limited: You've hit your session limit · resets 5pm (America/Denver)\n- context 82% full\n\n## Commands\n- ✗ `pytest -x tests/test_login.py` — FAILED tests/test_login.py::test_login - AssertionError: to…\n- ✓ `ruff check .`\n\n## Files touched\n- `~/secret-project/x.py`\n- `~/secret-project/tests/test_regression.py`\n\n## Git state\n- head: `0cf22b88f848`\n- dirty:\n  - ` M app.py`\n- diff: 1 file changed, 1 insertion(+), 1 deletion(-)",
+   "claude_opus_5_5": 415,
+   "o200k_base": 281,
+   "cl100k_base": 285
+  },
+  {
+   "kind": "spec-prose",
+   "text": "# Harness Continuity Protocol (HCP) v0.1",
+   "claude_opus_5_5": 21,
+   "o200k_base": 13,
+   "cl100k_base": 13
+  },
+  {
+   "kind": "spec-prose",
+   "text": "Status: draft for review. Schema id: `hcp.checkpoint.v1`. Protocol version: `0.1`.",
+   "claude_opus_5_5": 40,
+   "o200k_base": 24,
+   "cl100k_base": 24
+  },
+  {
+   "kind": "spec-prose",
+   "text": "HCP lets a coding session continue in a different harness, or in a fresh session of the same harness, after a quota limit, a full context window, or a deliberate switch. It has two hard constraints:",
+   "claude_opus_5_5": 60,
+   "o200k_base": 43,
+   "cl100k_base": 43
+  },
+  {
+   "kind": "spec-prose",
+   "text": "1. **Zero extra LLM tokens.** Nothing in the protocol asks a model to summarize, index, or take notes. Every field is extracted from records the harness already wrote.\n2. **No hooks, wrappers, or daemons.** A producer reads the harness's native session store after the fact. It works on a session that hit its limit an hour ago and was never configured for HCP.",
+   "claude_opus_5_5": 121,
+   "o200k_base": 83,
+   "cl100k_base": 83
+  },
+  {
+   "kind": "spec-prose",
+   "text": "HCP sits beside two existing protocols. MCP connects an agent to tools. ACP connects an editor to an agent over a live wire. HCP is the portable record of where a session stopped and how much pressure it was under.",
+   "claude_opus_5_5": 69,
+   "o200k_base": 46,
+   "cl100k_base": 47
+  },
+  {
+   "kind": "spec-prose",
+   "text": "The key words MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119.",
+   "claude_opus_5_5": 35,
+   "o200k_base": 21,
+   "cl100k_base": 21
+  },
+  {
+   "kind": "spec-table",
+   "text": "| Layer | What it defines | Reference code |\n|---|---|---|\n| 1. Harness adapter contract | How to find a harness's sessions and read pressure signals and a normalized session slice from its native store | `src/hcp/adapters/`, `src/hcp/model.py`, `src/hcp/tail.py` |\n| 2. Checkpoint envelope | `hcp.checkpoint.v1`: a scrubbed JSON object of at most 500 tokens, plus a Markdown rendering | `schemas/checkpoint.v1.json`, `src/hcp/envelope.py` |\n| 3. Handoff adapters | A resume prompt and the exact launch command for a target harness | `src/hcp/handoff.py` |",
+   "claude_opus_5_5": 243,
+   "o200k_base": 149,
+   "cl100k_base": 150
+  },
+  {
+   "kind": "spec-table",
+   "text": "```\n native stores (read-only)          Layer 1                 Layer 2                    Layer 3\n ┌──────────────────────────┐   ┌──────────────┐   ┌───────────────────────┐   ┌─────────────────────┐\n │ ~/.claude/projects/*.jsonl│──▶│              │   │ scrub → fit ≤ 500 tok │   │ prompt + launch argv│\n │ ~/.codex/sessions/**      │──▶│  adapters:   │──▶│ hcp.checkpoint.v1     │──▶│ claude / codex /    │\n │ ~/.gemini/tmp/*/chats/*   │──▶│  Ref, Signals│   │ JSON  +  HANDOFF.md   │   │ gemini / opencode   │\n │ opencode.db (sqlite, ro)  │──▶│  Slice       │   └───────────────────────┘   └─────────────────────┘\n └──────────────────────────┘   └──────┬───────┘\n                                       └──▶ status / watch: ok · warn · critical · rate_limited\n```",
+   "claude_opus_5_5": 368,
+   "o200k_base": 243,
+   "cl100k_base": 255
+  },
+  {
+   "kind": "spec-prose",
+   "text": "- **Harness:** an interactive coding agent with a local session store, such as Claude Code, Codex CLI, Gemini CLI, or OpenCode.\n- **Store:** the files or database where a harness writes its sessions. A store belongs to its harness. HCP never writes to it.\n- **Producer:** a program that reads stores and emits HCP data. `hcp` is the reference producer.\n- **Consumer:** a person, harness, or script that reads an envelope and continues the work.\n- **Slice:** the bounded, normalized list of recent events that a producer extracts from one session.",
+   "claude_opus_5_5": 189,
+   "o200k_base": 122,
+   "cl100k_base": 122
+  },
+  {
+   "kind": "spec-prose",
+   "text": "An adapter MUST locate sessions without any setup in the harness. It MUST resolve its store root from an environment variable when that variable is set, and from the harness's documented default otherwise. It MUST read the variable at call time, not at import time.",
+   "claude_opus_5_5": 75,
+   "o200k_base": 51,
+   "cl100k_base": 51
+  },
+  {
+   "kind": "spec-table",
+   "text": "| Adapter | Root override | Default root | Sessions |\n|---|---|---|---|\n| `claude_code` | `CLAUDE_CONFIG_DIR` | `~/.claude` | `projects/<slug>/<session-id>.jsonl`, where `<slug>` is the cwd with every character outside `[A-Za-z0-9]` replaced by `-` |\n| `codex` | `CODEX_HOME` | `~/.codex` | `sessions/YYYY/MM/DD/rollout-<time>-<session-id>.jsonl`; the cwd is in the first line's `session_meta` |\n| `gemini` | `GEMINI_CLI_HOME` (replaces `~`) | `~/.gemini` | `tmp/<project>/chats/session-*.json` or `.jsonl`; `<project>` matches by its `.project_root` file or by `sha256(cwd)` |\n| `opencode` | `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/opencode` | `~/.local/share/opencode` | `opencode.db` (sqlite), or the legacy `storage/` JSON tree |",
+   "claude_opus_5_5": 387,
+   "o200k_base": 245,
+   "cl100k_base": 242
+  },
+  {
+   "kind": "spec-prose",
+   "text": "A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them.",
+   "claude_opus_5_5": 91,
+   "o200k_base": 52,
+   "cl100k_base": 52
+  },
+  {
+   "kind": "spec-prose",
+   "text": "An adapter MUST be read-only. It MUST NOT write, lock, migrate, or truncate a store. It MUST open sqlite stores read-only.",
+   "claude_opus_5_5": 50,
+   "o200k_base": 29,
+   "cl100k_base": 29
+  },
+  {
+   "kind": "spec-prose",
+   "text": "An adapter MUST read append-only transcripts from the end. It MUST bound the bytes it reads per session. The reference budget is 32 MiB, and a typical session needs one 64 KiB chunk. It MUST skip a single line longer than 1 MiB without parsing it, because such lines are attachments or snapshots, never conversation. It MUST treat a malformed line, invalid UTF-8, or a truncated final line as absent data, not as an error.",
+   "claude_opus_5_5": 147,
+   "o200k_base": 95,
+   "cl100k_base": 95
+  },
+  {
+   "kind": "spec-prose",
+   "text": "When a store format can only be parsed whole (Gemini `.json`), the adapter MUST refuse files larger than its budget and report the session as truncated.",
+   "claude_opus_5_5": 48,
+   "o200k_base": 32,
+   "cl100k_base": 32
+  },
+  {
+   "kind": "spec-table",
+   "text": "| Field | Meaning |\n|---|---|\n| `context_tokens` | Tokens in the newest model call: input, cache read, cache write, and output. `null` when the store records no usage. |\n| `context_window` | The model's window from the store, else the adapter default. `HCP_CONTEXT_WINDOW` overrides both. |\n| `context_pct` | `100 × context_tokens ÷ context_window`, one decimal place. |\n| `headroom_tokens` | `context_window − context_tokens`, floored at 0. |\n| `quota_used_pct` | Plan quota used in the store's own window (for example, a 5-hour or weekly limit), 0 to 100. |\n| `rate_limited` | `true` only when the newest rate-limit or quota-exhausted record is newer than the newest successful model turn. A limit that a later turn got past is not active. |\n| `rate_limit_note` | The harness's own words, such as `You've hit your session limit · resets 5pm`. |\n| `resets_at` | ISO 8601 UTC when the store gives a machine-readable reset time. |",
+   "claude_opus_5_5": 357,
+   "o200k_base": 246,
+   "cl100k_base": 247
+  },
+  {
+   "kind": "spec-prose",
+   "text": "A producer derives one **level** per session from these signals:",
+   "claude_opus_5_5": 16,
+   "o200k_base": 13,
+   "cl100k_base": 13
+  },
+  {
+   "kind": "spec-table",
+   "text": "| Level | Rule |\n|---|---|\n| `rate_limited` | `rate_limited` is true |\n| `critical` | the larger of `context_pct` and `quota_used_pct` is at least 90 |\n| `warn` | that value is at least 75 |\n| `ok` | that value is below 75 |\n| `unknown` | the store reports neither value |",
+   "claude_opus_5_5": 115,
+   "o200k_base": 85,
+   "cl100k_base": 85
+  },
+  {
+   "kind": "spec-prose",
+   "text": "The thresholds are producer options. The defaults are 75 and 90.",
+   "claude_opus_5_5": 22,
+   "o200k_base": 15,
+   "cl100k_base": 15
+  },
+  {
+   "kind": "spec-prose",
+   "text": "A slice is a chronological list of events. A producer MUST keep at most the newest N events of each kind. The reference limits follow.",
+   "claude_opus_5_5": 40,
+   "o200k_base": 28,
+   "cl100k_base": 28
+  },
+  {
+   "kind": "spec-table",
+   "text": "| Kind | Keeps | Content |\n|---|---|---|\n| `user` | 6 | What the human typed. Tool results, harness-injected blocks (system reminders, `<command-...>` wrappers, `Caveat:` lines, continuation summaries, AGENTS.md echoes), and meta records are removed. A slash command with arguments counts. |\n| `assistant` | 3 | The visible text of a model turn. Reasoning and thinking blocks are excluded. |\n| `command` | 12 | A shell command with `ok` (`true`, `false`, or `null` when no result was seen) and the first error line when it failed. |\n| `edit` | 20 | A path the agent wrote with a write, edit, or patch tool. |\n| `error` | 4 | An API or tool error that is not tied to a shell command. |",
+   "claude_opus_5_5": 267,
+   "o200k_base": 187,
+   "cl100k_base": 187
+  },
+  {
+   "kind": "spec-prose",
+   "text": "The scan stops as soon as every kind is full and the signals are found, or when the byte budget runs out.",
+   "claude_opus_5_5": 32,
+   "o200k_base": 24,
+   "cl100k_base": 24
+  },
+  {
+   "kind": "spec-prose",
+   "text": "## 4. Layer 2: checkpoint envelope (`hcp.checkpoint.v1`)",
+   "claude_opus_5_5": 34,
+   "o200k_base": 17,
+   "cl100k_base": 17
+  },
+  {
+   "kind": "spec-prose",
+   "text": "The normative schema is [`schemas/checkpoint.v1.json`](schemas/checkpoint.v1.json). `hcp schema` prints the same document.",
+   "claude_opus_5_5": 52,
+   "o200k_base": 28,
+   "cl100k_base": 29
+  },
+  {
+   "kind": "spec-prose",
+   "text": "Every field is required. Empty values are `\"\"`, `[]`, or `null`, never absent.",
+   "claude_opus_5_5": 29,
+   "o200k_base": 21,
+   "cl100k_base": 21
+  },
+  {
+   "kind": "spec-table",
+   "text": "| Field | Type | Source |\n|---|---|---|\n| `schema` | `\"hcp.checkpoint.v1\"` | constant |\n| `hcp` | `\"0.1\"` | constant |\n| `source_harness` | string | adapter name, or `generic` for the git-only fallback |\n| `session_id` | string | native session id |\n| `model` | string | newest model id the store recorded |\n| `captured_at` | string | ISO 8601 time of the newest record read. It is not the wall clock, so the same store gives the same envelope. |\n| `repo_root` | string | `git rev-parse --show-toplevel` |\n| `branch` | string | current branch |\n| `head_sha` | string | short HEAD SHA |\n| `dirty_files` | string[] | `git status --porcelain` lines |\n| `diff_stat` | string | `git diff --shortstat HEAD` |\n| `pressure` | object | `level`, `context_pct`, `headroom_tokens`, `quota_used_pct`, `rate_limited`, `note`, `resets_at` (section 3.3) |\n| `recent_intents` | string[] | `user` events, oldest first |\n| `last_assistant_state` | string | newest `assistant` event |\n| `files_touched` | string[] | unique `edit` paths, relative to `repo_root` when inside it |\n| `recent_commands_or_errors` | object[] | `{cmd, ok, error?}`; failures are kept longest when trimming |\n| `open_blockers` | string[] | the active rate limit; each failed command that no later run of the same command fixed; context at `warn` or above. These are the dead ends a consumer must not repeat. |\n| `next_action` | string | rule in section 4.4 |\n| `redactions_applied` | integer | count of scrubber replacements in this envelope |\n| `provenance` | object | `extractor` (`\"heuristic\"`), `bytes_scanned`, `truncated` (the scan stopped before the start of the transcript), `dropped` (items cut to fit the budget) |",
+   "claude_opus_5_5": 668,
+   "o200k_base": 470,
+   "cl100k_base": 469
+  },
+  {
+   "kind": "spec-prose",
+   "text": "An envelope MUST NOT exceed 500 tokens. The reference producer fits to 450 by default.",
+   "claude_opus_5_5": 34,
+   "o200k_base": 19,
+   "cl100k_base": 19
+  },
+  {
+   "kind": "spec-prose",
+   "text": "Tokens are counted on the compact serialization: `json.dumps(obj, ensure_ascii=False, separators=(\",\", \":\"))`. No tokenizer is bundled, so HCP defines a deterministic estimator (`src/hcp/tokens.py`). It is calibrated to over-count common BPE tokenizers on envelope-shaped JSON, so an envelope that passes the HCP count also fits the real limit. `BENCHMARKS.md` records the calibration.",
+   "claude_opus_5_5": 157,
+   "o200k_base": 85,
+   "cl100k_base": 84
+  },
+  {
+   "kind": "spec-prose",
+   "text": "A producer MUST fit an envelope by a fixed, ordered list of shrink steps, so the same input always gives the same output. The reference order: trim the oldest list items (failed commands go last), then cut long strings in stages of 280, 160, 100, and 60 characters. Every removed item or cut counts in `provenance.dropped`.",
+   "claude_opus_5_5": 108,
+   "o200k_base": 76,
+   "cl100k_base": 76
+  },
+  {
+   "kind": "spec-prose",
+   "text": "A producer MUST scrub every string in the envelope before it emits or writes it. The scrubber MUST be deterministic. It MUST replace at least these patterns with `[REDACTED:<kind>]`:",
+   "claude_opus_5_5": 67,
+   "o200k_base": 40,
+   "cl100k_base": 40
+  },
+  {
+   "kind": "spec-prose",
+   "text": "- Anthropic, OpenAI, Google API, GitHub, Slack, and AWS keys\n- `Bearer` tokens and bare JWTs\n- PEM private key blocks\n- credentials inside URLs (`scheme://user:password@host`)\n- `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents",
+   "claude_opus_5_5": 136,
+   "o200k_base": 72,
+   "cl100k_base": 71
+  },
+  {
+   "kind": "spec-prose",
+   "text": "It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\\Users\\<name>\\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements. A scrubbed string MUST scrub to itself.",
+   "claude_opus_5_5": 101,
+   "o200k_base": 60,
+   "cl100k_base": 60
+  },
+  {
+   "kind": "spec-prose",
+   "text": "Scrubbing is a safety net, not a guarantee. A consumer that sends an envelope to a third-party model should still read it first.",
+   "claude_opus_5_5": 42,
+   "o200k_base": 28,
+   "cl100k_base": 29
+  },
+  {
+   "kind": "spec-prose",
+   "text": "`next_action` comes from the first rule that matches:",
+   "claude_opus_5_5": 16,
+   "o200k_base": 12,
+   "cl100k_base": 12
+  },
+  {
+   "kind": "spec-prose",
+   "text": "1. The newest user ask has no assistant reply after it: `Answer: <ask>`.\n2. The newest assistant text has a forward-looking sentence (`next`, `then I'll`, `I will`, `TODO`, `remaining`, `still need`): that sentence.\n3. An open blocker exists: `Resolve: <blocker>`.\n4. A user ask exists: `Continue: <newest ask>`.\n5. Otherwise: `\"\"`.",
+   "claude_opus_5_5": 148,
+   "o200k_base": 94,
+   "cl100k_base": 95
+  },
+  {
+   "kind": "spec-prose",
+   "text": "The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: goal, where it stopped, next action, blockers and dead ends, commands, files touched, and git state. Empty sections are omitted.",
+   "claude_opus_5_5": 86,
+   "o200k_base": 59,
+   "cl100k_base": 59
+  },
+  {
+   "kind": "spec-prose",
+   "text": "A handoff turns one envelope into what a target harness needs to continue.",
+   "claude_opus_5_5": 22,
+   "o200k_base": 15,
+   "cl100k_base": 15
+  },
+  {
+   "kind": "spec-prose",
+   "text": "- **Prompt.** One line that names the source harness, session, repo, and branch, then the Markdown rendering, then an instruction to check git state first and not repeat the listed dead ends.\n- **Launch command.** An argv that starts the target interactively with the prompt as its first message.\n- **Resume command.** When the source and target are the same harness, the argv that resumes the original session.",
+   "claude_opus_5_5": 120,
+   "o200k_base": 87,
+   "cl100k_base": 87
+  },
+  {
+   "kind": "spec-table",
+   "text": "| Target | Launch | Resume |\n|---|---|---|\n| `claude_code` | `claude <prompt>` | `claude --resume <id>` |\n| `codex` | `codex <prompt>` | `codex resume <id>` |\n| `gemini` | `gemini -i <prompt>` | `gemini --resume <id>` |\n| `opencode` | `opencode --prompt <prompt>` | `opencode --session <id>` |",
+   "claude_opus_5_5": 144,
+   "o200k_base": 106,
+   "cl100k_base": 106
+  },
+  {
+   "kind": "spec-prose",
+   "text": "Any source can hand off to any target, because the envelope is harness-neutral.",
+   "claude_opus_5_5": 24,
+   "o200k_base": 16,
+   "cl100k_base": 16
+  },
+  {
+   "kind": "spec-prose",
+   "text": "A watcher MAY write the newest envelope to `<repo>/.hcp/latest.json` and its Markdown to `<repo>/.hcp/HANDOFF.md` when a session reaches `warn` or above. It MUST write them atomically, through a temporary file and a rename. It MUST NOT rewrite identical content. It SHOULD write `<repo>/.hcp/.gitignore` containing `*`, so the folder never lands in a commit. Any harness can read these files without HCP installed.",
+   "claude_opus_5_5": 164,
+   "o200k_base": 98,
+   "cl100k_base": 98
+  },
+  {
+   "kind": "spec-prose",
+   "text": "- emits envelopes that validate against `schemas/checkpoint.v1.json` and count at most 500 tokens\n- scrubs per section 4.3 and reports an honest `redactions_applied`\n- makes no network call and no model call, and writes nothing to any store\n- gives the same envelope for the same store contents and git state",
+   "claude_opus_5_5": 103,
+   "o200k_base": 71,
+   "cl100k_base": 71
+  },
+  {
+   "kind": "spec-prose",
+   "text": "- ignores fields it does not know, so later minor versions stay readable\n- treats `open_blockers` as dead ends to check before retrying\n- checks `repo_root`, `branch`, and `head_sha` against the working tree before acting",
+   "claude_opus_5_5": 74,
+   "o200k_base": 51,
+   "cl100k_base": 51
+  },
+  {
+   "kind": "spec-prose",
+   "text": "`hcp` (the protocol version) and `schema` (the envelope id) change separately. A new optional field is a minor protocol change (`0.2`). Removing or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.",
+   "claude_opus_5_5": 101,
+   "o200k_base": 66,
+   "cl100k_base": 67
+  },
+  {
+   "kind": "spec-prose",
+   "text": "- Writing a native session file into the target harness. Stores change shape between releases, and HCP stays read-only.\n- Model-written summaries. They cost tokens, which constraint 1 rules out.\n- Cross-machine transport. An envelope is a small JSON file. Any channel can carry it.",
+   "claude_opus_5_5": 94,
+   "o200k_base": 59,
+   "cl100k_base": 59
+  },
+  {
+   "kind": "python",
+   "text": "\"\"\"Bounded reverse reads of append-only JSONL transcripts.\n\nA transcript can be gigabytes and can end in megabytes of attachment or snapshot lines with no\nconversation in them. Readers here walk lines from the end of the file backwards, one chunk at a\ntime, stop when the caller has enough or a byte budget runs out, and skip any single line longer\nthan MAX_LINE without parsing it. Nothing here ever reads a whole file.\n\"\"\"\nfrom __future__ import annotations\n\nimport json\nimport os\nfrom dataclasses import dataclass\nfrom typing import Iterator, Optional\n\nCHUNK = 1 << 16\nMAX_LINE = 1 << 20\nDEFAULT_BUDGET = 32 << 20\nHEAD_BYTES = 1 << 16\n\n\n@dataclass",
+   "claude_opus_5_5": 262,
+   "o200k_base": 158,
+   "cl100k_base": 159
+  },
+  {
+   "kind": "python",
+   "text": "class TailStats:\n    bytes_read: int = 0\n    lines: int = 0\n    skipped_long: int = 0\n    bad_json: int = 0\n    exhausted: bool = False  # reached the start of the file\n\n    @property\n    def truncated(self) -> bool:\n        return not self.exhausted",
+   "claude_opus_5_5": 98,
+   "o200k_base": 73,
+   "cl100k_base": 73
+  },
+  {
+   "kind": "python",
+   "text": "def reverse_lines(path: str, budget: int = DEFAULT_BUDGET, stats: Optional[TailStats] = None) -> Iterator[bytes]:\n    \"\"\"Yield the non-empty lines of `path` newest first, reading at most `budget` bytes.\n\n    The last line is yielded even without a trailing newline (a writer may be mid-append; it will\n    simply fail to parse). Lines longer than MAX_LINE are dropped and counted in `stats.skipped_long`.\n    \"\"\"\n    st = stats if stats is not None else TailStats()\n    with open(path, \"rb\") as f:\n        pos = f.seek(0, os.SEEK_END)\n        carry = b\"\"\n        skipping = False\n        while pos > 0 and st.bytes_read < budget:\n            n = min(CHUNK, pos)\n            pos -= n\n            f.seek(pos)\n            buf = f.read(n)\n            st.bytes_read += n\n            if skipping:\n                i = buf.rfind(b\"\\n\")\n                if i < 0:\n                    continue\n                buf, skipping = buf[:i + 1], False\n                carry = b\"\"\n            parts = (buf + carry).split(b\"\\n\")\n            carry = parts[0]\n            for line in reversed(parts[1:]):\n                if len(line) > MAX_LINE:\n                    st.skipped_long += 1\n                elif line:\n                    st.lines += 1\n                    yield line\n            if len(carry) > MAX_LINE:\n                carry, skipping = b\"\", True\n                st.skipped_long += 1\n        if pos == 0:\n            st.exhausted = True\n            if carry and not skipping and len(carry) <= MAX_LINE:\n                st.lines += 1\n                yield carry",
+   "claude_opus_5_5": 567,
+   "o200k_base": 369,
+   "cl100k_base": 367
+  },
+  {
+   "kind": "python",
+   "text": "def parse(line: bytes, stats: Optional[TailStats] = None) -> Optional[dict]:\n    \"\"\"One JSONL line as a dict, or None. Invalid UTF-8 is replaced, never fatal.\"\"\"\n    try:\n        obj = json.loads(line.decode(\"utf-8\", errors=\"replace\"))\n    except ValueError:\n        if stats is not None:\n            stats.bad_json += 1\n        return None\n    return obj if isinstance(obj, dict) else None",
+   "claude_opus_5_5": 156,
+   "o200k_base": 98,
+   "cl100k_base": 97
+  },
+  {
+   "kind": "python",
+   "text": "def head(path: str, n: int = HEAD_BYTES) -> bytes:\n    \"\"\"The first `n` bytes of a file, or b\"\" when it cannot be read.\"\"\"\n    try:\n        with open(path, \"rb\") as f:\n            return f.read(n)\n    except OSError:\n        return b\"\"",
+   "claude_opus_5_5": 94,
+   "o200k_base": 66,
+   "cl100k_base": 65
+  },
+  {
+   "kind": "python",
+   "text": "\"\"\"The data every adapter produces and every consumer reads (HCP Layer 1, SPEC.md section 3).\"\"\"\nfrom __future__ import annotations\n\nimport os\nfrom dataclasses import dataclass, field\nfrom typing import List, Optional\n\n# A pressure level, from calm to blocked. Order matters: consumers compare indexes.\nLEVELS = (\"unknown\", \"ok\", \"warn\", \"critical\", \"rate_limited\")\nWARN_PCT = 75.0\nCRITICAL_PCT = 90.0\n\n# Event kinds in a normalized session slice, and how many of each a checkpoint keeps (newest first).\nWANT = {\n    \"user\": 6,        # what the human asked, harness noise removed\n    \"assistant\": 3,   # what the agent last said\n    \"command\": 12,    # shell commands with outcome\n    \"edit\": 20,       # files the agent wrote\n    \"error\": 4,       # tool or API errors not tied to a command\n}\n\n\n@dataclass(frozen=True)",
+   "claude_opus_5_5": 321,
+   "o200k_base": 219,
+   "cl100k_base": 220
+  },
+  {
+   "kind": "python",
+   "text": "class Ref:\n    \"\"\"A located session: enough to show it in `status` and to load it. Cheap to produce.\"\"\"\n    harness: str\n    session_id: str\n    path: str            # transcript file, sqlite db, or session file\n    cwd: str             # working directory the session ran in (\"\" if unknown)\n    mtime: float         # last write, seconds since epoch\n\n\n@dataclass",
+   "claude_opus_5_5": 119,
+   "o200k_base": 86,
+   "cl100k_base": 87
+  },
+  {
+   "kind": "python",
+   "text": "class Signals:\n    \"\"\"Quota and context pressure read from native records. None means not reported by the store.\"\"\"\n    context_tokens: Optional[int] = None\n    context_window: Optional[int] = None\n    rate_limited: bool = False\n    rate_limit_note: str = \"\"            # the harness's own words, e.g. \"weekly limit · resets 11pm\"\n    resets_at: Optional[str] = None      # ISO 8601 UTC when the store gives a machine-readable reset\n    quota_used_pct: Optional[float] = None  # plan quota used (e.g. a 5-hour or weekly window), 0-100\n\n    @property\n    def context_pct(self) -> Optional[float]:\n        if not self.context_tokens or not self.context_window:\n            return None\n        return round(100.0 * self.context_tokens / self.context_window, 1)\n\n    @property\n    def headroom_tokens(self) -> Optional[int]:\n        if self.context_tokens is None or not self.context_window:\n            return None\n        return max(0, self.context_window - self.context_tokens)\n\n    def level(self, warn_pct: float = WARN_PCT, critical_pct: float = CRITICAL_PCT) -> str:\n        if self.rate_limited:\n            return \"rate_limited\"\n        pcts = [p for p in (self.context_pct, self.quota_used_pct) if p is not None]\n        if not pcts:\n            return \"unknown\"\n        top = max(pcts)\n        if top >= critical_pct:\n            return \"critical\"\n        if top >= warn_pct:\n            return \"warn\"\n        return \"ok\"\n\n\n@dataclass(frozen=True)",
+   "claude_opus_5_5": 530,
+   "o200k_base": 353,
+   "cl100k_base": 353
+  },
+  {
+   "kind": "python",
+   "text": "class Event:\n    \"\"\"One item of a normalized session slice.\n\n    kind=user|assistant: text is what was said.\n    kind=command: text is the command line; ok is True/False when the outcome is known; detail is\n      the first meaningful error line when it failed.\n    kind=edit: text is the file path written.\n    kind=error: text is the error message.\n    \"\"\"\n    kind: str\n    text: str\n    ok: Optional[bool] = None\n    detail: str = \"\"\n\n\n@dataclass",
+   "claude_opus_5_5": 151,
+   "o200k_base": 114,
+   "cl100k_base": 115
+  },
+  {
+   "kind": "python",
+   "text": "class Session:\n    ref: Ref\n    signals: Signals = field(default_factory=Signals)\n    events: List[Event] = field(default_factory=list)   # chronological, oldest first\n    model: str = \"\"\n    branch: str = \"\"          # git branch the harness recorded, if any\n    last_active: str = \"\"     # ISO 8601 timestamp of the newest record read, \"\" if unknown\n    bytes_scanned: int = 0\n    truncated: bool = False   # the scan stopped on its byte budget before the start of the file",
+   "claude_opus_5_5": 172,
+   "o200k_base": 117,
+   "cl100k_base": 117
+  },
+  {
+   "kind": "python",
+   "text": "class Collector:\n    \"\"\"Gathers events newest-first during a reverse scan and says when every kind is saturated.\"\"\"\n\n    def __init__(self, want: Optional[dict] = None):\n        self.want = dict(WANT if want is None else want)\n        self._rev: List[Event] = []\n        self._n = {k: 0 for k in self.want}\n\n    def add(self, ev: Event) -> None:\n        if not ev.text or self._n.get(ev.kind, 0) >= self.want.get(ev.kind, 0):\n            return\n        self._n[ev.kind] += 1\n        self._rev.append(ev)\n\n    def full(self) -> bool:\n        \"\"\"Every kind is saturated, or the conversation window is: once the oldest kept user ask and\n        the kept assistant turns are found, older commands and edits are stale and the scan can stop.\"\"\"\n        done = {k: self._n[k] >= v for k, v in self.want.items()}\n        return all(done.values()) or bool(done.get(\"user\") and done.get(\"assistant\", True))\n\n    def events(self) -> List[Event]:\n        return list(reversed(self._rev))",
+   "claude_opus_5_5": 359,
+   "o200k_base": 250,
+   "cl100k_base": 250
+  },
+  {
+   "kind": "python",
+   "text": "def env_path(*names: str) -> Optional[str]:\n    \"\"\"The first set, non-empty environment variable among `names`, read at call time.\"\"\"\n    for n in names:\n        v = os.environ.get(n)\n        if v:\n            return v\n    return None",
+   "claude_opus_5_5": 78,
+   "o200k_base": 56,
+   "cl100k_base": 56
+  },
+  {
+   "kind": "python",
+   "text": "def home() -> str:\n    return os.path.expanduser(\"~\")",
+   "claude_opus_5_5": 21,
+   "o200k_base": 15,
+   "cl100k_base": 14
+  },
+  {
+   "kind": "python",
+   "text": "def fold(text: object, limit: int = 0) -> str:\n    \"\"\"Collapse whitespace; cut to `limit` characters with an ellipsis when limit > 0.\"\"\"\n    s = \" \".join(str(text or \"\").split())\n    if limit and len(s) > limit:\n        return s[: max(0, limit - 1)].rstrip() + \"…\"\n    return s",
+   "claude_opus_5_5": 117,
+   "o200k_base": 81,
+   "cl100k_base": 81
+  },
+  {
+   "kind": "python",
+   "text": "\"\"\"Latency of hcp on synthetic Claude Code transcripts of 1, 10 and 50 MB.\n\nUsage: python3 bench/bench.py [--sizes 1,10,50] [--runs 7] [--json]\n\nThree transcript profiles, each written once per size into a temp store:\n  long      a realistic loop of turns: a user ask, an assistant reply, a shell call with a\n            2-20 KB result, and an edit. The scan stops at the 6th-newest user ask.\n  bloated   the same conversation, then 30% of the file in attachment-like lines at EOF,\n            a quarter of them over 1 MiB (skipped unparsed).\n  sparse    the worst case: one user ask at the start, then only tool traffic. The scan\n            cannot fill its window and reads to the 32 MiB budget.\n\nFor each it reports, as median [min-max] over --runs:\n  status_ms       in-process adapter load with want={} (what `hcp status` does per session)\n  checkpoint_ms   in-process load + envelope build (what `hcp checkpoint` does)\n  cli_status_ms   wall clock of `python3 -m hcp status --json` (includes interpreter start)\n  cli_cp_ms       wall clock of `python3 -m hcp checkpoint claude_code`\n  scanned_mb      bytes the checkpoint scan read\n\"\"\"\nfrom __future__ import annotations\n\nimport argparse\nimport json\nimport os\nimport random\nimport statistics\nimport subprocess\nimport sys\nimport tempfile\nimport time\n\nROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\nsys.path.insert(0, os.path.join(ROOT, \"src\"))\n\nfrom hcp import envelope  # noqa: E402\nfrom hcp.adapters import claude_code  # noqa: E402\n\nCWD = \"/home/alice/work/app\"\nSID = \"0b8f2c1e-5d1a-4c3e-9f7a-2b6d8e4f1a90\"\nMB = 1 << 20",
+   "claude_opus_5_5": 663,
+   "o200k_base": 441,
+   "cl100k_base": 439
+  },
+  {
+   "kind": "python",
+   "text": "class Writer:\n    def __init__(self, f):\n        self.f, self.n, self.size = f, 0, 0\n\n    def rec(self, kind: str, message: dict, **extra) -> None:\n        self.n += 1\n        r = {\"type\": kind, \"sessionId\": SID, \"cwd\": CWD, \"gitBranch\": \"main\", \"uuid\": \"u%d\" % self.n,\n             \"timestamp\": \"2026-01-05T10:%02d:%02d.000Z\" % (self.n // 60 % 60, self.n % 60), \"message\": message}\n        r.update(extra)\n        data = (json.dumps(r, separators=(\",\", \":\")) + \"\\n\").encode()\n        self.f.write(data)\n        self.size += len(data)\n\n    def user(self, text: str) -> None:\n        self.rec(\"user\", {\"role\": \"user\", \"content\": text})\n\n    def assistant(self, blocks: list, tokens: int = 90_000) -> None:\n        self.rec(\"assistant\", {\"role\": \"assistant\", \"model\": \"claude-sonnet-4-5\", \"content\": blocks,\n                               \"usage\": {\"input_tokens\": 12, \"cache_read_input_tokens\": tokens,\n                                         \"cache_creation_input_tokens\": 800, \"output_tokens\": 400}})\n\n    def tool(self, rng: random.Random, i: int) -> None:\n        tid = \"toolu_%06d\" % i\n        self.assistant([{\"type\": \"tool_use\", \"id\": tid, \"name\": \"Bash\", \"input\": {\"command\": \"pytest -q tests/test_%d.py\" % i}}])\n        out = (\"collected %d items\\n\" % i) + (\".\" * rng.randint(2_000, 20_000))\n        failed = i % 7 == 0\n        self.rec(\"user\", {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": tid,\n                                                       \"content\": (\"Exit code 1\\n\" if failed else \"\") + out,\n                                                       \"is_error\": failed}]})\n\n    def edit(self, i: int) -> None:\n        tid = \"toolu_e%06d\" % i\n        self.assistant([{\"type\": \"tool_use\", \"id\": tid, \"name\": \"Edit\",\n                         \"input\": {\"file_path\": CWD + \"/src/mod_%d.py\" % (i % 40), \"old_string\": \"a\", \"new_string\": \"b\"}}])\n        self.rec(\"user\", {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": tid, \"content\": \"ok\"}]})",
+   "claude_opus_5_5": 818,
+   "o200k_base": 589,
+   "cl100k_base": 589
+  },
+  {
+   "kind": "python",
+   "text": "def write_profile(path: str, profile: str, size: int) -> None:\n    rng = random.Random(size)\n    with open(path, \"wb\") as f:\n        w = Writer(f)\n        target = int(size * 0.7) if profile == \"bloated\" else size\n        i = 0\n        if profile == \"sparse\":\n            w.user(\"Migrate every module to the new logging API and keep the tests green.\")\n        while w.size < target:\n            i += 1\n            if profile != \"sparse\":\n                w.user(\"Step %d: fix the failing test in tests/test_%d.py and explain the root cause.\" % (i, i))\n                w.assistant([{\"type\": \"text\", \"text\": \"Looking at test %d. Next I'll run the suite.\" % i}])\n            w.tool(rng, i)\n            w.edit(i)\n        if profile == \"bloated\":\n            while w.size < size:\n                n = 1_100_000 if rng.random() < 0.25 else rng.randint(50_000, 400_000)\n                w.rec(\"attachment\", {\"role\": \"user\", \"content\": \"x\" * n})",
+   "claude_opus_5_5": 342,
+   "o200k_base": 258,
+   "cl100k_base": 256
+  },
+  {
+   "kind": "python",
+   "text": "def timed(fn, runs: int):\n    out = []\n    result = None\n    for _ in range(runs):\n        t = time.perf_counter()\n        result = fn()\n        out.append((time.perf_counter() - t) * 1000)\n    return out, result",
+   "claude_opus_5_5": 80,
+   "o200k_base": 60,
+   "cl100k_base": 60
+  },
+  {
+   "kind": "python",
+   "text": "def summary(samples):\n    return {\"median\": round(statistics.median(samples), 1), \"min\": round(min(samples), 1), \"max\": round(max(samples), 1)}",
+   "claude_opus_5_5": 55,
+   "o200k_base": 39,
+   "cl100k_base": 38
+  },
+  {
+   "kind": "python",
+   "text": "def cli(env: dict, args: list):\n    return lambda: subprocess.run([sys.executable, \"-m\", \"hcp\"] + args, env=env, cwd=ROOT,\n                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+   "claude_opus_5_5": 95,
+   "o200k_base": 51,
+   "cl100k_base": 51
+  },
+  {
+   "kind": "python",
+   "text": "def main() -> int:\n    p = argparse.ArgumentParser(description=\"hcp latency benchmark\")\n    p.add_argument(\"--sizes\", default=\"1,10,50\")\n    p.add_argument(\"--runs\", type=int, default=7)\n    p.add_argument(\"--json\", action=\"store_true\")\n    a = p.parse_args()\n    rows = []\n    with tempfile.TemporaryDirectory() as tmp:\n        cfg = os.path.join(tmp, \".claude\")\n        proj = os.path.join(cfg, \"projects\", claude_code.slug(CWD))\n        os.makedirs(proj)\n        os.environ.update({\"HOME\": tmp, \"CLAUDE_CONFIG_DIR\": cfg, \"CODEX_HOME\": os.path.join(tmp, \".codex\"),\n                           \"GEMINI_CLI_HOME\": tmp, \"OPENCODE_DATA_DIR\": os.path.join(tmp, \"oc\")})\n        env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, \"src\"))\n        for size_mb in [int(s) for s in a.sizes.split(\",\")]:\n            for profile in (\"long\", \"bloated\", \"sparse\"):\n                path = os.path.join(proj, SID + \".jsonl\")\n                write_profile(path, profile, size_mb * MB)\n                ref = claude_code.discover(CWD, 1)[0]\n                st, _ = timed(lambda: claude_code.load(ref, want={}), a.runs)\n                cp, (sess) = timed(lambda: claude_code.load(ref), a.runs)\n                build, _ = timed(lambda: envelope.build(sess, CWD), a.runs)\n                cps = [x + y for x, y in zip(cp, build)]\n                cli_st, _ = timed(cli(env, [\"status\", \"--json\", \"--all\"]), a.runs)\n                cli_cp, _ = timed(cli(env, [\"checkpoint\", SID]), a.runs)\n                rows.append({\"size_mb\": size_mb, \"profile\": profile, \"file_mb\": round(os.path.getsize(path) / MB, 1),\n                             \"scanned_mb\": round(sess.bytes_scanned / MB, 2), \"events\": len(sess.events),\n                             \"status_ms\": summary(st), \"checkpoint_ms\": summary(cps),\n                             \"cli_status_ms\": summary(cli_st), \"cli_cp_ms\": summary(cli_cp)})\n                os.remove(path)\n    if a.json:\n        print(json.dumps({\"python\": sys.version.split()[0], \"runs\": a.runs, \"rows\": rows}, indent=2))\n        return 0\n    fmt = \"{:>5} {:8} {:>8} {:>8}  {:>22} {:>22} {:>22} {:>22}\"\n    print(\"python %s, %d runs, median [min-max] ms\" % (sys.version.split()[0], a.runs))\n    print(fmt.format(\"MB\", \"profile\", \"scanMB\", \"events\", \"status (in-proc)\", \"checkpoint (in-proc)\", \"cli status\", \"cli checkpoint\"))\n    for r in rows:\n        cell = lambda s: \"%.1f [%.1f-%.1f]\" % (s[\"median\"], s[\"min\"], s[\"max\"])\n        print(fmt.format(r[\"size_mb\"], r[\"profile\"], r[\"scanned_mb\"], r[\"events\"], cell(r[\"status_ms\"]),\n                         cell(r[\"checkpoint_ms\"]), cell(r[\"cli_status_ms\"]), cell(r[\"cli_cp_ms\"])))\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())",
+   "claude_opus_5_5": 1221,
+   "o200k_base": 737,
+   "cl100k_base": 728
+  },
+  {
+   "kind": "schema",
+   "text": "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"$id\": \"https://hcp.dev/schemas/checkpoint.v1.json\",\n  \"title\": \"hcp.checkpoint.v1\",\n  \"description\": \"Portable checkpoint of one coding-agent session: what it was doing, where it stopped, and how much pressure it was under. Built from native stores with zero LLM tokens; fits in 500 tokens.\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"schema\",\n    \"hcp\",\n    \"source_harness\",\n    \"session_id\",\n    \"model\",\n    \"captured_at\",\n    \"repo_root\",\n    \"branch\",\n    \"head_sha\",\n    \"dirty_files\",\n    \"diff_stat\",\n    \"pressure\",\n    \"recent_intents\",\n    \"last_assistant_state\",\n    \"files_touched\",\n    \"recent_commands_or_errors\",\n    \"open_blockers\",\n    \"next_action\",\n    \"redactions_applied\",\n    \"provenance\"\n  ],\n  \"properties\": {\n    \"schema\": {\n      \"const\": \"hcp.checkpoint.v1\"\n    },\n    \"hcp\": {\n      \"const\": \"0.1\"\n    },\n    \"source_harness\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[a-z][a-z0-9_]*$\"\n    },\n    \"session_id\": {\n      \"type\": \"string\"\n    },\n    \"model\": {\n      \"type\": \"string\"\n    },\n    \"captured_at\": {\n      \"type\": \"string\",\n      \"description\": \"ISO 8601 time of the newest record read; '' if unknown\"\n    },\n    \"repo_root\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"head_sha\": {\n      \"type\": \"string\",\n      \"pattern\": \"^([0-9a-f]{7,40})?$\"\n    },\n    \"dirty_files\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\",\n        \"maxLength\": 400\n      },\n      \"description\": \"git status --short lines\"\n    },\n    \"diff_stat\": {\n      \"type\": \"string\",\n      \"description\": \"git diff --shortstat against HEAD\"\n    },\n    \"pressure\": {\n      \"type\": \"object\",\n      \"additionalProperties\": false,\n      \"required\": [\n        \"level\",\n        \"context_pct\",\n        \"headroom_tokens\",\n        \"quota_used_pct\",\n        \"rate_limited\",\n        \"note\",\n        \"resets_at\"\n      ],\n      \"properties\": {\n        \"level\": {\n          \"enum\": [\n            \"unknown\",\n            \"ok\",\n            \"warn\",\n            \"critical\",\n            \"rate_limited\"\n          ]\n        },\n        \"context_pct\": {\n          \"type\": [\n            \"number\",\n            \"null\"\n          ]\n        },\n        \"headroom_tokens\": {\n          \"type\": [\n            \"integer\",\n            \"null\"\n          ]\n        },\n        \"quota_used_pct\": {\n          \"type\": [\n            \"number\",\n            \"null\"\n          ]\n        },\n        \"rate_limited\": {\n          \"type\": \"boolean\"\n        },\n        \"note\": {\n          \"type\": \"string\",\n          \"maxLength\": 400\n        },\n        \"resets_at\": {\n          \"type\": [\n            \"string\",\n            \"null\"\n          ]\n        }\n      }\n    },\n    \"recent_intents\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\",\n        \"maxLength\": 400\n      },\n      \"description\": \"the human's recent asks, oldest first, harness noise removed\"\n    },\n    \"last_assistant_state\": {\n      \"type\": \"string\",\n      \"maxLength\": 400\n    },\n    \"files_touched\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\",\n        \"maxLength\": 400\n      },\n      \"description\": \"files the agent wrote, oldest first\"\n    },\n    \"recent_commands_or_errors\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"additionalProperties\": false,\n        \"required\": [\n          \"cmd\",\n          \"ok\"\n        ],\n        \"properties\": {\n          \"cmd\": {\n            \"type\": \"string\",\n            \"maxLength\": 400\n          },\n          \"ok\": {\n            \"type\": [\n              \"boolean\",\n              \"null\"\n            ]\n          },\n          \"error\": {\n            \"type\": \"string\",\n            \"maxLength\": 400\n          }\n        }\n      }\n    },\n    \"open_blockers\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\",\n        \"maxLength\": 400\n      }\n    },\n    \"next_action\": {\n      \"type\": \"string\",\n      \"max",
+   "claude_opus_5_5": 1479,
+   "o200k_base": 1051,
+   "cl100k_base": 1043
+  },
+  {
+   "kind": "shell",
+   "text": "pytest -x tests/test_login.py::test_redirect -q && ruff check src/ && git diff --stat HEAD~3",
+   "claude_opus_5_5": 42,
+   "o200k_base": 26,
+   "cl100k_base": 26
+  },
+  {
+   "kind": "shell",
+   "text": "cd ~/work/app && npm run build 2>&1 | tail -20; docker compose -f infra/docker-compose.yml up -d db",
+   "claude_opus_5_5": 46,
+   "o200k_base": 29,
+   "cl100k_base": 29
+  },
+  {
+   "kind": "error",
+   "text": "Traceback (most recent call last):\n  File \"/srv/app/api/views.py\", line 88, in post\n    token = jwt.decode(raw, key, algorithms=[\"HS256\"])\njwt.exceptions.ExpiredSignatureError: Signature has expired",
+   "claude_opus_5_5": 87,
+   "o200k_base": 48,
+   "cl100k_base": 48
+  },
+  {
+   "kind": "error",
+   "text": "error[E0502]: cannot borrow `self.buf` as mutable because it is also borrowed as immutable\n  --> src/reader.rs:142:17",
+   "claude_opus_5_5": 50,
+   "o200k_base": 31,
+   "cl100k_base": 31
+  },
+  {
+   "kind": "paths",
+   "text": "src/components/LoginForm.tsx, src/hooks/useSession.ts, tests/e2e/login.spec.ts, packages/api-client/src/index.ts",
+   "claude_opus_5_5": 55,
+   "o200k_base": 27,
+   "cl100k_base": 27
+  },
+  {
+   "kind": "ids",
+   "text": "session 0b8f2c1e-5d1a-4c3e-9f7a-2b6d8e4f1a90 head 4f9c2a1b7e3d branch feature/JIRA-4412-retry-backoff",
+   "claude_opus_5_5": 71,
+   "o200k_base": 62,
+   "cl100k_base": 62
+  },
+  {
+   "kind": "unicode",
+   "text": "Café résumé naïve — “quoted” · 5pm (America/Denver) · 日本語のテキスト · emoji ✅🚀",
+   "claude_opus_5_5": 46,
+   "o200k_base": 30,
+   "cl100k_base": 38
+  }
+ ]
+}

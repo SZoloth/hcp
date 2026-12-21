@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from hcp import tail
+from hcp.adapters import claude_code as cc
+from tests.fixtures import claude_code as fx
+
+CWD = "/Users/alice/secret-project"
+ENV = ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_DATA_DIR", "HCP_CONTEXT_WINDOW")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._saved = {k: os.environ.get(k) for k in ENV}
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name)
+        os.environ["HOME"] = str(self.home)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.home / ".claude")
+        os.environ["CODEX_HOME"] = str(self.home / ".codex")
+        os.environ["GEMINI_CLI_HOME"] = str(self.home)
+        os.environ["OPENCODE_DATA_DIR"] = str(self.home / ".local/share/opencode")
+        os.environ.pop("HCP_CONTEXT_WINDOW", None)
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self._tmp.cleanup()
+
+    def write(self, sid="s1", cwd=CWD, **kw):
+        return fx.write_session(self.home, cwd, session_id=sid, **kw)
+
+    def load(self, path, **kw):
+        ref = cc.by_id(path.stem)
+        return cc.load(ref, **kw)
+
+    def kinds(self, sess, kind):
+        return [e for e in sess.events if e.kind == kind]
+
+
+class DiscoverTests(Base):
+    def test_missing_and_empty_store(self):
+        self.assertEqual(cc.discover(CWD), [])
+        self.assertEqual(cc.discover(None), [])
+        self.assertIsNone(cc.by_id("nope"))
+        (self.home / ".claude" / "projects").mkdir(parents=True)
+        self.assertEqual(cc.discover(CWD), [])
+
+    def test_by_cwd_newest_first_and_ignores_subdirs(self):
+        self.write("old", mtime=1_700_000_000)
+        p_new = self.write("new", mtime=1_700_100_000)
+        self.write("other", cwd="/Users/alice/other", mtime=1_700_200_000)
+        sub = p_new.parent / "new" / "subagents"
+        sub.mkdir(parents=True)
+        (sub / "agent-1.jsonl").write_text("{}\n")
+        refs = cc.discover(CWD, 10)
+        self.assertEqual([r.session_id for r in refs], ["new", "old"])
+        self.assertEqual(refs[0].cwd, CWD)
+        self.assertEqual(refs[0].harness, "claude_code")
+        self.assertEqual(len(cc.discover(CWD, 1)), 1)
+        self.assertEqual([r.session_id for r in cc.discover(None, 10)], ["other", "new", "old"])
+
+    def test_slug_collision_filtered_by_head_cwd(self):
+        self.write("a", cwd="/Users/alice/a-b", mtime=1_700_000_000)
+        clash = self.write("b", cwd="/Users/alice/a/b", mtime=1_700_000_500)
+        self.write("c", cwd="/Users/alice/a-b", mtime=1_700_001_000)
+        self.assertEqual(clash.parent.name, "-Users-alice-a-b")
+        self.assertEqual([r.session_id for r in cc.discover("/Users/alice/a-b")], ["c", "a"])
+
+    def test_by_id(self):
+        p = self.write("abc-123")
+        ref = cc.by_id("abc-123")
+        self.assertEqual(ref.path, str(p))
+        self.assertEqual(ref.cwd, CWD)
+        for bad in ("", "../x", "a/b", ".hidden"):
+            self.assertIsNone(cc.by_id(bad))
+
+    def test_argv_and_env(self):
+        self.assertEqual(cc.resume("abc"), ["claude", "--resume", "abc"])
+        self.assertEqual(cc.launch("do it"), ["claude", "do it"])
+        self.assertEqual(cc.root(), str(self.home / ".claude"))
+        del os.environ["CLAUDE_CONFIG_DIR"]
+        self.assertEqual(cc.root(), str(self.home / ".claude"))
+
+
+class LoadTests(Base):
+    def test_events_filter_noise_and_match_commands(self):
+        sess = self.load(self.write())
+        users = [e.text for e in self.kinds(sess, "user")]
+        self.assertEqual(len(users), 5)
+        self.assertTrue(users[0].startswith("/review the auth module"))
+        self.assertTrue(users[1].startswith("Please fix the failing login test"))
+        self.assertEqual(users[-1], "Great. Run the linter and summarize what changed.")
+        blob = " ".join(users)
+        for noise in ("Caveat", "local-command", "system-reminder", "continued from a previous"):
+            self.assertNotIn(noise, blob)
+        asst = [e.text for e in self.kinds(sess, "assistant")]
+        self.assertTrue(asst[-1].startswith("Lint is clean"))
+        self.assertNotIn("internal reasoning", " ".join(asst))
+        cmds = self.kinds(sess, "command")
+        self.assertEqual([(c.text, c.ok) for c in cmds],
+                         [("pytest -x tests/test_login.py", False), ("pytest -q", True), ("ruff check .", True)])
+        self.assertTrue(cmds[0].detail.startswith("FAILED tests/test_login.py::test_login"))
+        self.assertEqual(cmds[1].detail, "")
+        self.assertEqual([e.text for e in self.kinds(sess, "edit")],
+                         ["/Users/alice/secret-project/x.py", "/Users/alice/secret-project/tests/test_regression.py"])
+        self.assertEqual(sess.model, "claude-sonnet-4-5")
+        self.assertEqual(sess.branch, "feature/login-fix")
+        self.assertTrue(sess.last_active.startswith("2026-01-05"))
+        self.assertFalse(sess.truncated)
+
+    def test_event_text_is_folded_and_capped(self):
+        p = self.write()
+        fx.append(p, _rec("user", "x " * 400))
+        long_user = self.kinds(self.load(p), "user")[-1].text
+        self.assertLessEqual(len(long_user), 280)
+        self.assertTrue(long_user.endswith("…"))
+
+    def test_command_without_result_is_unknown_and_exit_only_detail(self):
+        p = self.write()
+        r = fx._Rec(CWD, "s1")
+        r.n = 500
+        pending = r.tool("Bash", {"command": "sleep 100"})
+        failed = r.tool("Bash", {"command": "false"})
+        fx.append(p, failed, r.result(fx.tool_id(failed), "Exit code 1", True), pending)
+        cmds = self.kinds(self.load(p), "command")
+        self.assertEqual([(c.text, c.ok, c.detail) for c in cmds[-2:]],
+                         [("false", False, "Exit code 1"), ("sleep 100", None, "")])
+
+    def test_failed_edit_is_an_error_not_an_edit(self):
+        p = self.write()
+        r = fx._Rec(CWD, "s1")
+        r.n = 500
+        bad = r.tool("Edit", {"file_path": "/Users/alice/secret-project/nope.py"})
+        fx.append(p, bad, r.result(fx.tool_id(bad), "File does not exist.", True))
+        sess = self.load(p)
+        self.assertNotIn("/Users/alice/secret-project/nope.py", [e.text for e in self.kinds(sess, "edit")])
+        self.assertEqual(self.kinds(sess, "error")[-1].text, "Edit: File does not exist.")
+
+    def test_api_error_is_error_event_not_rate_limit(self):
+        p = self.write()
+        r = fx._Rec(CWD, "s1")
+        r.n = 500
+        fx.append(p, r.api_error("server_error", "API Error: 500 overloaded"))
+        sess = self.load(p)
+        self.assertEqual(self.kinds(sess, "error")[-1].text, "API Error: 500 overloaded")
+        self.assertFalse(sess.signals.rate_limited)
+
+    def test_want_limits_counts(self):
+        sess = self.load(self.write(), want={"command": 2})
+        self.assertEqual([e.kind for e in sess.events], ["command", "command"])
+
+    def test_window_closes_at_oldest_kept_user_ask(self):
+        sess = self.load(self.write(), want={"user": 1, "assistant": 0, "command": 50})
+        kinds = [e.kind for e in sess.events]
+        self.assertEqual(kinds[0], "user")
+        self.assertEqual(kinds.count("user"), 1)
+
+
+def _rec(kind, text):
+    r = fx._Rec(CWD, "s1")
+    r.n = 900
+    return r.user(text) if kind == "user" else r.assistant([fx.text_block(text)], 1000)
+
+
+class SignalTests(Base):
+    def test_context_pct_and_window(self):
+        sig = self.load(self.write(context_pct=40.0)).signals
+        self.assertEqual(sig.context_tokens, 80_000)
+        self.assertEqual(sig.context_window, 200_000)
+        self.assertEqual(sig.context_pct, 40.0)
+        self.assertEqual(sig.level(), "ok")
+        self.assertFalse(sig.rate_limited)
+        self.assertEqual(self.load(self.write("hi", context_pct=92.5)).signals.level(), "critical")
+
+    def test_window_is_1m_past_200k_or_marked_model_or_env(self):
+        self.assertEqual(self.load(self.write("big", context_pct=120.0)).signals.context_window, 1_000_000)
+        p = self.write("m1")
+        fx.append(p, fx._Rec(CWD, "m1").assistant([fx.text_block("hi")], 50_000, model="claude-opus-4-5[1m]"))
+        self.assertEqual(self.load(p).signals.context_window, 1_000_000)
+        os.environ["HCP_CONTEXT_WINDOW"] = "100000"
+        sig = self.load(self.write("env", context_pct=40.0)).signals
+        self.assertEqual((sig.context_window, sig.context_pct), (100_000, 80.0))
+
+    def test_rate_limit_active(self):
+        sig = self.load(self.write(rate_limited=True)).signals
+        self.assertTrue(sig.rate_limited)
+        self.assertEqual(sig.level(), "rate_limited")
+        self.assertIn("session limit", sig.rate_limit_note)
+        self.assertIn("resets 5pm", sig.rate_limit_note)
+        self.assertIsNone(sig.resets_at)
+        self.assertEqual(sig.context_tokens, 80_000)
+
+    def test_rate_limit_cleared_by_later_success(self):
+        p = self.write(rate_limited=True)
+        r = fx._Rec(CWD, "s1")
+        r.n = 900
+        fx.append(p, r.user("try again"), r.assistant([fx.text_block("Back online.")], 90_000))
+        sig = self.load(p).signals
+        self.assertFalse(sig.rate_limited)
+        self.assertEqual(sig.rate_limit_note, "")
+        self.assertEqual(sig.context_tokens, 90_000)
+
+    def test_weekly_limit_text_kept(self):
+        p = self.write()
+        r = fx._Rec(CWD, "s1")
+        r.n = 900
+        fx.append(p, r.api_error("rate_limit", "You've hit your weekly limit · resets Nov 12 at 11pm (America/Denver)"))
+        sig = self.load(p).signals
+        self.assertTrue(sig.rate_limited)
+        self.assertIn("weekly limit", sig.rate_limit_note)
+
+    def test_signals_only_stops_early(self):
+        p = self.write(pad_bytes=6_000_000)
+        ref = cc.by_id("s1")
+        full = cc.load(ref)
+        sig_only = cc.load(ref, want={})
+        self.assertEqual(sig_only.signals, full.signals)
+        self.assertEqual(sig_only.events, [])
+        self.assertFalse(sig_only.truncated)
+        self.assertLess(sig_only.bytes_scanned, 3_000_000)
+        self.assertLess(sig_only.bytes_scanned, full.bytes_scanned)
+
+    def test_signals_only_with_active_limit_still_reads_context(self):
+        sess = cc.load(cc.by_id(self.write(rate_limited=True).stem), want={})
+        self.assertTrue(sess.signals.rate_limited)
+        self.assertEqual(sess.signals.context_tokens, 80_000)
+
+
+class ChaosTests(Base):
+    def test_malformed_lines_bad_utf8_and_truncated_tail(self):
+        p = self.write()
+        r = fx._Rec(CWD, "s1")
+        r.n = 900
+        good = r.user("after the garbage")
+        with open(p, "ab") as f:
+            f.write(b"not json at all\n")
+            f.write(b"[1,2,3]\n")
+            f.write(b'{"type":"user","message":{"role":"user","content":"bad bytes \xff\xfe here"}}\n')
+            f.write(fx.line(good))
+            f.write(b'{"type":"assistant","message":{"role":"assistant","con')
+        sess = self.load(p)
+        users = [e.text for e in self.kinds(sess, "user")]
+        self.assertEqual(users[-1], "after the garbage")
+        self.assertTrue(any("bad bytes" in u for u in users))
+        self.assertEqual(sess.signals.context_tokens, 80_000)
+
+    def test_garbage_file_and_empty_file_yield_empty_session(self):
+        for name, data in (("g", b"\x00\xff\xfe garbage \n{{{\n"), ("e", b"")):
+            d = self.home / ".claude" / "projects" / "-x"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / (name + ".jsonl")).write_bytes(data)
+            sess = cc.load(cc.by_id(name))
+            self.assertEqual(sess.events, [])
+            self.assertIsNone(sess.signals.context_tokens)
+            self.assertEqual(sess.signals.level(), "unknown")
+
+    def test_vanished_file_does_not_raise(self):
+        p = self.write()
+        ref = cc.by_id("s1")
+        p.unlink()
+        sess = cc.load(ref)
+        self.assertEqual(sess.events, [])
+
+    def test_eof_bloat_still_yields_final_turns(self):
+        p = self.write(pad_bytes=6_000_000)
+        self.assertGreater(p.stat().st_size, 7_000_000)
+        sess = cc.load(cc.by_id("s1"))
+        self.assertEqual(self.kinds(sess, "user")[-1].text, "Great. Run the linter and summarize what changed.")
+        self.assertEqual(self.kinds(sess, "command")[-1].text, "ruff check .")
+        self.assertEqual(sess.signals.context_tokens, 80_000)
+        self.assertEqual(len(self.kinds(sess, "user")), 5)
+
+    def test_budget_exhausted_marks_truncated(self):
+        self.write(pad_bytes=6_000_000)
+        sess = cc.load(cc.by_id("s1"), budget=1_000_000)
+        self.assertTrue(sess.truncated)
+        self.assertLessEqual(sess.bytes_scanned, 1_000_000 + tail.CHUNK)
+        self.assertIsNone(sess.signals.context_tokens)
+
+    def test_secrets_are_left_for_the_scrubber(self):
+        users = " ".join(e.text for e in self.kinds(self.load(self.write()), "user"))
+        self.assertIn(fx.SECRETS["anthropic"], users)
+
+    def test_fixture_is_deterministic(self):
+        a = self.write("d1", pad_bytes=300_000).read_bytes()
+        b = self.write("d1", pad_bytes=300_000).read_bytes()
+        self.assertEqual(a, b)
+
+
+if __name__ == "__main__":
+    unittest.main()
