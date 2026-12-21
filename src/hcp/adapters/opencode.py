@@ -16,7 +16,7 @@ from urllib.parse import quote
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, first_line, iso_ms,
                                   user_text)
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
+from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "opencode"
 LABEL = "OpenCode"
@@ -312,8 +312,7 @@ class _Scan:
         for p in reversed(parts):
             if p.get("type") == "tool" or isinstance(p.get("state"), dict):
                 self._tool(p)
-        text = " ".join(_text_parts(parts))
-        self.col.add(Event("assistant", fold(text, 280)))
+        self.col.add(assistant_event("\n".join(_text_parts(parts))))
 
     def _error(self, err: dict) -> None:
         name = str(err.get("name") or "")

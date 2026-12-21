@@ -17,7 +17,7 @@ from typing import List, Optional, Tuple
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, first_line,
                                   head_goal, session_files, text_of, user_text)
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
+from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "gemini"
 LABEL = "Gemini CLI"
@@ -195,7 +195,7 @@ class _Scan:
             for call in reversed(calls):
                 if isinstance(call, dict):
                     self._tool(call)
-        self.col.add(Event("assistant", fold(text_of(m.get("content")), 280)))
+        self.col.add(assistant_event(text_of(m.get("content"))))
 
     def _error(self, m: dict) -> None:
         text = text_of(m.get("content"))

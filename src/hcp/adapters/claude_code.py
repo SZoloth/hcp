@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Tuple
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, as_int, context_window_override, head_goal, session_files, unquote_json,
                                   user_text)
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
+from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "claude_code"
 LABEL = "Claude Code"
@@ -256,9 +256,9 @@ def _assistant_events(col: Collector, blocks: list, results: Dict[str, Tuple[boo
         elif b.get("type") == "tool_use":
             _tool_event(col, b, results)
     texts.reverse()
-    visible = fold(" ".join(texts), 280)
-    if visible and visible != "(no content)":
-        col.add(Event("assistant", visible))
+    event = assistant_event("\n".join(texts))
+    if event.text and event.text != "(no content)":
+        col.add(event)
 
 
 def _tool_event(col: Collector, b: dict, results: Dict[str, Tuple[bool, str]]) -> None:

@@ -9,7 +9,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
 from hcp.adapters._common import HOSTILE, context_window_override, head_goal, iso_ms, unquote_json, user_text
-from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
+from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "codex"
 LABEL = "Codex CLI"
@@ -237,9 +237,10 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                                 window = w if isinstance(w, int) and w > 0 else None
                     elif ptype == "task_complete":
                         msg = p.get("last_agent_message")
-                        if isinstance(msg, str) and fold(msg, 280):
-                            complete_texts.add(fold(msg, 280))
-                            col.add(Event("assistant", fold(msg, 280)))
+                        event = assistant_event(msg) if isinstance(msg, str) else None
+                        if event and event.text:
+                            complete_texts.add(event.text)
+                            col.add(event)
                     elif ptype == "error" and isinstance(p.get("message"), str):
                         text = fold(p["message"], 200)
                         col.add(Event("error", text))
@@ -289,9 +290,9 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
             if text:
                 col.add(Event("user", text))
         elif p.get("role") == "assistant":
-            text = fold(" ".join(parts), 280)
-            if text and text not in complete_texts:
-                col.add(Event("assistant", text))
+            event = assistant_event("\n".join(parts))
+            if event.text and event.text not in complete_texts:
+                col.add(event)
     elif ptype in ("function_call_output", "custom_tool_call_output"):
         if cid is not None:
             outputs[cid] = p.get("output")

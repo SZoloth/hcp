@@ -124,6 +124,17 @@ class Collector:
         return list(reversed(self._rev))
 
 
+ASSISTANT_CHARS = 280   # an assistant event's text, as shown in the envelope
+PROSE_CHARS = 4000      # an assistant event's full text, kept in `detail` for prose extraction
+
+
+def assistant_event(text: object) -> Event:
+    """An assistant event: `text` folded to ASSISTANT_CHARS, and its unfolded head in `detail` when it is longer."""
+    raw = str(text or "")
+    shown = fold(raw, ASSISTANT_CHARS)
+    return Event("assistant", shown, detail=raw[:PROSE_CHARS] if shown.endswith("…") else "")
+
+
 def env_path(*names: str) -> Optional[str]:
     """The first set, non-empty environment variable among `names`, read at call time."""
     for n in names:

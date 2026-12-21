@@ -11,7 +11,7 @@ from typing import Optional
 
 from hcp import tail
 from hcp.adapters._common import HOSTILE, first_line, head_goal, text_of, user_text
-from hcp.model import Collector, Event, Ref, Session, fold
+from hcp.model import Collector, Event, Ref, Session, assistant_event, fold
 
 NAME = "generic"
 LABEL = "Generic transcript"
@@ -55,7 +55,7 @@ def load_file(path: str, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict]
                 if rec.get("type") == "command":
                     _command(rec, col)
                 elif role == "assistant":
-                    col.add(Event("assistant", fold(text_of(rec.get("content")), 280)))
+                    col.add(assistant_event(text_of(rec.get("content"))))
                 elif role == "user":
                     col.add(Event("user", user_text(text_of(rec.get("content")))))
             except HOSTILE:
