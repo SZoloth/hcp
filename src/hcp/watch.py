@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import time
 from typing import Callable, Optional, Tuple
 
@@ -34,8 +33,8 @@ def tick(cwd: str, warn_pct: float, critical_pct: float, max_tokens: int = schem
 
     Only sessions written within `active_hours` count. The newest of those under pressure is written out.
     """
-    cwd = os.path.realpath(cwd)
-    refs = core.sessions(cwd)
+    real = os.path.realpath(cwd)
+    refs = core.sessions(cwd)   # the spelling as given, so a session stored under a symlink is found
     rows = core.status_rows(refs, warn_pct, critical_pct, active_hours, now)
     worst = core.worst_level(rows)
     pick = core.most_pressured(rows)
@@ -44,8 +43,8 @@ def tick(cwd: str, warn_pct: float, critical_pct: float, max_tokens: int = schem
     ref = refs[pick]
     session = adapters.get(ref.harness).load(ref)
     session.signals = core.live_signals(session.signals, ref.mtime, time.time() if now is None else now)
-    cp = envelope.build(session, cwd, max_tokens=max_tokens, warn_pct=warn_pct, critical_pct=critical_pct)
-    return worst, write_handoff_files(cp, core.repo_root(cwd) or cwd)
+    cp = envelope.build(session, real, max_tokens=max_tokens, warn_pct=warn_pct, critical_pct=critical_pct)
+    return worst, write_handoff_files(cp, core.repo_root(real) or real)
 
 
 def run(cwd: str, warn_pct: float, critical_pct: float, once: bool, interval: float,

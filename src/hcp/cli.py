@@ -20,7 +20,7 @@ MAX_CANDIDATES = 5
 CLIPBOARDS = (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"])
 
 GUIDE = """\
-hcp reads Claude Code, Codex, Gemini CLI and OpenCode stores, read-only.
+hcp reads the session stores below, read-only.
 0 LLM tokens, no network, no hooks, no store writes.
 
 hcp status [--all] [--json]        context %, headroom, level per session
@@ -30,9 +30,9 @@ hcp watch [--once]                 write .hcp/ handoff files under pressure
 hcp inspect FILE|-                 validate a checkpoint, count tokens
 hcp schema                         the checkpoint JSON Schema
 
-Harnesses: claude_code, codex, gemini, opencode. Flags: --cwd, --warn-pct 75, --critical-pct 90, --active-hours 24.
+Stores: claude_code, codex, gemini, opencode, cursor. Flags: --cwd, --warn-pct 75, --critical-pct 90, --active-hours 24.
 Exit: 0 ok, 1 pressure or invalid checkpoint, 2 bad usage, 3 store failed.
-Env: CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME, OPENCODE_DATA_DIR, HCP_CONTEXT_WINDOW.
+Env: CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME, OPENCODE_DATA_DIR, CURSOR_DATA_DIR, HCP_CONTEXT_WINDOW.
 """
 
 

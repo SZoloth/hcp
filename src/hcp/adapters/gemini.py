@@ -6,7 +6,6 @@ above the byte budget. A .jsonl file is a header line followed by message record
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -77,7 +76,8 @@ def _projects(cwd: Optional[str]) -> List[Tuple[str, str]]:
     except OSError:
         return []
     hashes = set()
-    if cwd:
+    if cwd and any(len(n) == 64 for n in names):   # hashlib costs ms on every status; load it only for hashed dirs
+        import hashlib
         for c in {cwd, os.path.realpath(cwd)}:
             hashes.add(hashlib.sha256(c.encode("utf-8")).hexdigest())
     wanted = {_norm(cwd), _norm(os.path.realpath(cwd))} if cwd else set()

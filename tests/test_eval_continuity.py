@@ -14,12 +14,11 @@ _spec = importlib.util.spec_from_file_location("eval_continuity", ROOT / "bench"
 ev = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ev)
 
-# Micro F1 of the v0.1 extractor on the 20 non-Cursor cases, rounded down to 2 decimals. Raise these
-# when an extractor change raises the score; never lower them to make a change pass. The per-field
-# floors exist because overall F1 alone barely moves when open_blockers is emptied: today's blockers
-# are mostly false positives, so deleting them all trades 3 true positives for 12 fewer false ones.
-F1_FLOOR = 0.38            # measured 0.3833
-FIELD_F1_FLOORS = {"goal": 0.43, "dead_ends": 0.23, "open_blockers": 0.0, "next_action": 0.63}
+# Micro F1 of the v0.2 extractor on all 25 cases, rounded down to 2 decimals (v0.1 scored 0.383 on the
+# 20 non-Cursor cases). Raise these when an extractor change raises the score; never lower them to make
+# a change pass. The per-field floors exist because overall F1 alone can hide a field going to zero.
+F1_FLOOR = 0.86            # measured 0.8663
+FIELD_F1_FLOORS = {"goal": 0.96, "dead_ends": 0.80, "open_blockers": 0.53, "next_action": 1.0}
 
 
 class CaseFileTest(unittest.TestCase):

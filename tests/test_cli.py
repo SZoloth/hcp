@@ -668,6 +668,16 @@ class SymlinkedProject(unittest.TestCase):
         rows = json.loads(self.hcp("status", "--json", "--cwd", self.link).stdout)["sessions"]
         self.assertEqual({s["session_id"] for s in rows}, {"ses_symlinked_1", "ses_real_2"})
 
+    def test_watch_finds_it_and_writes_into_the_real_directory(self):
+        from pathlib import Path
+        from tests.fixtures import opencode
+        opencode.write_session(Path(self.tmp) / "home", self.link, session_id="ses_hot_3", context_pct=95.0,
+                               mtime=time.time() - 10)
+        r = self.hcp("watch", "--once", "--cwd", self.link)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        with open(os.path.join(self.real, ".hcp", "latest.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["session_id"], "ses_hot_3")
+
     def test_dotdot_means_the_targets_parent(self):
         r = self.hcp("status", "--json", "--cwd", self.link + "/..")
         self.assertEqual(r.returncode, 0, r.stderr)
