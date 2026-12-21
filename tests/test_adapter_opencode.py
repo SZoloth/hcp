@@ -93,6 +93,8 @@ class Basics(OpenCodeCase):
     def test_context_window_table(self):
         self.assertEqual(opencode._window("claude-sonnet-4-5"), 200_000)
         self.assertEqual(opencode._window("anthropic.Claude-opus"), 200_000)
+        self.assertEqual(opencode._window("claude-opus-5-5"), 1_000_000)
+        self.assertEqual(opencode._window("claude-sonnet-4-20250514"), 200_000)
         self.assertEqual(opencode._window("gpt-5-codex"), 400_000)
         self.assertEqual(opencode._window("gemini-2.5-pro"), 1_048_576)
         self.assertIsNone(opencode._window("llama-3"))
@@ -442,6 +444,69 @@ class Load(OpenCodeCase):
         ref = Ref("opencode", "ses_a", str(fx.store_root(self.home) / "opencode.db"), CWD, 0.0)
         self.assertEqual(opencode.load(ref).events, [])
         self.assertEqual(opencode.discover(CWD), [])
+
+
+class SchemaV2Shapes(OpenCodeCase):
+    """Shapes the second sqlite generation writes: a `shell` tool, block-list output, inline reply text."""
+
+    def add_reply(self, content, parts, tokens=None):
+        t = fx.BASE_MS + 10_000_000
+        data = {"model": {"id": fx.MODEL}, "time": {"created": t},
+                "tokens": tokens or {"input": 10, "output": 5, "reasoning": 7, "cache": {"read": 0, "write": 0}}}
+        if content is not None:
+            data["content"] = content
+        con = self.db()
+        con.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?)", ("msg_v2", "ses_a", "assistant", 999, t, json.dumps(data)))
+        for i, part in enumerate(parts):
+            con.execute("INSERT INTO session_part VALUES (?,?,?,?,?,?,?)",
+                        ("msg_v2", "ses_a", i, part["type"], part.get("callID"), t + i, json.dumps(part)))
+        con.commit()
+        con.close()
+
+    @staticmethod
+    def shell(call, command, status, content, exit_code):
+        return {"type": "tool", "name": "shell", "callID": call, "state": {
+            "status": status, "input": {"command": command, "workdir": CWD},
+            "content": content, "metadata": {"exit": exit_code, "status": status, "truncated": False}}}
+
+    def test_shell_tool_is_a_command_and_its_block_output_is_the_error(self):
+        self.write(schema="v2")
+        blocks = [{"type": "text", "text": "compiling\nmake: *** [all] Error 2\n"}]
+        self.add_reply(None, [self.shell("s1", "make all", "completed", blocks, 2),
+                              self.shell("s2", "git status", "completed", [{"type": "text", "text": "clean"}], 0)])
+        cmds = self.kinds(self.load(), "command")
+        self.assertEqual([(c.text, c.ok, c.detail) for c in cmds[-2:]], [
+            ("make all", False, "make: *** [all] Error 2"), ("git status", True, "")])
+
+    def test_failed_non_shell_tool_reports_the_block_output(self):
+        self.write(schema="v2")
+        part = {"type": "tool", "name": "read", "callID": "r1", "state": {
+            "status": "error", "input": {"filePath": "/x"}, "content": [{"type": "text", "text": "ENOENT: no such file"}]}}
+        self.add_reply(None, [part])
+        self.assertEqual(self.kinds(self.load(), "error")[-1].text, "read: ENOENT: no such file")
+
+    def test_output_and_error_still_win_over_content(self):
+        self.write(schema="v2")
+        part = self.shell("s1", "npm test", "error", [{"type": "text", "text": "from content"}], 1)
+        part["state"]["error"] = "spawn npm ENOENT"
+        self.add_reply(None, [part])
+        self.assertEqual(self.kinds(self.load(), "command")[-1].detail, "spawn npm ENOENT")
+
+    def test_reasoning_tokens_count_toward_context(self):
+        self.write(schema="v2")
+        self.add_reply(None, [])
+        self.assertEqual(self.load().signals.context_tokens, 22)
+
+    def test_inline_reply_text_when_there_are_no_text_parts(self):
+        self.write(schema="v2")
+        inline = [{"type": "reasoning", "text": "hidden thought"}, {"type": "text", "text": "Inline answer.", "state": {}}]
+        self.add_reply(inline, [])
+        self.assertEqual(self.kinds(self.load(), "assistant")[-1].text, "Inline answer.")
+
+    def test_text_parts_win_over_inline_content(self):
+        self.write(schema="v2")
+        self.add_reply([{"type": "text", "text": "inline copy"}], [{"type": "text", "text": "Part answer."}])
+        self.assertEqual(self.kinds(self.load(), "assistant")[-1].text, "Part answer.")
 
 
 class ReadOnly(OpenCodeCase):

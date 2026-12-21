@@ -16,7 +16,9 @@ LABEL = "Codex CLI"
 ENV = ("CODEX_HOME",)
 
 DEFAULT_WINDOW = 272_000
-MAX_HEADS = 2000
+MAX_HEADS = 2000      # interactive rollouts a discovery inspects
+MAX_OPENED = 6000     # rollout heads read in all, headless `codex exec` and sub-agent ones included
+MODEL_GRACE = 64      # lines read past the context figure while the model is still unknown
 
 SHELL_FUNCTIONS = ("shell", "shell_command", "exec_command", "container.exec", "local_shell")
 
@@ -28,9 +30,11 @@ _ORIGINATOR = re.compile(rb'"originator"\s*:\s*' + _STR)
 _BRANCH = re.compile(rb'"branch"\s*:\s*' + _STR)
 _SOURCE_OBJ = re.compile(rb'"source":\s*\{')
 _EXIT = re.compile(r'(?:Exit code:|Process exited with code|"exit_code":)\s*(-?\d+)')
-_BOILERPLATE = re.compile(r"^(?:Exit code|Wall time|Chunk ID|Output:?|Process exited|Process running|Original token count)", re.I)
+_BOILERPLATE = re.compile(r"^(?:Exit code|Wall time|Chunk ID|Output:?|Process exited|Process running|Script completed|"
+                          r"Script running|Original token count)", re.I)
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add) File: (.+?)\s*$", re.M)
-_EXEC_CMD = re.compile(r'''["']?\bcmd["']?\s*:\s*("(?:[^"\\]|\\.)*")''')
+_EXEC_CMD = re.compile(r'''["']?\bcmd["']?\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)''')
+_JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 _LIMIT_MSG = re.compile(r"usage limit|rate limit", re.I)
 
 
@@ -90,17 +94,18 @@ def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
         p = os.path.abspath(cwd)
         wanted = {p, os.path.realpath(p)}
     refs: List[Ref] = []
-    heads = 0
+    heads = opened = 0
     for path in _rollouts(os.path.join(root(), "sessions")):
-        if len(refs) >= limit or heads >= MAX_HEADS:
+        if len(refs) >= limit or heads >= MAX_HEADS or opened >= MAX_OPENED:
             break
         sid = _session_id(path)
         if not safe_id(sid):
             continue
-        heads += 1
+        opened += 1
         meta = _meta(path)
-        if meta is None:
+        if meta is None:     # headless and sub-agent rollouts do not use up the interactive budget
             continue
+        heads += 1
         if wanted and not (meta["cwd"] and ({meta["cwd"], os.path.realpath(meta["cwd"])} & wanted)):
             continue
         refs.append(Ref(NAME, sid, path, meta["cwd"], _mtime(path)))
@@ -133,23 +138,38 @@ def _output_text(output: object) -> str:
     return ""
 
 
-def _outcome(output: object) -> Tuple[Optional[bool], str]:
-    """(ok, detail) for a tool output: ok is None while a process is still running."""
+def _json_result(text: str) -> object:
+    """The JSON object a tool output is, or carries after its header lines (a script result is
+    "Script completed", "Wall time ...", "Output:", then the object); None when there is none."""
+    s = text.lstrip()
+    if s.startswith("Script "):
+        i = s.find("\n{")
+        s = s[i + 1:] if i >= 0 else ""
+    if not s.startswith("{"):
+        return None
+    try:
+        return json.loads(s)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _outcome(output: object, need_exit: bool = False) -> Tuple[Optional[bool], str]:
+    """(ok, detail) for a tool output: ok is None while a process is still running, and also, when
+    `need_exit`, when the output carries no exit code at all (a script that printed only a result)."""
     text = _output_text(output)
     body = text
-    if text.lstrip().startswith("{"):
-        try:
-            j = json.loads(text)
-        except (ValueError, RecursionError):
-            j = None
-        if isinstance(j, dict) and "output" in j:
-            body = str(j["output"])
-            meta = j.get("metadata")
-            if isinstance(meta, dict) and isinstance(meta.get("exit_code"), int):
-                text = "Exit code: %d\n%s" % (meta["exit_code"], body)
+    j = _json_result(text)
+    if isinstance(j, dict) and "output" in j:
+        body = str(j["output"])
+        meta = j.get("metadata")
+        code = j.get("exit_code") if isinstance(j.get("exit_code"), int) else (
+            meta.get("exit_code") if isinstance(meta, dict) else None)
+        if isinstance(code, int) and not isinstance(code, bool):
+            text = "Exit code: %d\n%s" % (code, body)
     m = _EXIT.search(text)
     if not m:
-        return (None, "") if "Process running with session" in text else (True, "")
+        running = "Process running with session" in text or text.startswith("Script running")
+        return (None, "") if running or need_exit else (True, "")
     code = int(m.group(1))
     if code == 0:
         return True, ""
@@ -178,7 +198,8 @@ def _quota(rl: dict, sig: Signals, may_limit: bool) -> None:
     if reached and not exhausted:
         named = [(n, w) for n, w in windows if n in str(reached)]
         exhausted = named or sorted(windows, key=lambda nw: nw[1].get("used_percent") or 0)[-1:]
-    if not exhausted or not may_limit:
+    spend = bool(rl.get("spend_control_reached"))
+    if not (exhausted or spend) or not may_limit:
         return
     sig.rate_limited = True
     notes = []
@@ -187,6 +208,8 @@ def _quota(rl: dict, sig: Signals, may_limit: bool) -> None:
         shown = "%g" % pct if isinstance(pct, (int, float)) else "?"
         mins = w.get("window_minutes")
         notes.append("%s limit %s%% used%s" % (n, shown, " (%s min window)" % mins if mins else ""))
+    if spend:
+        notes.append("spend control reached")
     sig.rate_limit_note = fold("; ".join(notes), 160)
     resets = [w.get("resets_at") for _, w in exhausted if isinstance(w.get("resets_at"), (int, float))]
     sig.resets_at = (iso_ms(max(resets) * 1000) or None) if resets else None
@@ -204,6 +227,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     have_ctx = False
     window: Optional[int] = None
     early = False
+    grace = 0     # lines read since the context figure was found while the model is still unknown
     meta = _meta(ref.path)
     if meta:
         out.branch = meta["branch"]
@@ -244,7 +268,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                         col.add(Event("error", text))
                         if not assistant_seen and not sig.rate_limited and _LIMIT_MSG.search(text):
                             sig.rate_limited, sig.rate_limit_note = True, fold(text, 160)
-                elif kind == "turn_context":
+                elif kind in ("turn_context", "token_usage_record"):
                     if not out.model and isinstance(p.get("model"), str):
                         out.model = p["model"]
                 elif kind == "response_item":
@@ -252,8 +276,10 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                     if ptype == "message" and p.get("role") == "assistant":
                         assistant_seen = True
                 if col.full() and have_ctx:
-                    early = True
-                    break
+                    grace += 1
+                    if out.model or grace > MODEL_GRACE:
+                        early = True
+                        break
             except HOSTILE:
                 stats.bad_json += 1
     except OSError:
@@ -317,11 +343,41 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
                     col.add(Event("edit", path))
         elif p.get("name") == "exec":
             for lit in reversed(_EXEC_CMD.findall(text)):
-                cmd = unquote_json(lit[1:-1])
+                cmd = _js_string(lit)
                 if cmd:
-                    _command(col, cmd, outputs.get(cid))
+                    _command(col, cmd, outputs.get(cid), need_exit=True)
 
 
-def _command(col: Collector, cmd: str, output: object) -> None:
-    ok, detail = _outcome(output) if output is not None else (None, "")
+def _js_string(lit: str) -> str:
+    """The text of a JavaScript string literal (quotes included) when it is a plain constant, else "".
+
+    A template literal that interpolates (`${...}`) is computed at run time, so its command is unknown.
+    """
+    quote, body = lit[0], lit[1:-1]
+    if quote == '"':
+        return unquote_json(body)
+    out: List[str] = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            nxt = body[i + 1]
+            width = {"u": 4, "x": 2}.get(nxt, 0)
+            digits = body[i + 2:i + 2 + width]
+            if width and len(digits) == width and all(c in "0123456789abcdefABCDEF" for c in digits):
+                out.append(chr(int(digits, 16)))
+                i += 2 + width
+            else:
+                out.append(_JS_ESCAPES.get(nxt, nxt))
+                i += 2
+        elif quote == "`" and body.startswith("${", i):
+            return ""
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _command(col: Collector, cmd: str, output: object, need_exit: bool = False) -> None:
+    ok, detail = _outcome(output, need_exit) if output is not None else (None, "")
     col.add(Event("command", fold(cmd, 200), ok, detail))

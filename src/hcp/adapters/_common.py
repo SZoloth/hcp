@@ -95,6 +95,35 @@ def context_window_override() -> Optional[int]:
     return n if n > 0 else None
 
 
+# Context windows by model family. Claude 4.6 and later (opus, sonnet, haiku, all 5.x) have a native 1M
+# window; earlier Claude has 200k. The version is parsed, not substring-matched, so "claude-3-5-sonnet" and
+# "claude-sonnet-4-20250514" (a date, not a minor version) stay at 200k.
+WINDOWS = (("gemini", 1_048_576), ("gpt-5", 400_000))
+CLAUDE_WINDOW, LARGE_CLAUDE_WINDOW = 200_000, 1_000_000
+LARGE_CLAUDE = (4, 6)
+_CLAUDE_AFTER = re.compile(r"(?:opus|sonnet|haiku)[-_. ]?(\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?")
+_CLAUDE_BEFORE = re.compile(r"claude[-_. ](\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?[-_. ](?:opus|sonnet|haiku)")
+
+
+def model_window(model: str) -> Optional[int]:
+    """The context window the model family gives, None for an unknown model. Ignores HCP_CONTEXT_WINDOW."""
+    low = (model or "").lower()
+    if "claude" in low:
+        m = _CLAUDE_AFTER.search(low) or _CLAUDE_BEFORE.search(low)
+        if m and (int(m.group(1)), int(m.group(2) or 0)) >= LARGE_CLAUDE:
+            return LARGE_CLAUDE_WINDOW
+        return CLAUDE_WINDOW
+    for key, size in WINDOWS:
+        if key in low:
+            return size
+    return None
+
+
+def known_window(model: str) -> Optional[int]:
+    """The window HCP_CONTEXT_WINDOW or the model family gives, None for an unknown model."""
+    return context_window_override() or model_window(model)
+
+
 def unquote_json(raw: Union[bytes, str]) -> str:
     """The text of a JSON string body (the bytes between its quotes), "" when it does not decode."""
     if isinstance(raw, bytes):

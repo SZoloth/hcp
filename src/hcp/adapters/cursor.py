@@ -39,8 +39,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, first_line, iso_ms,
-                                  user_text)
+from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, first_line, iso_ms, known_window, user_text
 from hcp.model import Collector, Event, Ref, Session, Signals, env_path, fold, home, safe_id
 
 NAME = "cursor"
@@ -81,12 +80,7 @@ NOT_APPLIED = FAILED + ("cancelled", "canceled", "rejected", "aborted")
 DONE = ("completed", "success", "done")      # a shell tool in NOT_APPLIED ran nothing: ok is False
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", re.M)
 
-# Windows by model family. Claude 4.6 and later (opus, sonnet, haiku) have 1M; earlier Claude 200k.
-WINDOWS = (("gemini", 1_048_576), ("gpt-5", 400_000))
-LARGE_CLAUDE = (4, 6)
-CLAUDE_WINDOW, LARGE_CLAUDE_WINDOW, DEFAULT_WINDOW = 200_000, 1_000_000, 200_000
-_CLAUDE_AFTER = re.compile(r"(?:opus|sonnet|haiku)[-_. ]?(\d{1,2})(?:[-._](\d{1,2})(?!\d))?")
-_CLAUDE_BEFORE = re.compile(r"claude[-_. ](\d{1,2})(?:[-._](\d{1,2})(?!\d))?[-_. ](?:opus|sonnet|haiku)")
+DEFAULT_WINDOW = 200_000
 
 # Bounds.
 TIMEOUT = 1.0
@@ -99,6 +93,7 @@ MAX_SCAN = 200                          # composerData rows read by the global f
 MAX_CHUNKS = 64                         # composerConvHeaders rows read per chat
 MAX_BUBBLES = 1000
 SIGNAL_BUBBLES = 40
+HEAD_BUBBLES = 10                       # oldest bubbles read for the chat's first ask
 BATCH = 8
 HEADER_BATCH = 4
 
@@ -299,25 +294,8 @@ def _edit_paths(args: dict) -> List[str]:
     return []
 
 
-def _known_window(model: str) -> Optional[int]:
-    """The window HCP_CONTEXT_WINDOW or the model family gives, None for an unknown model."""
-    override = context_window_override()
-    if override:
-        return override
-    low = model.lower()
-    if "claude" in low:
-        m = _CLAUDE_AFTER.search(low) or _CLAUDE_BEFORE.search(low)
-        if m and (int(m.group(1)), int(m.group(2) or 0)) >= LARGE_CLAUDE:
-            return LARGE_CLAUDE_WINDOW
-        return CLAUDE_WINDOW
-    for key, size in WINDOWS:
-        if key in low:
-            return size
-    return None
-
-
 def _window(model: str) -> int:
-    return _known_window(model) or DEFAULT_WINDOW
+    return known_window(model) or DEFAULT_WINDOW
 
 
 # ---- reading --------------------------------------------------------------------------------------------
@@ -644,10 +622,32 @@ def _chat_context(composer: dict) -> Optional[int]:
     if used:
         return used
     pct = composer.get("contextUsagePercent")
-    window = _known_window(_model({}, composer))
+    window = known_window(_model({}, composer))
     if isinstance(pct, (int, float)) and not isinstance(pct, bool) and 0 < pct <= 100 and window:
         return int(window * pct / 100.0)
     return None
+
+
+def _goal(db: _Db, sid: str, order: List[str], inline: Dict[str, dict]) -> str:
+    """The first human ask of a chat, from its oldest bubbles. It is nearly always the first bubble, so
+    the reads start at one row and grow, and stop at HEAD_BUBBLES."""
+    stop, i, size = min(len(order), HEAD_BUBBLES), 0, 1
+    while i < stop:
+        chunk = order[i:min(i + size, stop)]
+        i += len(chunk)
+        size *= 2
+        rows = db.bubbles(sid, chunk)
+        for bid in chunk:
+            b = rows.get(bid) or inline.get(bid)
+            if not isinstance(b, dict) or b.get("type") != USER:
+                continue
+            try:
+                text = user_text(_text(b))
+            except HOSTILE:
+                continue
+            if text:
+                return text
+    return ""
 
 
 def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -> Session:
@@ -679,6 +679,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
             spent = True
             break
     ctx = scan.ctx if scan.ctx is not None else scan.chat_ctx
+    goal = _goal(db, ref.session_id, order, inline) if scan.col.want.get("user") else ""
     return Session(
         ref=ref,
         signals=Signals(
@@ -692,6 +693,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
         last_active=scan.last_active or iso_ms(_updated_ms(composer)),
         bytes_scanned=db.bytes,
         truncated=not broke and (spent or len(newest) > limit),
+        goal=goal,
     )
 
 

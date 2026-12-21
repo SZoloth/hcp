@@ -12,7 +12,7 @@ import os
 import re
 from collections import OrderedDict
 from dataclasses import replace
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override,
@@ -34,6 +34,7 @@ _EXIT_CODE = re.compile(r"Exit Code:\s*(-?\d+)")
 _REFERENCED = "--- Content from referenced files ---"
 _RESULT_CAP = 4000
 _CACHE_SIZE = 32
+MAX_PROJECTS_FILE = 1 << 20
 _json_cache: "OrderedDict[tuple, Session]" = OrderedDict()
 
 
@@ -49,6 +50,25 @@ def _norm(path: str) -> str:
     return os.path.normpath(path) if path else ""
 
 
+def _slug_paths() -> Dict[str, str]:
+    """tmp directory name -> project path, from `<root>/projects.json` ({"projects": {path: name}}).
+
+    A tmp/<name> directory without a `.project_root` file is named by this registry instead.
+    """
+    raw = tail.head(os.path.join(root(), "projects.json"), MAX_PROJECTS_FILE)
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return {}
+    projects = data.get("projects") if isinstance(data, dict) else None
+    out: Dict[str, str] = {}
+    for path in sorted(projects) if isinstance(projects, dict) else ():
+        name = projects[path]
+        if isinstance(path, str) and path and isinstance(name, str) and name:
+            out.setdefault(name, path)
+    return out
+
+
 def _projects(cwd: Optional[str]) -> List[Tuple[str, str]]:
     """(project dir, project cwd) for every tmp/<project> dir that belongs to `cwd` (all when None)."""
     tmp = os.path.join(root(), "tmp")
@@ -61,12 +81,13 @@ def _projects(cwd: Optional[str]) -> List[Tuple[str, str]]:
         for c in {cwd, os.path.realpath(cwd)}:
             hashes.add(hashlib.sha256(c.encode("utf-8")).hexdigest())
     wanted = {_norm(cwd), _norm(os.path.realpath(cwd))} if cwd else set()
+    registry = _slug_paths()
     out = []
     for name in names:
         d = os.path.join(tmp, name)
         if not os.path.isdir(d):
             continue
-        marker = _read_text(os.path.join(d, ".project_root")).strip()
+        marker = _read_text(os.path.join(d, ".project_root")).strip() or registry.get(name, "")
         if cwd is None:
             out.append((d, marker))
         elif marker and _norm(marker) in wanted:
@@ -187,7 +208,7 @@ class _Scan:
             self.model = m["model"]
         tokens = m.get("tokens")
         if self.ctx is None and isinstance(tokens, dict):
-            total = as_int(tokens.get("input")) + as_int(tokens.get("output"))
+            total = _token_total(tokens)
             if total:
                 self.ctx = total
         calls = m.get("toolCalls")
@@ -239,6 +260,17 @@ class _Scan:
         return None, ""
 
 
+def _token_total(tokens: dict) -> int:
+    """Tokens of one model call: the store's own `total` when it has one, else every counted kind.
+
+    `cached` is a subset of `input`, so it is never added.
+    """
+    total = as_int(tokens.get("total"))
+    if total > 0:
+        return total
+    return sum(as_int(tokens.get(k)) for k in ("input", "output", "thoughts", "tool"))
+
+
 def _goal_of(m: object) -> str:
     """The human text of one message when it is a user turn, else ""."""
     if not isinstance(m, dict) or m.get("type") != "user":
@@ -275,6 +307,12 @@ def _finish(ref: Ref, scan: _Scan, scanned: int, truncated: bool, goal: str = ""
         truncated=truncated,
         goal=goal,
     )
+
+
+def _stamp(scan: _Scan, obj: dict) -> None:
+    """Take `lastUpdated` of a header or patch as the last activity when no message gave one."""
+    if not scan.last_active and isinstance(obj.get("lastUpdated"), str):
+        scan.last_active = obj["lastUpdated"]
 
 
 def _feed(scan: _Scan, m: object, stats: Optional[tail.TailStats] = None) -> None:
@@ -331,7 +369,7 @@ def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
     stats = tail.TailStats()
     broke = False
     for line in tail.reverse_lines(ref.path, budget, stats):
-        if b'"type"' not in line and b'"$set"' not in line:
+        if b'"type"' not in line and b'"$set"' not in line and b'"lastUpdated"' not in line:
             continue
         rec = tail.parse(line, stats)
         if rec is None:
@@ -341,8 +379,11 @@ def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
             msgs = patch.get("messages")
             for m in reversed(msgs if isinstance(msgs, list) else []):
                 _feed(scan, m, stats)
+            _stamp(scan, patch)
         elif rec.get("type") in KINDS:
             _feed(scan, rec, stats)
+        else:
+            _stamp(scan, rec)     # the header line
         if scan.done:
             broke = True
             break

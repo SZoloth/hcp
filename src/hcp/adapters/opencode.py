@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override, error_line, iso_ms,
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, text_of,
                                   user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
@@ -20,9 +20,8 @@ NAME = "opencode"
 LABEL = "OpenCode"
 ENV = ("OPENCODE_DATA_DIR",)
 
-SHELL_TOOLS = ("bash",)
+SHELL_TOOLS = ("bash", "shell")
 EDIT_TOOLS = ("edit", "write", "patch")
-WINDOWS = (("claude", 200_000), ("gpt-5", 400_000), ("gemini", 1_048_576))
 MAX_MESSAGES = 200
 SIGNAL_MESSAGES = 40
 HEAD_MESSAGES = 10     # oldest messages read for the session's first ask
@@ -235,14 +234,7 @@ class _FileStore:
 
 
 def _window(model: str) -> Optional[int]:
-    override = context_window_override()
-    if override:
-        return override
-    low = model.lower()
-    for key, size in WINDOWS:
-        if key in low:
-            return size
-    return None
+    return known_window(model)
 
 
 def _model_id(data: dict) -> str:
@@ -314,14 +306,15 @@ class _Scan:
         tokens = _dict(data.get("tokens"))
         if self.ctx is None:
             cache = _dict(tokens.get("cache"))
-            total = (as_int(tokens.get("input")) + as_int(tokens.get("output"))
+            total = (as_int(tokens.get("input")) + as_int(tokens.get("output")) + as_int(tokens.get("reasoning"))
                      + as_int(cache.get("read")) + as_int(cache.get("write")))
             if total:
                 self.ctx = total
         for p in reversed(parts):
             if p.get("type") == "tool" or isinstance(p.get("state"), dict):
                 self._tool(p)
-        self.col.add(assistant_event("\n".join(_text_parts(parts))))
+        # Schema V2 may keep the reply inline in `content` instead of in text parts.
+        self.col.add(assistant_event("\n".join(_text_parts(parts)) or text_of(data.get("content"))))
 
     def _error(self, err: dict) -> None:
         name = str(err.get("name") or "")
@@ -339,7 +332,7 @@ class _Scan:
         state = _dict(p.get("state"))
         status = state.get("status")
         inp = _dict(state.get("input"))
-        detail = error_line(state.get("error") or state.get("output"))
+        detail = error_line(state.get("error") or state.get("output") or text_of(state.get("content")))
         if name in SHELL_TOOLS:
             cmd = inp.get("command")
             if not isinstance(cmd, str):

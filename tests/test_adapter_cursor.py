@@ -127,9 +127,9 @@ class Basics(CursorCase):
             ("gpt-5-codex", 400_000), ("gemini-2.5-pro", 1_048_576),
         ):
             with self.subTest(model=model):
-                self.assertEqual(cursor._known_window(model), size)
-        self.assertIsNone(cursor._known_window("auto"))
-        self.assertIsNone(cursor._known_window(""))
+                self.assertEqual(cursor.known_window(model), size)
+        self.assertIsNone(cursor.known_window("auto"))
+        self.assertIsNone(cursor.known_window(""))
         self.assertEqual(cursor._window("auto"), cursor.DEFAULT_WINDOW)
         with mock.patch.dict(os.environ, {"HCP_CONTEXT_WINDOW": "777"}):
             self.assertEqual(cursor._window("auto"), 777)
@@ -684,6 +684,74 @@ class Load(CursorCase):
         self.assertFalse(s.truncated)
         self.assertLess(s.bytes_scanned, 60_000)
         self.assertEqual(len(self.kinds(s, "user")), 3)
+
+    def test_goal_is_the_first_human_ask_in_every_layout(self):
+        for layout in ("headers", "chunked", "inline"):
+            with self.subTest(layout=layout):
+                self.write(layout=layout)
+                self.assertTrue(self.load().goal.startswith("Fix the failing login tests."), layout)
+
+    def test_goal_is_not_the_newest_ask_and_skips_injected_blocks(self):
+        turns = [{"user": "<user_info>OS: darwin</user_info>"}, {"user": "Port the importer to async"}]
+        for i in range(30):
+            turns += [{"assistant": "step %d" % i}, {"user": "keep going %d" % i}]
+        fx.write_turns(self.home, CWD, SID, turns, mtime=1_767_700_000)
+        s = self.load(want={"user": 1, "assistant": 1})
+        self.assertEqual([e.text for e in self.kinds(s, "user")], ["keep going 29"])
+        self.assertEqual(s.goal, "Port the importer to async")
+
+    def test_goal_needs_the_user_kind(self):
+        self.write()
+        for want in ({}, {"assistant": 3, "command": 12}):
+            with self.subTest(want=want):
+                self.assertEqual(self.load(want=want).goal, "")
+        self.assertNotEqual(self.load(want={"user": 1}).goal, "")
+
+    def test_goal_read_is_small_keyed_and_bounded(self):
+        turns = [{"user": "Port the importer to async"}, {"pad": 6 * fx.PAD_ROW}, {"user": "later"}]
+        fx.write_turns(self.home, CWD, SID, turns, mtime=1_767_700_000)
+        ref = cursor.by_id(SID)
+        with mock.patch.object(cursor._Db, "bubbles", autospec=True, side_effect=cursor._Db.bubbles) as bubbles:
+            s = cursor.load(ref, want={"user": 1})
+        self.assertEqual(s.goal, "Port the importer to async")
+        asked = [len(c.args[2]) for c in bubbles.call_args_list]
+        self.assertEqual(asked[-1], 1)      # one row when the first bubble is the ask
+
+    def test_goal_reads_grow_but_stop_at_head_bubbles(self):
+        turns = [{"assistant": "a%d" % i} for i in range(cursor.HEAD_BUBBLES - 1)] + [{"user": "last in reach"}] + \
+               [{"user": "too deep"}]
+        fx.write_turns(self.home, CWD, SID, turns, mtime=1_767_700_000)
+        ref = cursor.by_id(SID)
+        asked = []
+        real = cursor._Db.bubbles
+
+        def spy(db, sid, ids):
+            asked.append(len(ids))
+            return real(db, sid, ids)
+
+        with mock.patch.object(cursor._Db, "bubbles", spy):
+            self.assertEqual(cursor.load(ref, want={"user": 1}).goal, "last in reach")
+        self.assertEqual(asked[-4:], [1, 2, 4, 3])      # the goal's own reads: 1 + 2 + 4 + 3 == HEAD_BUBBLES
+
+    def test_goal_search_stops_after_the_oldest_bubbles(self):
+        turns = [{"assistant": "a%d" % i} for i in range(4)] + [{"user": "too deep"}]
+        fx.write_turns(self.home, CWD, SID, turns, mtime=1_767_700_000)
+        with mock.patch.object(cursor, "HEAD_BUBBLES", 3):
+            self.assertEqual(self.load(want={"user": 1}).goal, "")
+        self.assertEqual(self.load(want={"user": 1}).goal, "too deep")
+
+    def test_goal_with_missing_or_hostile_bubbles(self):
+        self.write()
+        con = self.db()
+        (value,) = con.execute("SELECT value FROM cursorDiskKV WHERE key = ?", ("composerData:" + SID,)).fetchone()
+        composer = json.loads(value)
+        composer["fullConversationHeadersOnly"] = [{"bubbleId": "gone", "type": 1}, {"bubbleId": "bad", "type": 1}] + \
+            composer["fullConversationHeadersOnly"]
+        con.execute("INSERT INTO cursorDiskKV VALUES (?, ?)", ("composerData:" + SID, json.dumps(composer)))
+        con.execute("INSERT INTO cursorDiskKV VALUES (?, ?)", ("bubbleId:%s:bad" % SID, json.dumps({"type": 1, "text": 7})))
+        con.commit()
+        con.close()
+        self.assertTrue(self.load(want={"user": 1}).goal.startswith("Fix the failing login tests."))
 
     def test_byte_budget_truncates(self):
         self.write(pad_bytes=12_000_000)

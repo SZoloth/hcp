@@ -86,6 +86,41 @@ class Discover(GeminiCase):
         self.assertEqual([r.path for r in refs], [str(path)])
         self.assertEqual(refs[0].cwd, CWD)
 
+    def registered(self, cwd=CWD, projects=None, **kw):
+        """A session whose tmp dir has no `.project_root`, named by `<home>/.gemini/projects.json` instead."""
+        path = self.write(cwd=cwd, **kw)
+        (path.parent.parent / ".project_root").unlink()
+        reg = self.home / ".gemini" / "projects.json"
+        reg.write_text(json.dumps({"projects": projects if projects is not None else {cwd: path.parent.parent.name}}))
+        return path
+
+    def test_projects_json_names_a_directory_without_project_root(self):
+        path = self.registered()
+        refs = gemini.discover(CWD)
+        self.assertEqual([(r.path, r.cwd) for r in refs], [(str(path), CWD)])
+        self.assertEqual(gemini.discover("/Users/alice/work/other"), [])
+        self.assertEqual([r.cwd for r in gemini.discover(None)], [CWD])
+        self.assertEqual(gemini.by_id(SID).cwd, CWD)
+
+    def test_project_root_file_wins_over_projects_json(self):
+        path = self.write()
+        (self.home / ".gemini" / "projects.json").write_text(
+            json.dumps({"projects": {"/Users/alice/elsewhere": path.parent.parent.name}}))
+        self.assertEqual(len(gemini.discover(CWD)), 1)
+        self.assertEqual(gemini.discover("/Users/alice/elsewhere"), [])
+
+    def test_projects_json_with_other_shapes_is_ignored(self):
+        path = self.registered()
+        reg = self.home / ".gemini" / "projects.json"
+        for body in ("not json", "[]", '{"projects": []}', '{"projects": {"/x": 5, "": "a", "/y": ""}}',
+                     '{"pad": "%s", "projects": {"%s": "%s"}}' % ("x" * gemini.MAX_PROJECTS_FILE, CWD, path.parent.parent.name)):
+            reg.write_text(body)
+            with self.subTest(body=body[:30]):
+                self.assertEqual(gemini.discover(CWD), [])
+                self.assertEqual(gemini.discover(None)[0].cwd, "")
+        reg.unlink()
+        self.assertEqual(gemini.discover(CWD), [])
+
     def test_other_cwd_is_excluded(self):
         self.write()
         self.write(cwd="/Users/alice/work/other", session_id=SID2)
@@ -173,6 +208,47 @@ class LoadJsonl(GeminiCase):
         self.assertEqual(s.signals.context_pct, 40.0)
         self.assertEqual(s.signals.level(), "ok")
         self.assertEqual(self.load(self.write(session_id=SID2, context_pct=95.0)).signals.level(), "critical")
+
+    def tokens_session(self, tokens):
+        p = self.write()
+        fx.append(p, {"id": "m-late", "timestamp": "2026-01-05T11:00:00.000Z", "type": "gemini", "content": "ok",
+                      "model": "gemini-2.5-pro", "tokens": tokens})
+        return p
+
+    def test_context_tokens_prefer_total(self):
+        p = self.tokens_session({"input": 1000, "output": 50, "cached": 900, "thoughts": 30, "tool": 20, "total": 1100})
+        self.assertEqual(self.load(p).signals.context_tokens, 1100)
+
+    def test_context_tokens_sum_every_kind_but_cached_without_total(self):
+        for total in (None, 0):
+            tokens = {"input": 1000, "output": 50, "cached": 900, "thoughts": 30, "tool": 20}
+            if total is not None:
+                tokens["total"] = total
+            with self.subTest(total=total):
+                self.assertEqual(self.load(self.tokens_session(tokens)).signals.context_tokens, 1100)
+
+    def test_context_tokens_ignore_non_integer_counts(self):
+        p = self.tokens_session({"input": "1000", "output": 50, "thoughts": True, "tool": None, "total": "9"})
+        self.assertEqual(self.load(p).signals.context_tokens, 50)
+
+    def test_last_active_from_a_patch_without_messages(self):
+        p = self.write()
+        fx.append(p, {"$set": {"lastUpdated": "2026-01-06T09:30:00.000Z"}})
+        self.assertEqual(self.load(p).last_active, "2026-01-06T09:30:00.000Z")
+
+    def test_message_timestamps_win_over_patch_last_updated(self):
+        p = self.write()
+        fx.append(p, {"$set": {"messages": [{"id": "z", "timestamp": "2026-01-07T00:00:00.000Z", "type": "info",
+                                             "content": "x"}], "lastUpdated": "2026-01-09T00:00:00.000Z"}})
+        self.assertEqual(self.load(p).last_active, "2026-01-07T00:00:00.000Z")
+
+    def test_last_active_falls_back_to_the_header(self):
+        p = self.home / ".gemini" / "tmp" / "proj-x" / "chats" / "session-2026-01-05T10-00-aaaa1111.jsonl"
+        p.parent.mkdir(parents=True)
+        (p.parent.parent / ".project_root").write_text(CWD)
+        p.write_bytes(fx._line({"sessionId": SID, "startTime": "2026-01-05T10:00:00.000Z",
+                                "lastUpdated": "2026-01-05T10:05:00.000Z", "kind": "main"}))
+        self.assertEqual(self.load(p).last_active, "2026-01-05T10:05:00.000Z")
 
     def test_context_window_env_override(self):
         path = self.write(context_pct=40.0)

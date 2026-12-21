@@ -91,7 +91,7 @@ def write_session(home: Path, cwd: str, *, session_id: str, context_pct: float =
         _edit(6, "write_file", "absolute_path", cwd + "/src/auth.py"),
         _shell(7, "git status --short", " M src/auth.py\n token=%s" % s["github"], "success"),
     ], 20000, out)
-    g3 = _gemini(9, "All tests pass now.", [], max(1, ctx - out), out)
+    g3 = _gemini(9, "All tests pass now.", [], max(1, ctx - out - 20), out)
 
     head = [
         _user(1, "<session_context>You are Gemini CLI. cwd=%s</session_context>" % cwd),

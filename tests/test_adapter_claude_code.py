@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from hcp import tail
 from hcp.adapters import claude_code as cc
@@ -88,6 +89,36 @@ class DiscoverTests(Base):
         self.assertEqual(fx.slug("/Users/alice/secret/project"), fx.slug(CWD))
         (d / "clash.jsonl").write_text(json.dumps(dict(head, cwd="/Users/alice/secret/project")) + "\n")
         self.assertEqual([r.session_id for r in cc.discover(CWD)], ["spaced"])
+
+    def head_blob_session(self, pad: int, sid: str = "blob", cwd: str = CWD) -> Path:
+        """A transcript whose first record is `pad` bytes of request blob, so `cwd` starts after the 64 KiB head."""
+        d = self.home / ".claude" / "projects" / fx.slug(cwd)
+        d.mkdir(parents=True, exist_ok=True)
+        owner = {"type": "session-owner", "blob": "x" * pad}
+        user = {"type": "user", "cwd": cwd, "sessionId": sid, "message": {"role": "user", "content": "hi"}}
+        path = d / (sid + ".jsonl")
+        path.write_bytes(fx.line(owner) + fx.line(user))
+        return path
+
+    def test_cwd_past_the_64k_head_is_found_by_the_wider_read(self):
+        path = self.head_blob_session(80_000)
+        self.assertNotIn(b'"cwd"', path.read_bytes()[: tail.HEAD_BYTES])
+        self.assertEqual(cc.by_id("blob").cwd, CWD)
+        self.assertEqual(cc.discover(None)[0].cwd, CWD)
+        # the recorded cwd still settles a slug collision
+        clash = self.head_blob_session(80_000, "clash", "/Users/alice/secret/project")
+        self.assertEqual(clash.parent.name, path.parent.name)
+        self.assertEqual([r.session_id for r in cc.discover(CWD)], ["blob"])
+
+    def test_cwd_search_is_bounded(self):
+        self.head_blob_session(cc.CWD_SCAN + 10_000)
+        self.assertEqual(cc.by_id("blob").cwd, "")
+
+    def test_wider_read_only_happens_when_the_head_has_no_cwd(self):
+        self.write("fast")
+        with mock.patch.object(tail, "head", wraps=tail.head) as head:
+            self.assertEqual(cc._head_cwd(str(self.home / ".claude" / "projects" / fx.slug(CWD) / "fast.jsonl")), CWD)
+        self.assertEqual([c.args[1:] for c in head.call_args_list], [()])
 
     def test_by_id(self):
         p = self.write("abc-123")
@@ -241,6 +272,26 @@ class SignalTests(Base):
         os.environ["HCP_CONTEXT_WINDOW"] = "100000"
         sig = self.load(self.write("env", context_pct=40.0)).signals
         self.assertEqual((sig.context_window, sig.context_pct), (100_000, 80.0))
+
+    def window_after(self, model: str, tokens: int = 150_000) -> int:
+        p = self.write(model.replace(".", "_"), context_pct=10.0)
+        fx.append(p, fx._Rec(CWD, "w").assistant([fx.text_block("hi")], tokens, model=model))
+        return self.load(p).signals.context_window
+
+    def test_native_1m_models_have_a_large_window_without_a_suffix(self):
+        for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-6", "claude-sonnet-4-6"):
+            with self.subTest(model=model):
+                self.assertEqual(self.window_after(model), 1_000_000)
+
+    def test_older_models_keep_200k_and_are_matched_by_version_not_substring(self):
+        for model in ("claude-3-5-sonnet", "claude-sonnet-4-20250514", "claude-sonnet-4-5", "claude-opus-4-5-20251101",
+                      "claude-opus-4-1", "claude-3-7-sonnet-20250219", "claude-haiku-4-5"):
+            with self.subTest(model=model):
+                self.assertEqual(self.window_after(model), 200_000)
+
+    def test_env_override_beats_a_native_1m_model(self):
+        os.environ["HCP_CONTEXT_WINDOW"] = "300000"
+        self.assertEqual(self.window_after("claude-opus-5-5"), 300_000)
 
     def test_rate_limit_active(self):
         sig = self.load(self.write(rate_limited=True)).signals

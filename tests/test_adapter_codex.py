@@ -132,6 +132,34 @@ class DiscoverTests(Base):
         self.assertEqual(meta.call_count, codex.MAX_HEADS)
         self.assertEqual(codex.by_id(UUID_A).session_id, UUID_A)
 
+    def headless_rollouts(self, n, day="01", month="02"):
+        d = self.home / ".codex" / "sessions" / "2026" / month / day
+        d.mkdir(parents=True, exist_ok=True)
+        meta = {"type": "session_meta", "payload": {"id": "x", "cwd": CWD, "originator": "codex_exec", "source": "exec"}}
+        for i in range(n):
+            (d / ("rollout-2026-%s-%sT10-00-00-%036d.jsonl" % (month, day, i))).write_text(json.dumps(meta) + "\n")
+
+    def test_headless_rollouts_do_not_use_up_the_interactive_budget(self):
+        self.write(UUID_A, mtime=1_767_600_000)
+        self.headless_rollouts(12)
+        with mock.patch.object(codex, "MAX_HEADS", 3):
+            self.assertEqual([r.session_id for r in codex.discover(CWD)], [UUID_A])
+            self.assertEqual([r.session_id for r in codex.discover(None)], [UUID_A])
+
+    def test_files_opened_are_hard_capped_even_when_all_are_headless(self):
+        self.write(UUID_A, mtime=1_767_600_000)
+        self.headless_rollouts(12)
+        with mock.patch.object(codex, "MAX_OPENED", 5), mock.patch.object(codex, "_meta", wraps=codex._meta) as meta:
+            self.assertEqual(codex.discover(CWD), [])
+        self.assertEqual(meta.call_count, 5)
+
+    def test_interactive_budget_still_counts_other_projects(self):
+        self.write(UUID_A, mtime=1_767_600_000)
+        self.other_project_rollouts("01", 6)
+        self.headless_rollouts(4, day="02")
+        with mock.patch.object(codex, "MAX_HEADS", 3):
+            self.assertEqual(codex.discover(CWD), [])
+
     def test_discover_stops_at_limit_without_reading_older_heads(self):
         self.write(UUID_A, mtime=1_767_700_000)
         self.write(UUID_B, mtime=1_767_600_000)
@@ -235,6 +263,48 @@ class LoadTests(Base):
         self.assertEqual([(c.text, c.ok, c.detail) for c in cmds], [
             ('echo "hi"', False, "boom"), ("ls -1", False, "boom")])
 
+    def exec_output(self, call, code=None, body="", tail=None):
+        """What a script run returns: a header block, then the result object (or the bare text)."""
+        header = "Script completed\nWall time 0.1 seconds\nOutput:\n"
+        payload = tail if tail is not None else json.dumps({"chunk_id": "a1", "wall_time_seconds": 0.1,
+                                                            "exit_code": code, "original_token_count": 4, "output": body})
+        return self.rec().output(call, [{"type": "input_text", "text": header}, {"type": "input_text", "text": payload}],
+                                 custom=True)
+
+    def exec_commands(self, js, output):
+        p = self.write()
+        before = len(self.kinds(self.load(), "command"))
+        fx.append(p, self.rec().custom("exec", js, "e1"), output)
+        return [(c.text, c.ok, c.detail) for c in self.kinds(self.load(), "command")[before:]]
+
+    def test_exec_template_literal_command_and_script_result_error(self):
+        js = "text(await tools.exec_command({cmd:`ruff check . && echo \\`done\\`\ncat <<'EOF'\nx\nEOF`,yield_time_ms:1000}))\n"
+        out = self.exec_output("e1", 1, "ruff: error: bad config\n")
+        self.assertEqual(self.exec_commands(js, out), [
+            ("ruff check . && echo `done` cat <<'EOF' x EOF", False, "ruff: error: bad config")])
+
+    def test_exec_script_result_with_zero_exit_is_ok(self):
+        js = 'text(await tools.exec_command({cmd:`make test`}))\n'
+        self.assertEqual(self.exec_commands(js, self.exec_output("e1", 0, "fine")), [("make test", True, "")])
+
+    def test_exec_single_quoted_command(self):
+        js = "text(await tools.exec_command({cmd: 'git log --oneline -3'}))"
+        self.assertEqual(self.exec_commands(js, self.exec_output("e1", 0, "x")), [("git log --oneline -3", True, "")])
+
+    def test_exec_interpolated_command_is_not_guessed(self):
+        js = "const f = 'a.py';\ntext(await tools.exec_command({cmd: `python ${f}`}))"
+        self.assertEqual(self.exec_commands(js, self.exec_output("e1", 0, "x")), [])
+
+    def test_exec_without_an_exit_code_has_unknown_outcome(self):
+        js = "text((await tools.exec_command({cmd:`ls`})).output)"
+        out = self.exec_output("e1", tail="README.md\nsrc")
+        self.assertEqual(self.exec_commands(js, out), [("ls", None, "")])
+
+    def test_exec_still_running_has_unknown_outcome(self):
+        js = "text(await tools.exec_command({cmd:`sleep 60`}))"
+        out = self.rec().output("e1", [{"type": "input_text", "text": "Script running with cell ID 7"}], custom=True)
+        self.assertEqual(self.exec_commands(js, out), [("sleep 60", None, "")])
+
     def test_task_complete_supplies_assistant_state_without_message(self):
         p = self.write()
         r = self.rec()
@@ -283,6 +353,72 @@ class SignalTests(Base):
         self.assertEqual(self.load().signals.context_window, 272_000)
         os.environ["HCP_CONTEXT_WINDOW"] = "400000"
         self.assertEqual(self.load().signals.context_window, 400_000)
+
+    def usage_record(self, model="gpt-5.1-codex"):
+        return self.rec()._wrap("token_usage_record", {
+            "model": model, "response_id": "r1", "usage": {"input_tokens": 9, "output_tokens": 1, "total_tokens": 10}})
+
+    def bare_session(self, *records):
+        p = self.write()
+        body = p.read_bytes().split(b"\n", 1)[0] + b"\n"   # keep only the session_meta line
+        p.write_bytes(body + b"".join(fx.line(x) for x in records))
+        return p
+
+    def test_model_comes_from_token_usage_record_when_no_turn_context(self):
+        r = self.rec()
+        self.bare_session(r.message("user", "go"), self.usage_record("gpt-5.9-codex"), r.tokens(30_000, 5.0))
+        s = self.load()
+        self.assertEqual(s.model, "gpt-5.9-codex")
+        self.assertEqual(s.signals.context_tokens, 30_000)
+
+    def test_signals_only_load_keeps_reading_until_it_finds_the_model(self):
+        r = self.rec()
+        self.bare_session(self.usage_record("gpt-5.9-codex"), r.tokens(30_000, 5.0))   # the token_count is newest
+        self.assertEqual(self.load(want={}).model, "gpt-5.9-codex")
+
+    def test_model_search_after_the_context_figure_is_bounded(self):
+        r = self.rec()
+        filler = [r.message("assistant", "x" * 900) for _ in range(300)]
+        p = self.bare_session(self.usage_record("gpt-5.9-codex"), *filler, r.tokens(30_000, 5.0))
+        s = self.load(want={})
+        self.assertEqual(s.model, "")
+        self.assertLess(s.bytes_scanned, p.stat().st_size)
+
+    def test_turn_context_model_wins_when_newer(self):
+        r = self.rec()
+        self.bare_session(self.usage_record("old-model"), r.context("new-model"), r.tokens(30_000, 5.0))
+        self.assertEqual(self.load().model, "new-model")
+
+    def spend_limited(self, **kw):
+        p = self.write()
+        tok = self.rec().tokens(50_000, 20.0)
+        tok["payload"]["rate_limits"].update(kw)
+        fx.append(p, tok)
+        return p
+
+    def test_spend_control_reached_is_rate_limited(self):
+        self.spend_limited(spend_control_reached=True)
+        sig = self.load().signals
+        self.assertTrue(sig.rate_limited)
+        self.assertEqual(sig.level(), "rate_limited")
+        self.assertEqual(sig.rate_limit_note, "spend control reached")
+        self.assertIsNone(sig.resets_at)
+
+    def test_spend_control_note_joins_an_exhausted_window(self):
+        self.spend_limited(spend_control_reached=True, primary={"used_percent": 100, "window_minutes": 300})
+        self.assertEqual(self.load().signals.rate_limit_note, "primary limit 100% used (300 min window); spend control reached")
+
+    def test_spend_control_falsy_or_null_is_not_a_limit(self):
+        for value in (None, False, 0, ""):
+            with self.subTest(value=value):
+                self.spend_limited(spend_control_reached=value)
+                self.assertFalse(self.load().signals.rate_limited)
+
+    def test_spend_control_cleared_by_a_later_reply(self):
+        p = self.spend_limited(spend_control_reached=True)
+        r = self.rec()
+        fx.append(p, r.message("user", "again"), r.message("assistant", "Back."))
+        self.assertFalse(self.load().signals.rate_limited)
 
     def test_rate_limit_active_with_reset(self):
         self.write(rate_limited=True)

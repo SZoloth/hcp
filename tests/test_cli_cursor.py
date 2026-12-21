@@ -110,7 +110,7 @@ class Checkpoint(Seeded):
 
     def test_carries_the_slice(self):
         cp = self.cp("--max-tokens", "500")
-        self.assertTrue(any("Fix the failing login tests" in t for t in cp["recent_intents"]), cp["recent_intents"])
+        self.assertIn("Fix the failing login tests", cp["goal"])   # the first ask, from the oldest bubble
         flat = json.dumps(cp)
         self.assertIn("npm run build", flat)
         self.assertIn("auth.py", flat)

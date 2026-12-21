@@ -6,8 +6,8 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, as_int, context_window_override, error_line, first_line, head_goal,
-                                  session_files, unquote_json, user_text)
+from hcp.adapters._common import (HOSTILE, LARGE_CLAUDE_WINDOW, as_int, context_window_override, error_line,
+                                  first_line, head_goal, model_window, session_files, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "claude_code"
@@ -15,7 +15,8 @@ LABEL = "Claude Code"
 ENV = ("CLAUDE_CONFIG_DIR",)
 
 DEFAULT_WINDOW = 200_000
-LARGE_WINDOW = 1_000_000
+LARGE_WINDOW = LARGE_CLAUDE_WINDOW
+CWD_SCAN = 256 << 10    # the second, wider head read for a transcript whose first records are large
 
 SHELL_TOOLS = ("Bash",)
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -34,7 +35,12 @@ def slug(cwd: str) -> str:
 
 
 def _head_cwd(path: str) -> str:
-    m = _CWD.search(tail.head(path))
+    """The cwd recorded near the top of a transcript: the 64 KiB head, else a bounded wider read, since
+    some sessions open with request blobs that push the first `cwd` past 64 KiB."""
+    data = tail.head(path)
+    m = _CWD.search(data)
+    if m is None and len(data) >= tail.HEAD_BYTES:
+        m = _CWD.search(tail.head(path, CWD_SCAN))
     return unquote_json(m.group(1)) if m else ""
 
 
@@ -200,7 +206,8 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     if have_ctx:
         window = context_window_override()
         if window is None:
-            window = LARGE_WINDOW if saw_1m or (sig.context_tokens or 0) > DEFAULT_WINDOW else DEFAULT_WINDOW
+            native = model_window(out.model) == LARGE_WINDOW
+            window = LARGE_WINDOW if saw_1m or native or (sig.context_tokens or 0) > DEFAULT_WINDOW else DEFAULT_WINDOW
         sig.context_window = window
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
