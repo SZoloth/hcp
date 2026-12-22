@@ -22,13 +22,14 @@ PYTHONPATH=src python3 -m hcp schema | diff - schemas/checkpoint.v1.json   # sch
 python3 examples/regen.py && git diff --exit-code examples/ README.md   # samples are current CLI output
 ```
 
-CI (`.github/workflows/ci.yml`) runs the tests on Python 3.9 and 3.13, the eval, and a package build. All five must pass before a commit. An extractor change must not lower the continuity eval. Do not read `tests/data/continuity_holdout.json` or its per-case notes while changing extraction rules; look at its totals only, because it is the one set that still measures unseen text. Tests never read the real `~/.claude`, `~/.codex`, `~/.gemini`, OpenCode or Cursor stores: each test points the adapter env vars (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_DATA_DIR`, `CURSOR_DATA_DIR`) and `HOME` at a temp dir.
+CI (`.github/workflows/ci.yml`) runs the tests on Python 3.9 and 3.13, the eval, and a package build. All five must pass before a commit. An extractor change must not lower the continuity eval. Do not read `tests/data/continuity_holdout.json` or its per-case notes while changing extraction rules; look at its totals only, because it is the one set that still measures unseen text. Tests never read the real `~/.claude`, `~/.codex`, `~/.gemini` or any other harness's store: each test points the adapter env vars (`STORE_ENV` in `tests/fixtures/__init__.py`) and `HOME` at a temp dir.
 
 `.primitive.json` declares the CLI contract (help, wrong-call exit 2, clean and finding cases, failure edges) for contract checkers.
 
 ## Rules
 
 - Standard library only. No network calls, no LLM calls, no writes to any harness store.
+- What hcp can do with each target (read, launch, paste) lives in `src/hcp/capabilities.py`; `examples/regen.py` writes the README table from it. A new adapter goes in `MODULES`, and in `FIXTURE_ONLY` until it has read a live store.
 - Hot paths read transcripts from the end with bounded seeks (`src/hcp/tail.py`), plus one bounded head read for the goal. Never `read()` a whole transcript. sqlite reads go by key or key range with a size bound and a `LIMIT`, never `LIKE`.
 - Every string that leaves the process passes through `src/hcp/scrub.py` first.
 - Exit codes: 0 ok, 1 finding (pressure, invalid checkpoint, no session), 2 bad usage, 3 a store or dependency failed.

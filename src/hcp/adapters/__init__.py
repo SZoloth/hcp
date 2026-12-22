@@ -15,8 +15,9 @@ Every adapter is a module that exposes:
                                    one bounded reverse scan: signals + a normalized slice. `want`
                                    maps event kind -> count (None = model.WANT; {} = signals only,
                                    stop as soon as the newest usage record is found)
-    launch(prompt: str) -> list[str]   argv that starts the harness interactively with `prompt`
-    resume(session_id: str) -> list[str]   argv that resumes one of its own sessions
+    launch(prompt: str) -> list[str]   argv that starts the harness with `prompt`; [] when its vendor
+                                   documents none, so a handoff to it is a paste
+    resume(session_id: str) -> list[str]   argv that resumes one of its own sessions; [] when there is none
 
 Adapters are read-only. They never write to, lock, or migrate a store, and never raise on a
 malformed store: a bad file yields fewer refs or an emptier Session.
@@ -26,8 +27,12 @@ from __future__ import annotations
 import importlib
 from collections.abc import Mapping
 
-MODULES = ("claude_code", "codex", "gemini", "opencode", "cursor")   # one module name per adapter; add a new adapter here
-ALIASES = {"claude": "claude_code", "claude-code": "claude_code", "gemini-cli": "gemini", "gemini_cli": "gemini"}
+# One module name per adapter; add a new adapter here.
+MODULES = ("claude_code", "codex", "gemini", "opencode", "cursor", "antigravity", "devin", "aider", "cline", "roo", "pi")
+# Adapters whose reader has met only synthetic fixtures, never a store that the real harness wrote.
+FIXTURE_ONLY = ("cursor", "antigravity", "devin", "aider", "cline", "roo", "pi")
+ALIASES = {"claude": "claude_code", "claude-code": "claude_code", "gemini-cli": "gemini", "gemini_cli": "gemini",
+           "agy": "antigravity", "antigravity-cli": "antigravity", "devin-cli": "devin", "roo-code": "roo", "roocode": "roo"}
 
 
 class _Registry(Mapping):

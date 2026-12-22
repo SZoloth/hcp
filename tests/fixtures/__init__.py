@@ -25,11 +25,16 @@ STORE_ENV = {
     "GEMINI_CLI_HOME": "",
     "OPENCODE_DATA_DIR": ".local/share/opencode",
     "CURSOR_DATA_DIR": ".config/Cursor",
+    "ANTIGRAVITY_DATA_DIR": ".gemini/antigravity-cli",
+    "DEVIN_DATA_DIR": ".local/share/devin/cli",
+    "CLINE_DATA_DIR": ".cline/data",
+    "ROO_DATA_DIR": ".config/Code/User/globalStorage/rooveterinaryinc.roo-cline",
+    "PI_CODING_AGENT_DIR": ".pi/agent",
 }
 
 
 def sandbox_env(directory) -> Dict[str, str]:
-    """HOME and the five store env vars, all inside `directory` (its real path, as `seed` uses)."""
+    """HOME and the store env vars, all inside `directory` (its real path, as `seed` uses)."""
     home = Path(os.path.realpath(directory)) / "home"
     env = {"HOME": str(home)}
     env.update({k: str(home / v) if v else str(home) for k, v in STORE_ENV.items()})
@@ -83,12 +88,15 @@ def seed(directory, cursor: bool = False) -> dict:
             "ids": ids, "paths": {k: str(v) for k, v in paths.items()}, "git": has_git}
 
 
+# Every variable that can point an adapter at a store outside the sandbox starts with one of these.
+ENV_PREFIXES = ("HCP_", "CLAUDE_", "CODEX_", "GEMINI_", "OPENCODE_", "CURSOR_", "ANTIGRAVITY_", "DEVIN_", "AIDER_", "CLINE_", "ROO_",
+                "PI_", "XDG_")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def cli_env(directory=None, **extra: str) -> Dict[str, str]:
     """The environment for a CLI subprocess: the real PATH, a sandbox HOME and store roots, src on PYTHONPATH."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("HCP_", "CLAUDE_", "CODEX_", "GEMINI_", "OPENCODE_", "CURSOR_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(ENV_PREFIXES)}
     env["PYTHONPATH"] = str(REPO_ROOT / "src")
     if directory is not None:
         env.update(sandbox_env(directory))

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from hcp import adapters
+from hcp.adapters._common import repo_root
 from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, fold, safe_id
 from hcp.scrub import Scrubber
 
@@ -34,18 +35,6 @@ class AmbiguousSession(Exception):
         super().__init__("%r matches %d sessions" % (prefix, len(candidates)))
         self.prefix = prefix
         self.candidates = candidates
-
-
-def repo_root(cwd: str) -> str:
-    """The nearest ancestor of `cwd` (itself included) holding a `.git` entry, else ''."""
-    cur = os.path.realpath(cwd)
-    while True:
-        if os.path.exists(os.path.join(cur, ".git")):
-            return cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            return ""
-        cur = parent
 
 
 def sessions(cwd: Optional[str], harness: Optional[str] = None, limit: int = 20,

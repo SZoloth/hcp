@@ -40,14 +40,13 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from hcp import adapters, envelope, tokens  # noqa: E402
-from tests.fixtures import _git, sandbox_env  # noqa: E402
+from tests.fixtures import ENV_PREFIXES, _git, sandbox_env  # noqa: E402
 from tests.fixtures import transcript  # noqa: E402
 
 CASES = ROOT / "tests" / "data" / "continuity_eval.json"
 MAX_TOKENS = 450
 MTIME = 1767607800.0          # 2026-01-05T10:10:00Z, so every store and path is the same on every run
 FIELDS = ("goal", "dead_ends", "open_blockers", "next_action")
-ENV_PREFIXES = ("HCP_", "CLAUDE_", "CODEX_", "GEMINI_", "OPENCODE_", "CURSOR_")
 
 
 def load_cases(path: Path = CASES) -> List[dict]:
@@ -71,7 +70,7 @@ def sandbox(directory: str) -> Iterator[Dict[str, str]]:
     env.setdefault("CURSOR_DATA_DIR", str(Path(env["HOME"]) / ".cursor"))
     try:
         for key in list(os.environ):
-            if key.startswith(ENV_PREFIXES) or key == "XDG_DATA_HOME":
+            if key.startswith(ENV_PREFIXES):
                 del os.environ[key]
         os.environ.update(env)
         yield env
