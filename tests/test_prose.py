@@ -1,7 +1,7 @@
 import unittest
 
 from hcp import prose
-from hcp.prose import DEAD_END, SUSPECT
+from hcp.prose import CHECK, DEAD_END, SUSPECT
 
 
 def kinds(text):
@@ -138,6 +138,66 @@ class Suspicions(unittest.TestCase):
         self.assertTrue(prose.resolves("Confirmed the session cache race and fixed it with a lock.", note))
         self.assertFalse(prose.resolves("Fixed the typo in the docs.", note))
         self.assertFalse(prose.resolves("The session cache is warm now.", note))
+
+
+class Sections(unittest.TestCase):
+    """What an agent lists under a heading or after a label takes its kind from that heading."""
+
+    def test_each_heading_gives_its_items_a_kind(self):
+        for heading, kind in (("## Abandoned", DEAD_END), ("### What didn't work", DEAD_END), ("**Rejected approaches**", DEAD_END),
+                              ("Things I tried that failed:", DEAD_END), ("Tried and reverted (don't retry):", DEAD_END), ("## Dead ends so far", DEAD_END),
+                              ("## Suspicions", SUSPECT), ("Working hypotheses:", SUSPECT), ("Likely culprits:", SUSPECT),
+                              ("## Not verified", CHECK), ("Open questions:", CHECK), ("Haven't checked yet:", CHECK), ("## Still unclear", CHECK)):
+            with self.subTest(heading=heading):
+                self.assertEqual(prose.notes(heading + "\n- the queue adapter, plain text\n- a second item\n\nShipped it."),
+                                 [(kind, "the queue adapter, plain text"), (kind, "a second item")])
+
+    def test_a_label_names_the_kind_of_its_line(self):
+        self.assertEqual(prose.notes("**Rejected:** a global lock, every request waited"), [(DEAD_END, "a global lock, every request waited")])
+        self.assertEqual(prose.notes("Open question: which side closes the socket"), [(CHECK, "which side closes the socket")])
+
+    def test_other_headings_and_settled_items_give_nothing(self):
+        for text in ("## Done\n- wrote the adapter", "## Ruled out\n- DNS\n- the proxy", "## Dead ends\n- none", "## Unverified\nNothing",
+                     "## Dead ends\n- Node 22 (is fixed now, all tests pass)", "Rejected requests: 401 and 403", "Failed jobs:\n- 12",
+                     "## Abandoned\n## Next\n- write docs"):
+            with self.subTest(text=text):
+                self.assertEqual(prose.notes(text), [])
+
+    def test_a_heading_covers_its_section_and_a_lead_in_only_its_list(self):
+        self.assertEqual(kinds("## Abandoned\nThe pool.\nThe cache.\n## Next\nShip."), [DEAD_END, DEAD_END])
+        self.assertEqual(kinds("Abandoned:\n- the pool\nShip."), [DEAD_END])
+
+
+class Phrasing(unittest.TestCase):
+    def test_dead_ends_without_the_word_failed(self):
+        for text in ("I switched the pool to threads but the import deadlocked.", "Gave up on the streaming parser.",
+                     "Dropping the shared cache approach.", "We shouldn't go back to polling.", "Set the flag to 4. No effect.",
+                     "I added a debounce to the handler. Took it back out."):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), [DEAD_END])
+
+    def test_near_misses(self):
+        for text in ("I moved the check but the output is identical.", "I switched to a worker but it hung once, fixed that and all tests pass.",
+                     "Dropped the unused import.", "Failed: 0, passed: 12", "Rejected: requests with no token now return 401",
+                     "- Hypothesis: added as a dev dependency", "Unknown: the user agent string is blank", "No change to the public API.",
+                     "No difference in output between the two versions.", "I switched the queue to Redis, which never times out.",
+                     "I replaced the leaky bucket limiter, which leaked memory, with a token bucket.", "Cleaned up the imports and removed them.",
+                     "I haven't run into any conflicts.", "We never run migrations in production automatically.", "I'm not sure which name you prefer.",
+                     "The color looks off by one pixel, so I adjusted the padding.", "The option is off by default.", "The change is out in version 2.3.",
+                     "This fails fast when the config is absent.", "I tried the build again and nothing broke.", "No change needed in the client.", "Reverted commits are listed in the changelog."):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), [])
+
+    def test_suspicions_and_checks_in_plain_words(self):
+        for text, kind in (("The retry counter nags at me.", SUSPECT), ("I'm not convinced the lock is released.", SUSPECT),
+                           ("The proxy may strip the header, not confirmed.", SUSPECT), ("I have not measured memory on real data.", CHECK),
+                           ("Unclear whether the index is used.", CHECK), ("The Windows path is still untested.", CHECK)):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), [kind])
+        self.assertEqual(kinds("I need to see it fail before I believe it."), [])
+
+    def test_an_identifier_counts_by_its_parts_when_a_suspicion_is_settled(self):
+        self.assertTrue(prose.resolves("Fixed: `session_cache` had the race.", "I suspect a race in the session cache."))
 
 
 class Determinism(unittest.TestCase):

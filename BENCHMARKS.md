@@ -69,11 +69,25 @@ The table above is v0.2. v0.3 adds extraction rules and a recut pass, so both ve
 
 The cost of the code itself did not change: the difference is in the git processes. On a quiet machine, a v0.3 build that lacked only iteration 14's rules took 9.0 ms. The final code has not been timed on a quiet machine.
 
+### v0.4
+
+v0.4 keeps up to 24 assistant replies where v0.3 kept 3, without reading further, and has more scrub and extraction rules. Both versions ran one after the other on a shared 4-core Linux container (Python 3.13, 7 runs, medians), so compare the columns only.
+
+| Transcript | Profile | Checkpoint in-process, v0.3 | v0.4 |
+|---|---|---|---|
+| 1 MB | long | 11.9 | 9.9 |
+| 10 MB | long | 12.8 | 14.6 |
+| 50 MB | long | 7.9 | 10.3 |
+| 50 MB | bloated | 158.0 | 142.5 |
+| 50 MB | sparse | 295.3 | 274.6 |
+
+The differences go both ways and are within the run-to-run spread.
+
 ## Continuity eval
 
 `bench/eval_continuity.py` measures what a checkpoint keeps of the part of a session that `git` cannot recover. `tests/data/continuity_eval.json` pins 25 cases, five per harness (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor). Each case is a messy, realistic session rendered into that harness's native store: prose dead ends that never ran as a failing command, open suspicions, failures later fixed next to ones still failing, the same command failing then passing then failing, dirty working trees, terse tool logs, documentation and code-comment traps that a naive extractor would flag, and two sparse sessions where the only ask is at byte 0 and about 50 MB of tool traffic follows.
 
-These 25 cases are the tuning set: every rule was developed against them. Two more files measure what that hides. `continuity_dev.json` (15 cases) and `continuity_blind.json` (20 cases) were written by agents that had not seen the extractor, in the looser phrasing real sessions use. [Tuned and unseen cases](#tuned-and-unseen-cases) compares all three.
+These 25 cases are the tuning set: every rule was developed against them. Two more files measure what that hides. `continuity_dev.json` (15 cases) and `continuity_blind.json` (20 cases) were written by agents that had not seen the extractor, in the looser phrasing real sessions use. A fourth, `continuity_holdout.json` (20 cases), was written the same way before v0.4 changed any rule, and stays unread. [Tuned and unseen cases](#tuned-and-unseen-cases) compares all four.
 
 The eval runs the real adapter and `envelope.build` at the default 450-token budget and scores four fields with micro precision, recall, and F1:
 
@@ -139,9 +153,20 @@ The tuned score overstates how well the rules generalize. After iteration 13, th
 | Blind (`continuity_blind.json`), first run | 20 | 0.704 | **0.765** | 0.000 → 0.400 |
 | Blind, after one fix to `next_action` it exposed | 20 | 0.704 | 0.809 | 0.000 → 0.400 |
 
-The blind first run is the number to expect on new sessions. Goals and next actions carry over well (1.000 and 0.944). About half of stated dead ends (recall 0.538) and a third of open suspicions (0.364) are found. The common misses are dead ends listed under a heading ("## Abandoned") or in fragments ("blurred the thumbnails, so no"), suspicions in unusual words, and a failure fixed by a differently written command, which stays listed. Across the dev and blind cases, three resolved items are wrongly listed.
+**v0.4.** The rules of v0.4 were written after reading what v0.3 missed on the blind cases. That makes the blind set a tuning set from here on, and its 0.919 shows fit, not generalization. The holdout set replaces it: its author had not seen the extractor, the spec or the other cases, and only its totals were looked at while the rules changed.
 
-`tests/test_eval_continuity.py` pins floors for all three files, so a rule that helps the tuned cases and hurts the others fails the tests.
+| Overall F1 | v0.3 | v0.4 | dead ends found, v0.3 → v0.4 | open questions found, v0.3 → v0.4 |
+|---|---|---|---|---|
+| Tuned (25) | 0.983 | 0.983 | 27 → 27 of 28 | 9 → 9 of 9 |
+| Dev (15) | 0.873 | 0.873 | 16 → 16 of 22 | 9 → 9 of 10 |
+| Blind (20), read before v0.4 | 0.809 | 0.919 | 14 → 22 of 26 | 4 → 10 of 11 |
+| **Holdout (20), unread** | 0.567 | **0.633** | 3 → 4 of 26 | 1 → 5 of 15 |
+
+The holdout row is the number to expect on new sessions: precision 0.746, recall 0.550, 3 resolved items wrongly listed, and no case passes outright. Of the 22 dead ends it misses, 15 were stated in one or two sentences whose wording no rule matches, 5 appear only in tool output or the user's words, and 2 were found and then cut to fit. A further round of phrase patterns moved no score on any set and was removed. More patterns are not the way to close this gap; a harness that exports its own dead ends is.
+
+The rest of this section describes v0.3 on the blind cases. Goals and next actions carry over well (1.000 and 0.944). About half of stated dead ends (recall 0.538) and a third of open suspicions (0.364) are found. The common misses are dead ends listed under a heading ("## Abandoned") or in fragments ("blurred the thumbnails, so no"), suspicions in unusual words, and a failure fixed by a differently written command, which stays listed. Across the dev and blind cases, three resolved items are wrongly listed.
+
+`tests/test_eval_continuity.py` pins floors for all four files, so a rule that helps the tuned cases and hurts the others fails the tests.
 
 ## Token budget calibration
 

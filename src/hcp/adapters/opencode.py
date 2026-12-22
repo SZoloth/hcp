@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, real_int,
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, problem, real_int,
                                   text_of, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
@@ -134,6 +134,8 @@ class _Db:
             self.conn.close()
             raise
         self.schemas = [s for s in SCHEMAS if {s.session, s.message, s.part} <= names]
+        if names and not self.schemas:
+            problem(NAME, ValueError("opencode.db has tables this version of hcp does not know"))
 
     def close(self) -> None:
         self.conn.close()
@@ -452,7 +454,8 @@ def _sql_sessions(cwd: Optional[str], limit: int, sid: Optional[str] = None) -> 
     try:
         with closing(_Db(_db_path())) as db:
             refs = [r for s in db.schemas for r in db.sessions(s, wanted, limit, sid)]
-    except _store_errors():
+    except _store_errors() as e:
+        problem(NAME, e)
         return []
     refs.sort(key=lambda r: r.mtime, reverse=True)
     return refs[:limit]
@@ -484,7 +487,8 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             if schema is None:
                 return Session(ref=ref)
             return _run(ref, _SqlStore(db, schema), want)
-    except _store_errors():
+    except _store_errors() as e:
+        problem(NAME, e)
         return Session(ref=ref)
 
 

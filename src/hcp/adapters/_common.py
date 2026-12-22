@@ -13,6 +13,17 @@ from hcp.model import env_path, fold
 # What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
 HOSTILE = (TypeError, AttributeError, ValueError, KeyError, RecursionError)
 
+# Stores that exist but could not be read, as "opencode: database is locked". An adapter never raises on a bad
+# store; it notes the failure here, so the CLI can say "cannot read" where it would otherwise say "no session".
+PROBLEMS: List[str] = []
+
+
+def problem(harness: str, error: BaseException) -> None:
+    line = "%s: %s" % (harness, fold(error, 160) or type(error).__name__)
+    if line not in PROBLEMS:
+        PROBLEMS.append(line)
+
+
 USER_NOISE = ("<", "Caveat:", "This session is being continued", "[Request interrupted", "# AGENTS.md instructions")
 RATE_LIMIT = re.compile(r"\b429\b|RESOURCE_EXHAUSTED|quota|rate[\s_-]?limit|too many requests", re.I)
 TEXT_TYPES = (None, "text", "input_text", "output_text")
@@ -53,6 +64,10 @@ _ERROR_WORD = re.compile(r"\b(?:error|errors|fail(?:ed|ure|s)?|fatal|panic|excep
 # Stack frames and test tallies sit next to the reason and never are it.
 _NOISE_LINE = re.compile(r"^(?:Traceback \(most recent.*|File \".+\", line \d+.*|at \S.*[:(]\S*\d+\)?|(?:\[\w+\]\s*)?Tests? run:.*|Exit code:? -?\d+|Wall time|Process exited|[.sxFEs%\[\]0-9 ]+|[=_\-*#~ ]{3,}.*[=_\-*#~ ]{3,}|"
                          r"[=_\-*#~]{3,})$", re.I)
+# "ERROR: command exited with code 1" says that it failed, which `ok` says already. Used only when nothing else is left.
+_ONLY_EXIT = re.compile(r"^(?:.*\b(?:exit(?:ed)?(?: with)?|failed with|returned)(?: an?)?(?: non-zero)?(?: exit)?(?: code| status)?:? -?\d+\W*|"
+                        r"(?:npm ERR!|npm error) (?:code|errno|path|command|A complete log).*|.*\bELIFECYCLE\b.*|error: test failed, to rerun pass.*)$", re.I)
+_LOG_PREFIX = re.compile(r"^(?:>\s+)+(?=\S)")
 ERROR_SCAN = 4096    # characters read from each end of a long output
 
 
@@ -79,7 +94,8 @@ def error_line(text: object, limit: int = 160) -> str:
     if len(s) > 2 * ERROR_SCAN:
         s = s[:ERROR_SCAN] + "\n" + s[-ERROR_SCAN:]
     raw = [ln.rstrip() for ln in s.splitlines()]
-    kept = [(i, ln.strip()) for i, ln in enumerate(raw) if ln.strip() and not _NOISE_LINE.match(ln.strip())]
+    kept = [(i, ln) for i, ln in ((i, _LOG_PREFIX.sub("", ln.strip())) for i, ln in enumerate(raw)) if ln and not _NOISE_LINE.match(ln)]
+    kept = [(i, ln) for i, ln in kept if not _ONLY_EXIT.match(ln)] or kept
     for pattern in (_ERROR_MARK, _ERROR_WORD):
         for n, (i, ln) in enumerate(kept):
             if pattern.search(ln):

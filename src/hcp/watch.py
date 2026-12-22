@@ -6,6 +6,7 @@ import time
 from typing import Callable, Optional, Tuple
 
 from hcp import adapters, core, envelope, schema
+from hcp.adapters import _common
 
 OUT_DIR = ".hcp"
 
@@ -42,6 +43,8 @@ def tick(cwd: str, warn_pct: float, critical_pct: float, max_tokens: int = schem
         return worst, False
     ref = refs[pick]
     session = adapters.get(ref.harness).load(ref)
+    if not session.events:   # the store was locked since, or holds no work: keep the last good handoff
+        return worst, False
     session.signals = core.live_signals(session.signals, ref.mtime, time.time() if now is None else now)
     cp = envelope.build(session, real, max_tokens=max_tokens, warn_pct=warn_pct, critical_pct=critical_pct)
     return worst, write_handoff_files(cp, core.repo_root(real) or real)
@@ -51,11 +54,13 @@ def run(cwd: str, warn_pct: float, critical_pct: float, once: bool, interval: fl
         duration: Optional[float], emit: Callable[[str], None],
         sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
         active_hours: float = core.ACTIVE_HOURS) -> int:
-    """`hcp watch`. Once: exit 1 when a session is under pressure. Loop: print each change of state, exit 0."""
+    """`hcp watch`. Once: exit 1 when a session is under pressure, 3 when none could be read. Loop: print each change of state, exit 0."""
     if once:
         worst, wrote = tick(cwd, warn_pct, critical_pct, active_hours=active_hours)
         pressure = worst in core.PRESSURE_LEVELS
         emit("%s%s" % (worst, " (handoff written to %s)" % OUT_DIR if wrote else ""))
+        if worst == "unknown" and _common.PROBLEMS:
+            return 3
         return 1 if pressure else 0
     deadline = None if duration is None else clock() + duration
     last = None

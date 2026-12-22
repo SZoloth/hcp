@@ -6,9 +6,12 @@ Home directories collapse to `~`. Scrubbing already-scrubbed text changes nothin
 """
 from __future__ import annotations
 
+import base64
 import os
 import re
 from typing import Any, Callable, List, NamedTuple, Optional, Pattern
+
+from hcp.model import visible
 
 _KEY_PREFIXES = r"sk-|sk_|rk_|gh[pousr]_|github_pat_|xox|xapp-|AKIA|ASIA|AIza|eyJ|glpat-|npm_|hf_|ya29\."
 _TOKEN_TAIL = (
@@ -45,7 +48,52 @@ def _looks_secret(m: "re.Match[str]") -> bool:
         return False
     if m.group("sep") == "=":
         return True
+    if m.group("kw").lower().startswith("passw") and len(val) >= 4 and _opaque(val):
+        return True
     return len(val) >= 6 and (len(val) >= 16 or any(c.isdigit() for c in val) or any(not (c.isalnum() or c in "-_") for c in val))
+
+
+def _opaque(val: str) -> bool:
+    """Letters and digits mixed, as generated values are and names mostly are not."""
+    return any(c.isdigit() for c in val) and any(c.isalpha() for c in val)
+
+
+def _opaque_value(m: "re.Match[str]") -> bool:
+    """A value of a parameter or flag whose name only hints at a secret (`key`, `code`, `--token`)."""
+    val = m.group("val").strip("\"'\\")
+    return len(val) >= 12 and _opaque(val) and not _placeholder(val)
+
+
+def _credentials_header(m: "re.Match[str]") -> bool:
+    val = m.group("val")
+    return any(c.isdigit() for c in val) or len(val) >= 20 and val.isalnum()
+
+
+def _cookie(m: "re.Match[str]") -> bool:
+    values = [pair.partition("=")[2] for pair in m.group("val").split(";")]
+    return any(len(v) >= 12 and _opaque(v) for v in values)
+
+
+def _basic_pair(m: "re.Match[str]") -> bool:
+    """Base64 that decodes to printable `user:password`."""
+    try:
+        text = base64.b64decode(m.group("val") + "=" * (-len(m.group("val")) % 4), validate=True).decode("utf-8")
+    except ValueError:
+        return False
+    return ":" in text and text.isprintable()
+
+
+def _quoted_assignment(m: "re.Match[str]") -> bool:
+    """A quoted value with spaces: after `=` always, after `:` only with a digit, so `"password": "is required"` stays."""
+    val = m.group("val").strip("\"'\\")
+    return not _placeholder(val) and (m.group("sep") == "=" or any(c.isdigit() for c in val))
+
+
+def _dsn_password(m: "re.Match[str]") -> bool:
+    val = m.group("val")
+    if re.fullmatch(r"[\d/.,%]+", val) and "pass" in m.group("keep").lower():   # a test tally: "pass = 1200"
+        return False
+    return val[0] not in "/~." and not _placeholder(val) and re.search(r"[0-9!@#%^&*+]", val) is not None
 
 
 def _argument_secret(m: "re.Match[str]") -> bool:
@@ -80,11 +128,23 @@ def _rule(name: str, pattern: str, flags: int = 0, accept=None) -> Rule:
 
 
 _ARG = r"(?:\\?\"[^\"\\\n]*\\?\"|'[^'\n]*'|[^\s\"'\\]+)"   # one shell word, quoted or not
-_SAME_COMMAND = r"[^\n|;&]*?"
+_SAME_COMMAND = r"(?:[^\n|;&]*?|(?:[^\n|;&\"']|\"[^\"\n]*\"|'[^'\n]*')*?)"   # a quoted "|" or "&" does not end it
+
+_PEM_NAME = r" ?[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}"
+_B64 = r"[A-Za-z0-9+/=]"
+_KEYWORD = r"(?:api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|secret|token|passw(?:or)?d|passphrase|credential)s?"
+# Vendor prefixes that are followed by nothing but a secret. The value must hold a digit, so a slug that
+# happens to start the same way ("pypi-publish-workflow-for-releases") stays.
+_VENDOR = (r"sk-or-v1-|gsk_|xai-|pplx-|do[oprt]_v1_|pypi-|shp(?:at|ca|pa|ss)_|lin_(?:api|oauth)_|vc[pkai]_|ntn_|figd_|dapi|sbp_|"
+           r"hv[sbr]\.|r8_|dp\.(?:pt|st|ct|sa)\.|tskey-[a-z]+-|dckr_[a-z]?[po]at_|whsec_|AGE-SECRET-KEY-1|SG\.|glsa_|sq0[a-z]{3}-")
 
 RULES: List[Rule] = [
-    _rule("private_key", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----", re.S),
-    _rule("private_key", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*", re.S),
+    _rule("private_key", r"-{4,5} ?BEGIN" + _PEM_NAME + r".*?-{4,5} ?END" + _PEM_NAME, re.S),
+    _rule("private_key", r"-{4,5} ?BEGIN" + _PEM_NAME + r".*", re.S),
+    # The end of a key whose BEGIN line was cut off, a bare DER body, and a PuTTY key.
+    _rule("private_key", r"(?:(?<!" + _B64 + r")" + _B64 + r"{16,}\s+)+(?:" + _B64 + r"{1,80}\s+)?-{4,5} ?END" + _PEM_NAME),
+    _rule("private_key", r"(?<!" + _B64 + r")MII" + _B64 + r"{60,}"),
+    _rule("private_key", r"(?P<keep>\bPrivate-Lines: \d+\s+)(?:(?<!" + _B64 + r")" + _B64 + r"{16,}\s*)+"),
     _rule("anthropic_key", r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{8,}" + _TOKEN_TAIL),
     _rule("openai_key", r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{16,}" + _TOKEN_TAIL),
     _rule("openai_key", r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}" + _TOKEN_TAIL),
@@ -101,28 +161,53 @@ RULES: List[Rule] = [
           + r"(?=[A-Za-z0-9/+=]*(?-i:[0-9A-Z/+]))[A-Za-z0-9/+=]{20,}", re.I),
     _rule("slack_token", r"(?<![A-Za-z0-9])(?:xox[abpors]|xapp)-[A-Za-z0-9-]{10,}" + _TOKEN_TAIL),
     _rule("slack_webhook", r"https?://hooks\.slack\.com/(?:services|triggers|workflows)/[A-Za-z0-9/_-]{8,}"),
+    _rule("webhook", r"https?://(?:\w+\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{16,}"),
+    _rule("bot_token", r"(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,}"),
+    _rule("api_key", r"(?<![A-Za-z0-9])(?:" + _VENDOR + r")(?=[A-Za-z_.-]*[0-9])[A-Za-z0-9_.-]{20,}" + _TOKEN_TAIL),
+    _rule("api_key", r"(?<![A-Za-z0-9])SK[0-9a-f]{32}(?![0-9a-f])"),
+    _rule("basic_auth", r"(?P<keep>\bbasic\s+)(?P<val>[A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])", re.I, _basic_pair),
     _rule("basic_auth", r"(?P<keep>\bauthorization\\?[\"']?\s*[:=]\s*\\?[\"']?basic\s+)(?P<val>[A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])",
           re.I, _encoded),
     _rule("bearer", r"(?P<keep>\b(?i:bearer)\s+)(?=[A-Za-z0-9._~+/=-]*[0-9A-Z._/+=])[A-Za-z0-9._~+/=-]{16,}"),
+    _rule("bearer", r"(?P<keep>\bbearer(?:%20|\\?[\"']?\s*[:=,]?\s*\\?[\"']))(?P<val>[A-Za-z0-9._~+/=-]{16,})|"
+                    r"(?P<keep2>\bbearer\s*[:=]\s*)(?P<val2>[A-Za-z0-9._~+/=-]{16,})", re.I,
+          lambda m: _opaque(m.group("val") or m.group("val2"))),
     # header and payload alone are enough to leak the claims: a JWT cut before its signature still counts
-    _rule("jwt", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?…?"),
-    # the password may hold "@"; the userinfo ends at the last "@" before the host
-    # The password ends at "@", or, when a cut made before scrubbing removed the "@", at the cut ("…" or the
+    _rule("jwt", r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.(?:eyJ[A-Za-z0-9_-]{5,}|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{8,})(?:\.[A-Za-z0-9_-]*)*…?"),
+    _rule("auth_header", r"(?P<keep>\bauthorization\\?[\"']?\s*[:=]\s*\\?[\"']?(?:[A-Za-z][\w-]*\s+)?)" + _NOT_REDACTED
+          + r"(?P<val>[A-Za-z0-9+/=_.~:-]{16,})", re.I, _credentials_header),
+    _rule("cookie", r"(?P<keep>\b(?:set-)?cookie\\?[\"']?\s*[:=]\s*\\?[\"']?)"
+          r"(?P<val>[\w.$-]+=[^\s;,\"'\\]+(?:;\s*[\w.$-]+=[^\s;,\"'\\]+)*)", re.I, _cookie),
+    # A signed URL is a credential, and so is a key or an OAuth code in a query string.
+    _rule("url_secret", r"(?P<keep>[?&;](?:[\w-]*signature|[\w-]*credential|sig|key|code|auth|authkey|session|sid|jwt|ticket|pass|pwd)=)"
+          + _NOT_REDACTED + r"(?P<val>[^\s&#\"'<>\\]{12,})", re.I, _opaque_value),
+    _rule("url_password", r"(?P<keep>\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s:/@]*:)(?!\d{2,5}/)"
+          + _NOT_REDACTED + r"[^\s,;\"']+(?=@)"),
+    _rule("url_password", r"(?P<keep>\bhttps?://)(?P<val>[A-Za-z0-9_-]{20,})(?=@)", 0, _opaque_value),
+    # The password may hold "@": the userinfo ends at the last "@" before the host. The password ends at "@", or, when a cut made before scrubbing removed the "@", at the cut ("…" or the
     # end of the text). A cut tail must be 8+ characters and not all digits, so "host:8080" stays a port.
-    _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:)" + _NOT_REDACTED
+    _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@\[]*:)" + _NOT_REDACTED
           + r"(?:[^\s/?#]+(?=@)|(?![0-9]+(?:…|$))[^\s/?#@…]{8,}(?=…|$))"),
-    _rule("cli_password", r"(?P<keep>\bcurl\b" + _SAME_COMMAND + r"\s(?:-u|--user)(?:\s+|=))" + _NOT_REDACTED
+    _rule("cli_password", r"(?P<keep>\bcurl\b" + _SAME_COMMAND + r"\s(?:-[A-Za-z]*u\s*|--(?:proxy-)?user(?:\s+|=)))" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _credential_pair),
     _rule("cli_password", r"(?P<keep>(?<![\w-])--(?:password|passwd|pwd)(?:=|[ \t]+))" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _argument_secret),
     _rule("cli_password", r"(?P<keep>\b(?:mysql(?:admin|dump|check|import|show|slap)?|mariadb(?:-[a-z]+)?)\b" + _SAME_COMMAND + r"\s-p)"
-          + _NOT_REDACTED + r"(?P<val>[^\s\"'\\-][^\s\"'\\]*)", 0, _port_mapping),
+          + _NOT_REDACTED + r"(?!-)(?P<val>" + _ARG + ")", 0, _port_mapping),
     _rule("cli_password", r"(?P<keep>\b(?:sshpass\s+-p|redis-cli\b" + _SAME_COMMAND + r"\s(?:-a|--pass))\s*)" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _argument_secret),
+    _rule("cli_password", r"(?P<keep>\bdocker\s+login\b" + _SAME_COMMAND + r"\s-p\s*)" + _NOT_REDACTED + r"(?P<val>" + _ARG + ")",
+          0, _argument_secret),
+    _rule("cli_password", r"(?P<keep>(?<![\w-])--?(?:[\w-]+-)?(?:token|api-?key|secret|secret-key|access-key)(?:=|[ \t]+))" + _NOT_REDACTED
+          + r"(?P<val>" + _ARG + ")", 0, _opaque_value),
+    _rule("cli_password", r"(?P<keep>\b(?:login|user)\s+\S+\s+password\s+)" + _NOT_REDACTED + r"(?P<val>[^\s\"']{6,})", 0, _opaque_value),
+    _rule("secret", r"(?P<keep>(?<![A-Za-z0-9$-])(?:pwd|pass)\s*=\s*)" + _NOT_REDACTED + r"(?P<val>[^\s;\"']{4,})", re.I, _dsn_password),
+    _rule("secret", r"(?P<keep>" + _KEYWORD + r"\\?[\"']?\s*(?P<sep>[:=])\s*)(?P<val>\\?\"[^\"\\\n]*\s[^\"\\\n]*\\?\"|'[^'\n]*\s[^'\n]*')",
+          re.I, _quoted_assignment),
     # prose: the password "Tr0ub4dor&3"
     _rule("secret", r"(?P<keep>\b(?:password|passphrase|passcode|passwd|secret|token|api key)\s+(?:is\s+|was\s+|of\s+)?)" + _NOT_REDACTED
           + r"(?P<val>\"[^\"\s]{4,}\"|'[^'\s]{4,}'|`[^`\s]{4,}`)", re.I, _quoted_secret),
-    _rule("email", r"(?<![A-Za-z0-9._%+-])(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])(?!:[A-Za-z0-9_~./-])"),
+    _rule("email", r"(?<![\w.%+-])(?!git@)[\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])(?!:[A-Za-z0-9_~./-])"),
     _rule(
         "secret",
         r"(?P<keep>(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*"
@@ -132,8 +217,11 @@ RULES: List[Rule] = [
         re.I,
         _looks_secret,
     ),
-    _rule("home", r"(?<![A-Za-z0-9_.~-])/(?:Users|home)/[A-Za-z0-9._@+-]+(?=/|\b)"),
-    _rule("home_win", r"\b[A-Za-z]:\\{1,2}Users\\{1,2}[A-Za-z0-9._@+-]+(?:\\{1,2}|\b)"),
+    _rule("home_win", r"(?:\b[A-Za-z]:|\\{2,4}[\w.$-]+)[\\/]{1,2}(?:Users|Documents and Settings)[\\/]{1,2}(?:[\w.@+-]+(?: [\w.@+-]+)?(?=[\\/])|[\w.@+-]+)[\\/]{0,2}"),
+    # a Windows drive as WSL and MSYS spell it, then Linux and macOS homes, then the user in Claude Code's project slugs
+    _rule("home", r"(?<![\w.~/-])(?:/mnt)?/[a-z]/Users/[\w.@+-]+(?=/|\b)"),
+    _rule("home", r"(?<![\w.~-])(?:/var)?/(?:Users|home)/[\w.@+-]+(?=/|\b)"),
+    _rule("home_slug", r"(?<=projects/)-(?:Users|home)-[A-Za-z0-9]+(?=-|/|\b)"),
 ]
 
 _HOME_TOKEN = "~"
@@ -143,8 +231,11 @@ def _redaction(rule: Rule, m: "re.Match[str]") -> str:
     if rule.name == "home":
         return _HOME_TOKEN
     if rule.name == "home_win":
-        return _HOME_TOKEN + "/" if m.group(0).endswith("\\") else _HOME_TOKEN
-    return (m.groupdict().get("keep") or "") + "[REDACTED:%s]" % rule.name
+        return _HOME_TOKEN + "/" if m.group(0).endswith(("\\", "/")) else _HOME_TOKEN
+    if rule.name == "home_slug":
+        return "-" + _HOME_TOKEN
+    groups = m.groupdict()
+    return (groups.get("keep") or groups.get("keep2") or "") + "[REDACTED:%s]" % rule.name
 
 
 class Scrubber:
@@ -164,6 +255,7 @@ class Scrubber:
     def __call__(self, text: str) -> str:
         if not text:
             return text
+        text = visible(text)   # a zero-width character inside a key would hide it from every rule
         for rule in self._rules:
             text = rule.pattern.sub(lambda m, r=rule: self._apply(r, m), text)
         return text

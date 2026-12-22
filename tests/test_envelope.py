@@ -817,13 +817,14 @@ class Markdown(Base):
         md = envelope.render_md(cp)
         lines = md.splitlines()
         self.assertEqual(lines[0], "# Handoff: proj @ main")
-        self.assertIn("claude_code", lines[2])
-        self.assertIn("pressure critical", lines[2])
-        self.assertIn("context 90.0%", lines[2])
+        self.assertEqual(lines[2], envelope.NOTICE)
+        self.assertIn("claude_code", lines[4])
+        self.assertIn("pressure critical", lines[4])
+        self.assertIn("context 90.0%", lines[4])
         headings = [ln for ln in lines if ln.startswith("## ")]
         self.assertEqual(headings, ["## Goal", "## Where it stopped", "## Next action",
                                     "## Blockers / dead ends (do not repeat)", "## Files touched", "## Git state"])
-        for line in ("- Add retries", "Added a decorator.", "Next I'll run the whole retry test suite.", "- pytest -q failed: 1 failed", "- `a.txt`", "- dirty:", "  - ` M a.txt`", "- diff: 1 file changed, 1 insertion(+)"):
+        for line in ("- Add retries", "- Added a decorator.", "- Next I'll run the whole retry test suite.", "- pytest -q failed: 1 failed", "- `a.txt`", "- dirty:", "  - ` M a.txt`", "- diff: 1 file changed, 1 insertion(+)"):
             self.assertIn(line, lines)
         self.assertTrue(any(ln.startswith("- head: `") for ln in lines))
         self.assertTrue(md.endswith("\n"))
@@ -845,7 +846,7 @@ class Markdown(Base):
         cp = self.build(rich(sid=UUID))
         blob = json.dumps(cp, ensure_ascii=False).replace("\\u2019", "'")
         template = {"session", "pressure", "tokens", "context", "quota", "resets", "left", "used", "head:", "dirty:", "diff:"}
-        for line in envelope.render_md(cp).splitlines():
+        for line in envelope.render_md(cp, notice=False).splitlines():
             if line.startswith("#"):
                 continue
             for word in line.replace(",", " ").split():

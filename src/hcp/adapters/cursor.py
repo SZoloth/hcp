@@ -39,7 +39,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, real_int, user_text
+from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, problem, real_int, user_text
 from hcp.model import (Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home,
                        safe_id)
 
@@ -470,13 +470,15 @@ def _candidates(gdb: _Db, wanted: Optional[List[str]]) -> Dict[str, Candidate]:
         try:
             with closing(_Db(db_path)) as db:
                 entries = db.item(WORKSPACE_COMPOSERS).get("allComposers")
-        except _failures():
+        except _failures() as e:
+            problem(NAME, e)
             continue
         for entry in entries if isinstance(entries, list) else ():
             add(entry, folder)
     try:
         headers = gdb.item(GLOBAL_HEADERS).get("allComposers")
-    except _failures():
+    except _failures() as e:
+        problem(NAME, e)
         headers = None
     for entry in headers if isinstance(headers, list) else ():
         if isinstance(entry, dict):
@@ -554,7 +556,8 @@ def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
                     break
             if wanted is None and len(refs) < limit:
                 refs += _scan_unindexed(gdb, set(cands), path, fallback)
-    except _failures():
+    except _failures() as e:
+        problem(NAME, e)
         return []
     refs.sort(key=lambda r: r.mtime, reverse=True)
     return refs[:limit]
@@ -571,7 +574,8 @@ def by_id(session_id: str) -> Optional[Ref]:
             if composer is None:
                 return None
             return _ref(gdb, session_id, composer, _candidates(gdb, None).get(session_id), path, fallback)
-    except _failures():
+    except _failures() as e:
+        problem(NAME, e)
         return None
 
 
@@ -746,7 +750,8 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             if composer is None:
                 return Session(ref=ref)
             return _run(ref, db, composer, want, budget)
-    except _failures():
+    except _failures() as e:
+        problem(NAME, e)
         return Session(ref=ref)
 
 

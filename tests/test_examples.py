@@ -41,7 +41,8 @@ class Examples(unittest.TestCase):
     def test_the_codex_command_embeds_the_handoff(self):
         argv = shlex.split((EXAMPLES / "handoff-codex.txt").read_text(encoding="utf-8"))
         self.assertEqual((argv[0], len(argv)), ("codex", 2))
-        self.assertIn((EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8").strip(), argv[1])
+        handoff = (EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8").replace(envelope.NOTICE + "\n\n", "").strip()
+        self.assertIn(handoff, argv[1])
 
     def test_no_sandbox_path_or_real_home_leaks(self):
         for path in EXAMPLES.iterdir():

@@ -14,11 +14,11 @@ _spec = importlib.util.spec_from_file_location("eval_continuity", ROOT / "bench"
 ev = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ev)
 
-# Micro F1 of the v0.3 extractor on all 25 cases, rounded down to 2 decimals (v0.2 scored 0.866; v0.1
+# Micro F1 of the extractor on all 25 cases, rounded down to 2 decimals (v0.2 scored 0.866; v0.1
 # scored 0.383 on the 20 non-Cursor cases). Raise these when an extractor change raises the score; never lower them to make
 # a change pass. The per-field floors exist because overall F1 alone can hide a field going to zero.
 F1_FLOOR = 0.98            # measured 0.9827
-DEV_FLOOR, BLIND_FLOOR = 0.87, 0.80
+DEV_FLOOR, BLIND_FLOOR, HOLDOUT_FLOOR = 0.87, 0.91, 0.63
 FIELD_F1_FLOORS = {"goal": 1.0, "dead_ends": 0.98, "open_blockers": 0.90, "next_action": 1.0}
 
 
@@ -115,8 +115,12 @@ class BaselineTest(unittest.TestCase):
 
 class OtherCaseFilesTest(unittest.TestCase):
     """Cases whose authors had not seen the extractor. They show what the tuned 25 cases cannot, so a rule that
-    helps those and hurts these is overfit. The floors are the current scores, rounded down."""
-    FLOORS = {"continuity_dev.json": DEV_FLOOR, "continuity_blind.json": BLIND_FLOOR}
+    helps those and hurts these is overfit. The floors are the current scores, rounded down.
+
+    The v0.4 rules were written after reading what v0.3 missed on the dev and blind cases, so those two no longer
+    measure unseen text. The holdout cases still do: only their totals have been looked at. Keep it that way, or
+    write new ones."""
+    FLOORS = {"continuity_dev.json": DEV_FLOOR, "continuity_blind.json": BLIND_FLOOR, "continuity_holdout.json": HOLDOUT_FLOOR}
 
     def test_scores_do_not_regress(self):
         for name, floor in self.FLOORS.items():

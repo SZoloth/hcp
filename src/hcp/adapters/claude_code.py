@@ -185,6 +185,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                             if limit_state is None:
                                 limit_state = True
                                 sig.rate_limited = True
+                                sig.rate_limited_at = o["timestamp"] if isinstance(o.get("timestamp"), str) else None
                                 sig.rate_limit_note = fold(text or "rate limit", 160)
                         else:
                             col.add(Event("error", fold(text or err, 200)))

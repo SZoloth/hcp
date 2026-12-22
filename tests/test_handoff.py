@@ -26,7 +26,7 @@ class Registry(unittest.TestCase):
             resume = handoff.resume(name, "abc123")
             self.assertEqual(resume, mod.resume("abc123"))
             self.assertIn("abc123", resume)
-        self.assertEqual([hasattr(handoff, n) for n in ("TARGETS", "_fill")], [False, False])
+        self.assertEqual([hasattr(handoff, n) for n in ("_fill",)], [False])
 
     def test_aliases_resolve(self):
         self.assertEqual(handoff.target_name("claude"), "claude_code")
@@ -51,7 +51,7 @@ class Prompt(unittest.TestCase):
                 cp = envelope.build(adapters.claude_code.load(ref), box["repo"])
         text = handoff.prompt(cp)
         self.assertTrue(text.startswith("Continue work from a Claude Code session (%s)" % cp["session_id"]))
-        self.assertTrue(text.split("\n", 1)[0].endswith(" in app@main."), text.split("\n", 1)[0])
+        self.assertEqual(text.split("\n", 1)[0].count("app"), 0)   # a repo or branch name is text from outside: only in the record
         self.assertIn("# Handoff", text)
         self.assertIn("Verify git state first", text)
         self.assertIn("Do not repeat the failed commands", text)

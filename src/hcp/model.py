@@ -12,13 +12,18 @@ WARN_PCT = 75.0
 CRITICAL_PCT = 90.0
 
 # Newest events kept per kind (SPEC section 3.4).
-WANT = {"user": 6, "assistant": 3, "command": 12, "edit": 20, "error": 4}
+WANT = {"user": 6, "assistant": 24, "command": 12, "edit": 20, "error": 4}
+RECENT_REPLIES = 3   # replies that end the scan, and whose suspicions still count; older ones give dead ends only
 
 # A session id that may reach an argv or a filename: no leading "-" or ".", no separators.
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 
-# C0 and C1 controls that str.split() does not already treat as whitespace.
-_CONTROL = re.compile("[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f]")
+# What no reader sees: C0 and C1 controls that str.split() does not already treat as whitespace, soft hyphens,
+# zero-width and bidirectional marks, tag characters and runs of variation selectors (both can spell out text a
+# model reads and a person does not), and lone surrogates, which JSON can carry and UTF-8 cannot.
+_CONTROL = re.compile("[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f"
+                      "\ufeff\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e01ef]|[\ufe00-\ufe0f]{2,}")
+_BREAKS = re.compile("[\t-\r\x1c-\x1f\x85\u2028\u2029]+")
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,7 @@ class Signals:
     context_window: Optional[int] = None
     rate_limited: bool = False
     rate_limit_note: str = ""            # the harness's own words, e.g. "weekly limit · resets 11pm"
+    rate_limited_at: Optional[str] = None   # ISO 8601 time of the record that says so, when it has one
     resets_at: Optional[str] = None      # ISO 8601 UTC when the store gives a machine-readable reset
     quota_used_pct: Optional[float] = None  # plan quota used (e.g. a 5-hour or weekly window), 0-100
 
@@ -121,7 +127,7 @@ class Collector:
     def full(self) -> bool:
         """Every kind is saturated, or the conversation window is: once the oldest kept user ask and
         the kept assistant turns are found, older commands and edits are stale and the scan can stop."""
-        done = {k: self._n[k] >= v for k, v in self.want.items()}
+        done = {k: self._n[k] >= (min(v, RECENT_REPLIES) if k == "assistant" else v) for k, v in self.want.items()}
         return all(done.values()) or bool(done.get("user") and done.get("assistant", True))
 
     def events(self) -> List[Event]:
@@ -161,6 +167,16 @@ def safe_id(session_id: object) -> bool:
     return isinstance(session_id, str) and SAFE_ID.match(session_id) is not None
 
 
+def visible(text: str) -> str:
+    """`text` without the characters no reader sees. Whitespace is kept."""
+    return _CONTROL.sub("", text)
+
+
+def one_line(text: object) -> str:
+    """`text` on one line, its spacing otherwise kept: for paths, where a double space is part of the name."""
+    return visible(_BREAKS.sub(" ", str(text or "")))
+
+
 _TAIL_FRACTION = 0.4
 
 
@@ -170,7 +186,7 @@ def fold(text: object, limit: int = 0) -> str:
     A cut falls on a word boundary when one lies in the last 40% of `limit`, so a token is never
     split in two.
     """
-    s = " ".join(_CONTROL.sub("", str(text or "")).split())
+    s = " ".join(visible(str(text or "")).split())
     if not limit or len(s) <= limit:
         return s
     cut = max(0, limit - 1)

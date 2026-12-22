@@ -159,6 +159,9 @@ def write_session(home: Path, cwd: str, *, session_id: str, context_pct: float =
                                          "Next I'll check the token expiry comparison in x.py.")], tokens))
     if rate_limited:
         final.append(r.api_error("rate_limit", "You've hit your session limit · resets 5pm (UTC)"))
+        # The fixture's clock stands at 2026-01-05, long past that 5pm. Without its own time the record counts as
+        # written when the file was, so the limit is live in every test run.
+        del final[-1]["timestamp"]
     trailing = b""
     if pad_bytes:
         trailing = b"".join(line({"type": "attachment", "uuid": "t%d" % i, "timestamp": _BASE.isoformat(),

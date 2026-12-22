@@ -85,7 +85,7 @@ class Errors(unittest.TestCase):
         self.assertEqual(validate.errors(mutated(["recent_commands_or_errors", 0, "ok"], KeyError)), [])
 
     def test_unknown_fields_are_accepted_for_forward_compatibility(self):
-        # SPEC section 8: a v0.2 optional field keeps the v1 schema id, so v1 consumers must accept it
+        # SPEC section 9: a v0.2 optional field keeps the v1 schema id, so v1 consumers must accept it
         for path in (["future_v02_field"], ["pressure", "future"], ["provenance", "future"], ["recent_commands_or_errors", 0, "future"]):
             with self.subTest(path=path):
                 self.assertEqual(validate.errors(mutated(path, 1)), [])
