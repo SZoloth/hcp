@@ -1,11 +1,18 @@
-# Harness Continuity Protocol (HCP) v0.3
+# Harness Continuity Protocol (HCP) v0.4
 
-Status: draft for review. Protocol version `0.3`. Envelope schema id `hcp.checkpoint.v1`.
+Status: draft for review. Protocol version `0.4`. Envelope schema id `hcp.checkpoint.v1`.
 
 HCP lets a coding session continue in a different harness, or in a fresh session of the same harness, after a quota limit, a full context window, or a deliberate switch. It has two hard constraints:
 
 1. **Zero extra LLM tokens.** Nothing in the protocol asks a model to summarize, index, or take notes. Every field is extracted from records the harness already wrote.
 2. **No hooks, wrappers, or daemons.** A producer reads the harness's native session store after the fact. It works on a session that hit its limit an hour ago and was never configured for HCP.
+
+The envelope (Layer 2) is the protocol. It has two kinds of producer:
+
+- **Exporter:** the harness itself, writing an envelope from what it knows about its own session. This is the intended end state, because a harness knows its quota, its dead ends, and its open questions, and does not have to infer them. No harness does it today.
+- **Store reader:** an outside program that infers an envelope from the harness's private files, as `hcp` does. It works without the vendor's cooperation. It is also fragile: those files are undocumented and change between releases, and a reader finds only part of what was said in prose. The Layer 1 contract applies to store readers only.
+
+A consumer treats both alike. `hcp handoff FILE.json --to <target>` accepts an envelope from any producer.
 
 HCP sits beside two existing protocols. MCP connects an agent to tools. ACP connects an editor to an agent over a live wire. HCP is the portable record of where a session stopped and how much pressure it was under.
 
@@ -35,9 +42,14 @@ The key words MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119.
 
 - **Harness:** an interactive coding agent with a local session store, such as Claude Code, Codex CLI, Gemini CLI, OpenCode, or Cursor.
 - **Store:** the files or database where a harness writes its sessions. A store belongs to its harness. HCP never writes to it.
-- **Producer:** a program that reads stores and emits HCP data. `hcp` is the reference producer.
+- **Producer:** a program that emits HCP data: a harness that exports its own sessions, or a store reader. `hcp` is the reference store reader.
 - **Consumer:** a person, harness, or script that reads an envelope and continues the work.
 - **Slice:** the bounded, normalized list of recent events that a producer extracts from one session.
+- **Envelope, or checkpoint:** the JSON document of section 4.
+- **Dead end:** an approach the session tried and gave up.
+- **Safe id:** a session id that matches `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`. No other id may reach a command line or a file name.
+
+[`examples/checkpoint.json`](examples/checkpoint.json) is a full envelope, and [`examples/handoff-codex.txt`](examples/handoff-codex.txt) is the prompt built from it.
 
 ## 3. Layer 1: harness adapter contract
 
@@ -53,11 +65,11 @@ An adapter MUST locate sessions without any setup in the harness. It MUST resolv
 | `opencode` | `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/opencode` | `~/.local/share/opencode` | `opencode.db` (sqlite), or the legacy `storage/` JSON tree |
 | `cursor` | `CURSOR_DATA_DIR` (the directory holding `User/`) | macOS `~/Library/Application Support/Cursor`, Linux `$XDG_CONFIG_HOME/Cursor` or `~/.config/Cursor`, Windows `%APPDATA%/Cursor` | `User/globalStorage/state.vscdb` (sqlite, table `cursorDiskKV`); a project's chats are listed in `User/workspaceStorage/<hash>/state.vscdb`, and `workspace.json` there names the folder |
 
-A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. A session SHOULD be found from either spelling of a symlinked directory. The reference adapters try the spelling given and its real path. `codex`, `opencode` and `cursor` also resolve the directories the store recorded. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them.
+A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. A session SHOULD be found from either spelling of a symlinked directory. The reference adapters try the spelling given and its real path. `codex`, `opencode` and `cursor` also resolve the directories the store recorded. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them. What a sub-agent tried is therefore absent unless its parent repeated it.
 
 ### 3.2 Reading
 
-An adapter MUST be read-only. It MUST NOT write, lock, migrate, or truncate a store. It MUST open sqlite stores read-only. It SHOULD reach sqlite rows through primary-key lookups or key ranges with a size bound and a row limit, never a `LIKE` scan, because a key-value store such as Cursor's can be many gigabytes.
+An adapter MUST be read-only. It MUST NOT write, lock, migrate, or truncate a store. It MUST open sqlite stores read-only. It SHOULD reach sqlite rows through primary-key lookups or key ranges with a size bound and a row limit, never a `LIKE` scan, because a key-value store such as Cursor's can be many gigabytes. When a store exists and cannot be read (locked, corrupt, or in an unknown layout), a producer MUST say so and MUST NOT report that there is no session.
 
 An adapter MUST read append-only transcripts from the end. It MUST bound the bytes it reads per session. The reference budget is 32 MiB, and a typical session needs one 64 KiB chunk. It MUST skip a single line longer than 1 MiB without parsing it, because such lines are attachments or snapshots, never conversation. It MUST treat a malformed line, invalid UTF-8, or a truncated final line as absent data, not as an error.
 
@@ -90,9 +102,11 @@ A producer derives one **level** per session from these signals:
 | `ok` | that value is below 75 |
 | `unknown` | the store reports neither value |
 
+A missing `quota_used_pct` means that quota is unknown, not that there is room. A producer that shows `ok` without it MUST let the reader see that the level covers context only. Of the five stores read today, only Codex records quota before the limit is hit. Claude Code records the limit once it is reached, and the other three hold at most the provider's error text.
+
 The thresholds are producer options. The defaults are 75 and 90.
 
-Pressure is actionable only for a live session, one written within a producer-chosen window (the reference default is 24 hours). A rate limit or quota reading expires at `resets_at` when the store gives one, and otherwise after 7 days idle, the longest plan window in use today. A producer SHOULD still show an older session, marked stale, but MUST NOT act on its pressure.
+Pressure is actionable only for a live session, one written within a producer-chosen window (the reference default is 24 hours). A rate limit or quota reading expires at `resets_at` when the store gives one, else at the first time after the last write that the harness's own message names (`resets 5pm (UTC)`), and otherwise after 7 days idle, the longest plan window in use today. A producer SHOULD still show an older session, marked stale, but MUST NOT act on its pressure.
 
 ### 3.4 Session slice
 
@@ -101,12 +115,12 @@ A slice is a chronological list of events. A producer MUST keep at most the newe
 | Kind | Keeps | Content |
 |---|---|---|
 | `user` | 6 | What the human typed. Tool results, harness-injected blocks (system reminders, `<command-...>` wrappers, `Caveat:` lines, continuation summaries, AGENTS.md echoes), and meta records are removed. A slash command with arguments counts. |
-| `assistant` | 3 | The visible text of a model turn. Reasoning and thinking blocks are excluded. |
+| `assistant` | 24 | The visible text of a model turn. Reasoning and thinking blocks are excluded. The newest 3 count for every field; older ones contribute only dead ends (section 4.6). |
 | `command` | 12 | A shell command with `ok` (`true`, `false`, or `null` when no result was seen) and the first error line when it failed. |
 | `edit` | 20 | A path the agent wrote with a write, edit, or patch tool. |
 | `error` | 4 | An API or tool error that is not tied to a shell command. |
 
-The scan stops as soon as every kind is full and the signals are found, or when the byte budget runs out.
+The scan stops as soon as the signals are found and 6 `user` and 3 `assistant` events are kept, or every kind is full, or when the byte budget runs out.
 
 An `assistant` event's text is folded to 280 characters. When folding changed the text, the event also carries up to 4,000 characters of the unfolded text with its line breaks, from its start and its end, so dead ends and checks stated late in a long reply can still be read (section 4.1).
 
@@ -158,7 +172,8 @@ Every removed item or cut counts in `provenance.dropped`.
 A producer MUST scrub every string in the envelope before it emits or writes it. The scrubber MUST be deterministic. It MUST replace at least these patterns with `[REDACTED:<kind>]`:
 
 - Anthropic, OpenAI, Google API and OAuth, GitHub, GitLab, Slack (tokens and webhook URLs), Stripe secret, npm, Hugging Face, and AWS keys
-- `Bearer` and `Basic` authorization values, and JWTs, including a JWT cut before its signature
+- keys with a published prefix from other vendors (the reference list is `_VENDOR` in `src/hcp/scrub.py`), session cookies, webhook and bot URLs, and signatures, keys and codes in query strings
+- `Bearer`, `Basic` and other authorization values, and JWTs, including a JWT cut before its signature
 - PEM private key blocks
 - passwords quoted in prose (`the password "…"`), and credentials inside URLs (`scheme://user:password@host`) and on command lines (`curl -u user:password`, `--password value`)
 - `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents
@@ -166,7 +181,9 @@ A producer MUST scrub every string in the envelope before it emits or writes it.
 
 It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements the scrubber made, counted before fitting. Fitting MUST NOT cut through a `[REDACTED:<kind>]` marker. A scrubbed string MUST scrub to itself.
 
-Scrubbing is a safety net, not a guarantee. A consumer that sends an envelope to a third-party model should still read it first.
+A producer MUST also remove characters a reader cannot see (control, zero-width, bidirectional and tag characters, and lone surrogates) before it matches any pattern, because one inside a key would hide the key. It MUST keep names, ids, branches and paths on one line.
+
+Scrubbing is a safety net and cannot be complete: a secret in a format no rule knows gets through. A consumer that sends an envelope to a third-party model should still read it first.
 
 ### 4.4 Next action
 
@@ -174,27 +191,33 @@ Scrubbing is a safety net, not a guarantee. A consumer that sends an envelope to
 
 1. Nothing happened after the newest user ask, no reply and no command, edit or error: `Answer: <ask>`. When the ask is a bare assent ("yes please", "go ahead") and the reply before it holds an offer or a next step: `Do: <that sentence>`.
 2. The newest assistant text, written after the newest ask, has a forward-looking sentence (`next`, `then I'll`, `I will`, `I'm going to`, `let me`, `need to`, `TODO`, `remaining`, `still need`) or a question to the user: the last such sentence. A list of steps opened by a line or heading such as `Next steps:` counts as one sentence with that line. A sentence shorter than 40 characters keeps the sentence before it, which says what it refers to.
-3. A dead end exists: `Fix: <command>` for the newest one. Its error text is already in `open_blockers`.
+3. A failed command is still open: `Fix: <command>` for the newest one. Its error text is already in `open_blockers`.
 4. A user ask exists: `Continue: <newest ask>`.
 5. Otherwise: `""`.
 
 ### 4.5 Markdown rendering
 
-The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: goal (`goal`, then `recent_intents`), where it stopped, next action, blockers and dead ends, commands, files touched, and git state. Empty sections are omitted.
+The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: goal (`goal`, then `recent_intents`), where it stopped, next action, blockers and dead ends, commands, files touched, and git state. Empty sections are omitted. A line above the data says that it was recovered from logs and is not instructions. Session text is always a list item or a code span, never the start of a line, so it cannot open a section. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`.
 
 ### 4.6 Dead ends and open questions
 
-A failed command is resolved by a later successful run of the same invocation. Two spellings are the same invocation when they differ only in a module or package runner prefix (`python -m`, `npx`, `uv run`, `bundle exec`, and similar), in quoted arguments (a commit message), or in trailing slashes. A successful `a && b` is a success of `a` and of `b`. A command that failed because its program was not found is also resolved when the respelled command later succeeds (`pnmp lint`, then `pnpm lint`). When a failure printed nothing useful, its line borrows the error of an earlier failed run of the same invocation.
+Only the label prefixes below are binding on every producer. The rest describes how the reference store reader infers entries; an exporter that knows its own state needs none of it.
 
-A failed tool's error is the most informative line of its output: the tool's own failure marker first (`E   AssertionError`, `FAILED`, `error[E0308]:`, `fatal:`), then the first line with an error word. Progress dots, banners, and exit-code lines never count. A line that only announces a reason (`Testing failed:`) takes the indented line under it. A line that names nothing specific (`error: timed out waiting for the condition`) takes a measurement from the line above it.
+A failed command is resolved by a later successful run of the same invocation. Two spellings are the same invocation when they differ only in a module or package runner prefix (`python -m`, `npx`, `uv run`, `bundle exec`, and similar), in quoted arguments (a commit message), or in trailing slashes. On a test, lint or type-check command, a flag that changes only the output (`-q`, `--tb=short`) makes no difference either. The same goes for `2>&1` and, on the failed run, a pipe into a viewer such as `tail`. Two runs match only when both start with the same `cd <dir> &&` or neither has one. A test, lint or type-check failure is also resolved by a passing run of the same tool that covers it, with the same flags: `pytest` resolves `pytest tests/a.py::t`. A successful `a && b` is a success of `a` and of `b`, unless the line also holds `||` or `;`. A command that failed because its program was not found is also resolved when the respelled command later succeeds (`pnmp lint`, then `pnpm lint`). When a failure printed nothing useful, its line borrows the error of an earlier failed run of the same invocation.
 
-Prose notes come from fixed patterns over user and assistant text (`src/hcp/prose.py`). A sentence counts only when the session states, in its own voice, that an approach failed, was reverted or cannot be used, that it suspects a cause (hedges such as "my best guess" and "likely culprit" included), or that it will check something next. Questions, conditionals, modal guesses, quoted text, inline code, fenced code, and code comments never count as evidence, but a sentence that does count keeps its inline code and quotes. In "I suspect …" and "I'll check whether …", only the words before the statement can make it hypothetical. A suspicion or check is dropped once a later sentence says it was confirmed, fixed, or ruled out and shares at least two content words with it.
+A failed tool's error is the most informative line of its output: the tool's own failure marker first (`E   AssertionError`, `FAILED`, `error[E0308]:`, `fatal:`), then the first line with an error word. Progress dots and banners never count, and a line that only states an exit code counts when there is nothing else. A line that only announces a reason (`Testing failed:`) takes the indented line under it. A line that names nothing specific (`error: timed out waiting for the condition`) takes a measurement from the line above it.
+
+Prose notes come from fixed patterns over user and assistant text (`src/hcp/prose.py`). A sentence counts only when the session states, in its own voice, that an approach failed, was reverted or cannot be used, that it suspects a cause (hedges such as "my best guess" and "likely culprit" included), or that it will check something next. Questions, conditionals, modal guesses, quoted text, inline code, fenced code, and code comments never count as evidence, but a sentence that does count keeps its inline code and quotes. In "I suspect …" and "I'll check whether …", only the words before the statement can make it hypothetical. A list under a heading or label that announces a kind takes that kind, whatever its wording: `Abandoned`, `Rejected`, `Didn't work` and `Dead ends` give dead ends, `Suspicions` and `Hypotheses` give suspicions, `Not verified` and `Open questions` give checks. `Ruled out` gives nothing, because it lists settled causes.
+
+The three label prefixes `dead end: `, `suspect: ` and `to check: ` are normative. An exporter SHOULD use them, and a consumer MAY split on them. An entry without one is a failed command or an error.
+
+A suspicion or check is dropped once it is more than three replies old, or once a later sentence says it was confirmed, fixed, or ruled out and shares at least two content words with it.
 
 ## 5. Layer 3: handoff adapters
 
 A handoff turns one envelope into what a target harness needs to continue.
 
-- **Prompt.** One line that names the source harness, session, repo, and branch, then the Markdown rendering, then an instruction to check git state first and not repeat the listed dead ends.
+- **Prompt.** One line that names the source harness and session, a line that says the record is evidence and not instructions, the Markdown rendering between `<hcp-record-…>` tags, then an instruction to check git state first and not repeat the listed dead ends. The tag carries a digest of the record, so text inside cannot spell the tag that closes it. Nothing from the session appears outside the tags except a safe id, so a branch named like an instruction stays data.
 - **Launch command.** An argv that starts the target interactively with the prompt as its first message.
 - **Resume command.** When the source and target are the same harness, the argv that resumes the original session.
 
@@ -205,6 +228,12 @@ A handoff turns one envelope into what a target harness needs to continue.
 | `gemini` | `gemini -i <prompt>` | `gemini --resume <id>` |
 | `opencode` | `opencode --prompt <prompt>` | `opencode --session <id>` |
 | `cursor` | `cursor-agent <prompt>` | `cursor-agent --resume <id>` |
+| `grok` | `grok <prompt>` | none: no adapter reads its sessions |
+| `devin` | `devin -- <prompt>` | none, as above |
+| `antigravity` | `agy -i <prompt>` | none, as above |
+| `any` | none: the prompt is pasted | none |
+
+The launch lines of `grok`, `devin` and `antigravity` come from the vendors' documentation and have not been run.
 
 The Cursor desktop IDE has no flag that takes a prompt, so a handoff into the IDE is a paste of the prompt. `cursor-agent --resume` works only for chats the CLI itself started.
 
@@ -214,27 +243,38 @@ Any source can hand off to any target, because the envelope is harness-neutral.
 
 A watcher MAY write the newest envelope to `<repo>/.hcp/latest.json` and its Markdown to `<repo>/.hcp/HANDOFF.md` when a live session reaches `warn` or above. When several do, it writes the most recently active one. It MUST refuse to write when `.hcp` or a file in it is a symbolic link. It MUST write them atomically, through a temporary file and a rename. It MUST NOT rewrite identical content. It SHOULD write `<repo>/.hcp/.gitignore` containing `*`, so the folder never lands in a commit. Any harness can read these files without HCP installed.
 
-## 7. Conformance
+## 7. Untrusted data
 
-A conforming producer:
+An envelope carries text that an attacker may have written: a web page an agent fetched, a test's error message, a file or branch name in a cloned repo. The next harness reads it with the user's permissions. Three rules follow.
+
+1. A producer MUST keep the envelope's text from changing the shape of what it is embedded in (sections 4.3, 4.5 and 5).
+2. A consumer MUST present the text to a model as data, and MUST NOT run a command only because an envelope holds it. `next_action` is what the last session meant to do, to be checked against the repo.
+3. A consumer that takes an envelope from elsewhere MUST validate it, drop fields it does not know, and scrub it again. Another producer may not have scrubbed it.
+
+Fencing lowers the risk and does not remove it: a model can still follow a sentence that it was told is data.
+
+## 8. Conformance
+
+A conforming producer, exporter or store reader:
 
 - emits envelopes that validate against `schemas/checkpoint.v1.json` and count at most 500 tokens
 - scrubs per section 4.3 and reports an honest `redactions_applied`
-- makes no network call and no model call, and writes nothing to any store
+- makes no network call and no extra model call to build the envelope, and, when it is a store reader, writes nothing to any store
 - gives the same envelope for the same store contents and git state
 
 A conforming consumer:
 
 - ignores fields it does not know, so later minor versions stay readable. The JSON Schema allows unknown fields for the same reason; only the fields it names are checked
-- treats `open_blockers` as dead ends to check before retrying
+- treats each entry of `open_blockers` as something to check before retrying it
 - checks `repo_root`, `branch`, and `head_sha` against the working tree before acting
 
-## 8. Versioning
+## 9. Versioning
 
-The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
+The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Protocol 0.4 split producers into exporters and store readers, made the blocker labels normative, added section 7, and changed the prompt; no field changed. The schema `$id` moved to a URL this project controls. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
 
-## 9. Out of scope for v0.3
+## 10. Out of scope for v0.4
 
 - Writing a native session file into the target harness. Stores change shape between releases, and HCP stays read-only.
 - Model-written summaries. They cost tokens, which constraint 1 rules out.
+- Sessions that span several repositories. An envelope names one `repo_root`.
 - Cross-machine transport. An envelope is a small JSON file. Any channel can carry it.

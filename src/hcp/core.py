@@ -6,11 +6,11 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from hcp import adapters
-from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, safe_id
+from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, fold, safe_id
 from hcp.scrub import Scrubber
 
 PRESSURE_LEVELS = ("warn", "critical", "rate_limited")
@@ -132,10 +132,52 @@ def _epoch(iso: Optional[str]) -> Optional[float]:
     return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
 
 
+# "resets 5pm (UTC)", "will reset at 3:30pm (America/Denver)", "resets Dec 25 at 9am", "limit reached|1751234567"
+_RESET_CLOCK = re.compile(r"\bresets?\s+(?:at\s+|on\s+)?(?:(?P<month>[A-Z][a-z]{2})[a-z]*\.?\s+(?P<day>\d{1,2})(?:,|\s+at|,\s*at)?\s+)?"
+                          r"(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?\s*(?P<half>[ap])\.?m\b\.?(?:\s*\((?P<zone>[\w/+-]+)\))?")
+_RESET_EPOCH = re.compile(r"\|\s*(\d{10})\b")
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
+def _note_reset(note: str, written: float) -> Optional[float]:
+    """When the limit in a harness's own message ends, or None when it does not say. Claude Code gives the reset
+    only as clock text. That names the first such time after `written`, when the message was recorded."""
+    m = _RESET_EPOCH.search(note)
+    if m:
+        return float(m.group(1))
+    m = _RESET_CLOCK.search(note)
+    if not m or m.group("month") and m.group("month") not in _MONTHS:
+        return None
+    try:
+        if not 1 <= int(m.group("hour")) <= 12:
+            return None
+        zone = None
+        if m.group("zone"):
+            if m.group("zone").upper() in ("UTC", "GMT"):
+                zone = timezone.utc
+            else:
+                from zoneinfo import ZoneInfo
+                zone = ZoneInfo(m.group("zone"))
+        start = datetime.fromtimestamp(written, zone)
+        when = start.replace(hour=int(m.group("hour")) % 12 + (12 if m.group("half") == "p" else 0),
+                             minute=int(m.group("minute") or 0), second=0, microsecond=0)
+        if m.group("month"):
+            when = when.replace(month=_MONTHS.index(m.group("month")) + 1, day=int(m.group("day")))
+            if when < start - timedelta(days=180):
+                when = when.replace(year=when.year + 1)
+        elif when <= start:
+            when += timedelta(days=1)
+        return when.timestamp()
+    except (ValueError, OverflowError, OSError, LookupError):   # an impossible date, or a zone this machine lacks
+        return None
+
+
 def live_signals(sig: Signals, mtime: float, now: float) -> Signals:
     """`sig` without a rate limit or quota that has run out: its reset time passed, or the session
     (last written at `mtime`) is older than the longest plan window."""
     resets = _epoch(sig.resets_at)
+    if resets is None and sig.rate_limited:
+        resets = _note_reset(sig.rate_limit_note, _epoch(sig.rate_limited_at) or mtime)
     if (resets is not None and resets <= now) or now - mtime > PLAN_WINDOW_S:
         return dataclasses.replace(sig, rate_limited=False, rate_limit_note="", quota_used_pct=None)
     return sig
@@ -168,7 +210,7 @@ def status_rows(refs: List[Ref], warn_pct: float = WARN_PCT, critical_pct: float
             "session_id": scrub(ref.session_id),
             "age_s": age_s,
             "stale": age_s > active_hours * 3600,
-            "model": scrub(model),
+            "model": scrub(fold(model, 120)),
             "context_pct": sig.context_pct,
             "context_tokens": sig.context_tokens,
             "context_window": sig.context_window,
@@ -212,6 +254,10 @@ def refuse_symlink(path: str) -> None:
 def write_atomic(path: str, text: str, only_if_changed: bool = False) -> bool:
     """Write `text` to `path` through an exclusive temp file in the same directory. Returns whether it wrote."""
     data = text.encode("utf-8")
+    if os.path.exists(path) and not os.path.isfile(path) and not os.path.isdir(path):   # /dev/stdout, a FIFO: a rename would replace it
+        with open(path, "wb") as f:
+            f.write(data)
+        return True
     if only_if_changed:
         try:
             with open(path, "rb") as f:

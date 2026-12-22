@@ -18,7 +18,7 @@ REQUIRED = ("schema", "source_harness", "session_id", "repo_root", "branch", "he
 
 SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://hcp.dev/schemas/checkpoint.v1.json",
+    "$id": "https://raw.githubusercontent.com/SZoloth/hcp/main/schemas/checkpoint.v1.json",
     "title": SCHEMA_ID,
     "description": "Portable checkpoint of one coding-agent session: what it was doing, where it stopped, "
                    "and how much pressure it was under. Built from native stores with zero LLM tokens; "

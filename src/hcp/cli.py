@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from hcp import __version__, adapters, core, schema
-from hcp.model import CRITICAL_PCT, WARN_PCT
+from hcp.adapters import _common
+from hcp.model import CRITICAL_PCT, WARN_PCT, safe_id
 from hcp.scrub import Scrubber
 
 MIN_TOKENS = 220   # build() fits a 36-character session id from 200 tokens; 20 more for a longer harness name or counts
@@ -20,12 +22,11 @@ MAX_CANDIDATES = 5
 CLIPBOARDS = (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"])
 
 GUIDE = """\
-hcp reads the session stores below, read-only.
-0 LLM tokens, no network, no hooks, no store writes.
+hcp reads the session stores below, read-only: 0 LLM tokens, no network, no hooks.
 
-hcp status [--all] [--json]        context %, headroom, level per session
-hcp checkpoint [SOURCE] [--out F]  scrubbed checkpoint, <= 500 tokens (--format md); SOURCE = harness|id|auto
-hcp handoff SOURCE --to TARGET     resume prompt (--format prompt|json|cmd, --clipboard)
+hcp status [--all] [--json]        context %, headroom, quota, level
+hcp checkpoint [SOURCE] [--out F]  scrubbed checkpoint, <= 500 tokens (--format md); SOURCE = harness|id|auto|FILE.json
+hcp handoff SOURCE --to TARGET     prompt (--format prompt|json|cmd, --clipboard); --to any to paste
 hcp watch [--once]                 write .hcp/ handoff files under pressure
 hcp inspect FILE|-                 validate a checkpoint, count tokens
 hcp schema                         the checkpoint JSON Schema
@@ -37,6 +38,10 @@ Env: CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME, OPENCODE_DATA_DIR, CURSOR_D
 
 
 class NoSession(Exception):
+    pass
+
+
+class InvalidCheckpoint(Exception):
     pass
 
 
@@ -107,7 +112,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=20, metavar="N", help="show at most N sessions (default 20)")
 
     sp = add("checkpoint", "build a scrubbed checkpoint of a session (at most 500 tokens)")
-    sp.add_argument("source", nargs="?", metavar="SOURCE", help="harness name, session id or auto (default auto)")
+    sp.add_argument("source", nargs="?", metavar="SOURCE", help="harness name, session id, checkpoint FILE.json or auto (default auto)")
     sp.add_argument("--max-tokens", type=int, default=schema.DEFAULT_TOKENS, metavar="N",
                     help="token budget, %d-%d (default %d)" % (MIN_TOKENS, schema.MAX_TOKENS, schema.DEFAULT_TOKENS))
     sp.add_argument("--format", choices=("json", "md"), default="json")
@@ -116,8 +121,9 @@ def _build_parser() -> argparse.ArgumentParser:
     thresholds(sp, active=False)
 
     sp = add("handoff", "print what continues a session in another harness")
-    sp.add_argument("source", metavar="SOURCE", help="harness name, session id or auto")
-    sp.add_argument("--to", required=True, metavar="TARGET", dest="target", help="one of: " + ", ".join(adapters.ADAPTERS))
+    sp.add_argument("source", metavar="SOURCE", help="harness name, session id, checkpoint FILE.json or auto")
+    sp.add_argument("--to", required=True, metavar="TARGET", dest="target",
+                    help="one of: %s, grok, devin, antigravity, any (a prompt to paste anywhere)" % ", ".join(adapters.ADAPTERS))
     sp.add_argument("--from-session", metavar="ID", help="a specific session id of SOURCE")
     sp.add_argument("--max-tokens", type=int, default=schema.DEFAULT_TOKENS, metavar="N")
     sp.add_argument("--format", choices=("prompt", "json", "cmd"), default="prompt")
@@ -141,7 +147,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _out(text: str) -> None:
-    sys.stdout.write(text)
+    try:
+        sys.stdout.write(text)
+    except UnicodeEncodeError:   # an ASCII or legacy code page; the write failed before any output
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stdout.write(text)
 
 
 def _scrub(text: str) -> str:
@@ -195,29 +205,50 @@ def _table(rows: List[List[str]]) -> str:
     return "".join("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() + "\n" for r in rows)
 
 
+def _no_reader(name: str) -> str:
+    """Why `name` cannot be read, when hcp can only hand work to it; "" for any other name."""
+    from hcp import handoff
+    target = handoff.target_name(name)
+    if target not in handoff.LAUNCH_ONLY:
+        return ""
+    return "hcp has no adapter that reads %s sessions; it can only hand work to it (--to %s)" % (handoff.label(target), target)
+
+
+def _looked_in() -> str:
+    """Each store with whether it exists, so an empty status says where hcp looked."""
+    stores = [(mod.NAME, mod.root()) for mod in adapters.ADAPTERS.values()]
+    return "".join("  %-12s %s%s\n" % (name, path, "" if os.path.isdir(path) else " (not found)") for name, path in stores)
+
+
 def cmd_status(a: argparse.Namespace) -> int:
     _thresholds(a)
     if a.limit < 1:
         raise UsageError("--limit must be at least 1")
     if a.harness and not adapters.get(a.harness):
-        raise UsageError("unknown harness %r; valid: %s" % (a.harness, ", ".join(adapters.ADAPTERS)))
+        raise UsageError(_no_reader(a.harness) or "unknown harness %r; valid: %s" % (a.harness, ", ".join(adapters.ADAPTERS)))
     cwd = None if a.all else _cwd(a)
     errors: List[str] = []
     refs = core.sessions(cwd, a.harness, a.limit, errors)
     for e in errors:
         _err("hcp: store failed: " + e)
     rows = core.status_rows(refs, a.warn_pct, a.critical_pct, a.active_hours)
+    errors += _common.PROBLEMS
     if a.json:
-        _out(core.dump_json({"sessions": rows}))
+        doc = {"sessions": rows}
+        if errors:
+            doc["errors"] = [_scrub(e) for e in errors]
+        _out(core.dump_json(doc))
     elif not rows:
-        _out(_scrub("no sessions found%s\n" % ("" if a.all else " for %s (try --all)" % cwd)))
+        _out(_scrub("no sessions found%s\nlooked in:\n%s" % ("" if a.all else " for %s (try --all)" % cwd, _looked_in())))
     else:
-        head = ["HARNESS", "SESSION", "AGE", "MODEL", "CONTEXT", "HEADROOM", "LEVEL", "NOTE"]
+        head = ["HARNESS", "SESSION", "AGE", "MODEL", "CONTEXT", "HEADROOM", "QUOTA", "LEVEL", "NOTE"]
         body = [[r["harness"], r["session_id"][:8], _age(r["age_s"]), r["model"][:24] or "-",
                  "%.0f%%" % r["context_pct"] if r["context_pct"] is not None else "-",
                  _human_tokens(r["headroom_tokens"]),
+                 "%.0f%%" % r["quota_used_pct"] if r["quota_used_pct"] is not None else "-",
                  r["level"] + (" (stale)" if r["stale"] else ""), r["note"][:48]] for r in rows]
-        _out(_table([head] + body))
+        blind = sorted({r["harness"] for r in rows if r["quota_used_pct"] is None and not r["rate_limited"]})
+        _out(_table([head] + body) + ("quota unknown for %s: LEVEL covers context only\n" % ", ".join(blind) if blind else ""))
     if errors and not rows:
         return 3
     return 1 if any(core.is_pressure(r) for r in rows) else 0
@@ -225,21 +256,47 @@ def cmd_status(a: argparse.Namespace) -> int:
 
 def _find_session(source: Optional[str], cwd: str):
     ref = core.resolve(source, cwd)
+    named = adapters.get(source or "")
+    unread = [p for p in _common.PROBLEMS if not named or p.startswith(named.NAME + ":")]
     if ref is None:
+        if unread:
+            raise StoreFailed("no session found, and a store could not be read (%s)" % "; ".join(unread))
+        if source and _no_reader(source):
+            raise UsageError(_no_reader(source))
         if source and source.lower() != "auto":
             what = "%s session for %s" % (source, cwd) if adapters.get(source) else "session with id %s" % source
             raise NoSession("no %s; run 'hcp status --all' to list sessions" % what)
+        if not core.repo_root(cwd):
+            raise NoSession("no session and no git repo at %s; run 'hcp status --all' to list sessions" % cwd)
         _err("hcp: no session found for %s; emitting a git-only checkpoint" % cwd)
         return None, os.path.realpath(cwd)
     session = adapters.get(ref.harness).load(ref)
+    unread = [p for p in _common.PROBLEMS if p.startswith(ref.harness + ":")]
+    if unread and not session.events:
+        raise StoreFailed("cannot read session %s (%s)" % (ref.session_id, "; ".join(unread)))
     session.signals = core.live_signals(session.signals, ref.mtime, time.time())   # same expiry rule as status
     return session, (ref.cwd if ref.cwd and os.path.isdir(ref.cwd) else os.path.realpath(cwd))
+
+
+def _exported(path: str, max_tokens: int) -> dict:
+    """The checkpoint in `path` (or stdin for "-"), which a harness or another machine exported."""
+    from hcp import envelope, validate
+    obj, errs = _read_json(path)
+    errs = errs or validate.errors(obj)
+    if errs:
+        raise InvalidCheckpoint("%s is not a valid checkpoint: %s" % (path, errs[0][:200]))
+    try:
+        return envelope.adopt(obj, max_tokens)
+    except envelope.SkeletonTooLarge as e:
+        raise InvalidCheckpoint("%s does not fit %d tokens (%s)" % (path, max_tokens, e))
 
 
 def _checkpoint(a: argparse.Namespace, source: Optional[str], cwd: str, transcript: Optional[str] = None) -> dict:
     from hcp import envelope
     from hcp.adapters import generic
     max_tokens = a.max_tokens
+    if source and (source == "-" or source.lower().endswith(".json")):
+        return _exported(source, max_tokens)
     if transcript:
         if not os.path.isfile(transcript):
             raise UsageError("--transcript %s is not a file" % transcript)
@@ -309,28 +366,35 @@ def cmd_handoff(a: argparse.Namespace) -> int:
     _budget(a.max_tokens)
     target = handoff.target_name(a.target)
     if target is None:
-        raise UsageError("unknown target %r; valid targets: %s" % (a.target, ", ".join(adapters.ADAPTERS)))
+        raise UsageError("unknown target %r; valid targets: %s. For any other tool use --to any, which prints a prompt to paste."
+                         % (a.target, ", ".join(handoff.TARGETS)))
+    if target == handoff.PASTE and a.format == "cmd":
+        raise UsageError("--to %s has no launch command; use --format prompt and paste it, or name a target: %s"
+                         % (a.target, ", ".join(t for t in handoff.TARGETS if t != handoff.PASTE)))
+    clipboard = a.clipboard or a.target.strip().lower() == "clipboard"
     _thresholds(a)
     cwd = _cwd(a)
     if a.from_session:
         _check_source(a.source, a.from_session, cwd)
     cp = _checkpoint(a, a.from_session or a.source, cwd)
     text = handoff.prompt(cp)
-    argv = handoff.launch(target, text)
+    argv = handoff.launch(target, text) if target != handoff.PASTE else []
     if a.format == "prompt":
         out = text + "\n"
     elif a.format == "cmd":
         out = handoff.shell(argv) + "\n"
     else:
-        doc = {"checkpoint": cp, "target": target, "argv": argv}
-        if cp["source_harness"] == target and cp["session_id"]:
+        doc = {"checkpoint": cp, "target": target}
+        doc.update({"argv": argv} if argv else {"prompt": text})
+        if cp["source_harness"] == target and adapters.get(target) and safe_id(cp["session_id"]):
             doc["resume_argv"] = handoff.resume(target, cp["session_id"])
         out = core.dump_json(doc)
-    if not a.clipboard:
+    if not clipboard:
         _out(out)
         return 0
     if _copy(text):
-        _out("copied the %s handoff prompt to the clipboard (%d tokens)\n" % (handoff.label(target), tokens.count(text)))
+        name = "" if target == handoff.PASTE else handoff.label(target) + " "
+        _out("copied the %shandoff prompt to the clipboard (%d tokens)\n" % (name, tokens.count(text)))
         return 0
     _out(out)
     _err("hcp: no clipboard tool found (pbcopy, wl-copy or xclip) or it failed; printed to stdout instead")
@@ -340,6 +404,8 @@ def cmd_handoff(a: argparse.Namespace) -> int:
 def cmd_watch(a: argparse.Namespace) -> int:
     from hcp import watch
     _thresholds(a)
+    if not math.isfinite(a.interval) or not math.isfinite(a.duration or 0):
+        raise UsageError("--interval and --for must be finite numbers")
     if a.interval <= 0:
         raise UsageError("--interval must be greater than 0")
     if a.duration is not None and a.duration < 0:
@@ -365,30 +431,40 @@ def _read_stdin() -> Optional[bytes]:
         return None
 
 
-def cmd_inspect(a: argparse.Namespace) -> int:
-    from hcp import tokens, validate
-    if a.file == "-":
+def _bad_constant(name: str) -> None:
+    raise ValueError("%s is not JSON" % name)
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    return value if math.isfinite(value) else _bad_constant(text)
+
+
+def _read_json(path: str) -> Tuple[object, List[str]]:
+    """(parsed value, errors) of a file, or stdin for "-". One of the two is empty."""
+    if path == "-":
         raw = _read_stdin()
         if raw is None:
             raise UsageError("no stdin to read; pass FILE instead of -")
     else:
         try:
-            with open(a.file, "rb") as f:
+            with open(path, "rb") as f:
                 raw = f.read(MAX_STDIN + 1)
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            raise UsageError("%s is not a file; usage: hcp inspect FILE|-" % a.file)
+            raise UsageError("%s is not a file; give a checkpoint JSON file or -" % path)
         except OSError as e:
-            _err("hcp: cannot read %s: %s" % (a.file, e.strerror or e))
-            return 3
-    obj: object = None
-    errs: List[str] = []
+            raise StoreFailed("cannot read %s: %s" % (path, e.strerror or e))
     if len(raw) > MAX_STDIN:
-        errs = ["input is larger than %d bytes" % MAX_STDIN]
-    else:
-        try:
-            obj = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError) as e:
-            errs = ["not JSON (%s)" % (str(e)[:80] or type(e).__name__)]
+        return None, ["input is larger than %d bytes" % MAX_STDIN]
+    try:
+        return json.loads(raw.decode("utf-8"), parse_constant=_bad_constant, parse_float=_finite), []
+    except (UnicodeDecodeError, ValueError, RecursionError) as e:
+        return None, ["not JSON (%s)" % (str(e)[:80] or type(e).__name__)]
+
+
+def cmd_inspect(a: argparse.Namespace) -> int:
+    from hcp import tokens, validate
+    obj, errs = _read_json(a.file)
     if errs:
         return _inspect_report(a, errs, 0, [], False, "invalid: " + errs[0])
     errs = validate.errors(obj)
@@ -433,12 +509,16 @@ COMMANDS = {"status": cmd_status, "checkpoint": cmd_checkpoint, "handoff": cmd_h
 
 def _run(argv: Optional[List[str]]) -> int:
     a = _build_parser().parse_args(argv)
+    _common.PROBLEMS.clear()
     try:
-        return COMMANDS[a.cmd](a)
+        code = COMMANDS[a.cmd](a)
+        for p in _common.PROBLEMS:
+            _err("hcp: cannot read a store: " + p)
+        return code
     except UsageError as e:
         _err("hcp %s: %s\nRun 'hcp %s --help' for usage." % (a.cmd, e, a.cmd))
         return 2
-    except NoSession as e:
+    except (NoSession, InvalidCheckpoint) as e:
         _err("hcp %s: %s" % (a.cmd, e))
         return 1
     except core.AmbiguousSession as e:

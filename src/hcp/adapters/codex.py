@@ -271,6 +271,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                         col.add(Event("error", text))
                         if not assistant_seen and not sig.rate_limited and _LIMIT_MSG.search(text):
                             sig.rate_limited, sig.rate_limit_note = True, fold(text, 160)
+                            sig.rate_limited_at = o["timestamp"] if isinstance(o.get("timestamp"), str) else None
                 elif kind in ("turn_context", "token_usage_record"):
                     if not out.model and isinstance(p.get("model"), str):
                         out.model = p["model"]

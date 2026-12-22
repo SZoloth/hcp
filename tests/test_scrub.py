@@ -63,6 +63,55 @@ LEAKS = [
     ("jwt", "cut eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZUBleC5jb20iLCJyb2xlIjoiYWRtaW4ifQ.", "eyJzdWIiOiJhbGljZUBleC5jb20i"),
 ]
 
+# Found by the adversarial review: every one of these came through v0.3 unchanged.
+OPAQUE = "Ab3dEf6hIj9kLm2nOp5qRs8t"
+HEX = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+LEAKS += [
+    ("jwt", "jwe eyJhbGciOiJSU0EtT0FFUCJ9." + ".".join([OPAQUE] * 4), OPAQUE),
+    ("url_secret", "GET https://b.s3.amazonaws.com/x?X-Amz-Date=1&X-Amz-Signature=" + HEX, HEX),
+    ("url_secret", "https://x.blob.core.windows.net/c?sv=2022&sig=" + OPAQUE + "%2B%3D&se=1", OPAQUE),
+    ("url_secret", "http://localhost/cb?code=" + OPAQUE + "&state=1", OPAQUE),
+    ("url_secret", "https://maps.x.com/js?key=" + OPAQUE + "&v=3", OPAQUE),
+    ("cookie", "Cookie: theme=dark; sessionid=" + OPAQUE, OPAQUE),
+    ("cookie", "set-cookie: connect.sid=s%3A" + OPAQUE + "; Path=/", OPAQUE),
+    ("auth_header", "Authorization: Token " + HEX, HEX),
+    ("auth_header", "Authorization: " + HEX, HEX),
+    ("auth_header", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz"),
+    ("basic_auth", "curl -H 'Basic dXNlcjpwYXNzd29yZDEyMw=='", "dXNlcjpwYXNzd29yZDEyMw"),
+    ("bearer", "bearer: " + OPAQUE, OPAQUE),
+    ("bearer", '"Bearer" "' + OPAQUE + '"', OPAQUE),
+    ("bearer", "x?h=Bearer%20" + OPAQUE, OPAQUE),
+    ("private_key", "Q2F0c0FuZERvZ3NBbmRCaXJkc0FuZEZpc2g3 abcd -----END PRIVATE KEY-----", "Q2F0c0FuZERvZ3"),
+    ("private_key", "read MIIEpAIBAAKCAQEA" + OPAQUE * 3, OPAQUE),
+    ("private_key", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nP2/56wAAAgIAAAAmZGw\n---- END SSH2 ENCRYPTED PRIVATE KEY ----", "P2/56wAAAg"),
+    ("private_key", "Private-Lines: 14\nAAABAQCpT3Qe9sXyZ1kLmNoPqRsTuVwXyZabcdef0123456789ABCDEF01234567", "AAABAQCpT3"),
+    ("secret", 'password = "correct horse battery"', "horse battery"),
+    ("secret", '{"password": "hunter two 22"}', "two 22"),
+    ("secret", "password: abc12", "abc12"),
+    ("secret", "Server=x;Uid=sa;Pwd=Hunter2!;", "Hunter2"),
+    ("url_password", "postgres://u:pa/ss@db/x", "pa/ss"),
+    ("url_password", "https://" + HEX + "@github.com/x/y", HEX),
+    ("webhook", "https://discord.com/api/webhooks/123456789012345678/" + OPAQUE * 2, OPAQUE),
+    ("bot_token", "https://api.telegram.org/bot123456789:AA" + OPAQUE + "Ab3dEf6hI/getMe", OPAQUE),
+    ("api_key", "SK" + HEX, HEX),
+    ("cli_password", "tool --token " + OPAQUE + " run", OPAQUE),
+    ("cli_password", "vault login -token=" + OPAQUE, OPAQUE),
+    ("cli_password", "tool --api-key " + OPAQUE, OPAQUE),
+    ("cli_password", "docker login -u me -p " + OPAQUE, OPAQUE),
+    ("cli_password", "machine x login bob password " + OPAQUE, OPAQUE),
+    ("anthropic_key", "sk-ant-\u200b" + OPAQUE, OPAQUE),
+    ("secret", "DB_PASS=Hunter2x9 ./run", "Hunter2x9"),
+    ("secret", "MYSQL_PWD=Hunter2x9 mysql", "Hunter2x9"),
+    ("cli_password", "mysql -u root -p'Hunter2x!' db", "Hunter2x"),
+    ("cli_password", "curl -uadmin:Hunter2x https://x.io", "Hunter2x"),
+    ("cli_password", "curl -su admin:Hunter2x https://x.io", "Hunter2x"),
+    ("cli_password", "curl --proxy-user admin:Hunter2x https://x.io", "Hunter2x"),
+    ("cli_password", "curl 'https://x.io/a?b=1&c=2' -u admin:Hunter2x", "Hunter2x"),
+    ("email", "from jos\u00e9@example.com", "@example"),
+] + [("api_key", prefix + (HEX if prefix in ("dapi", "shpat_", "sbp_") else OPAQUE * 2), OPAQUE if prefix not in ("dapi", "shpat_", "sbp_") else HEX)
+     for prefix in ("sk-or-v1-", "gsk_", "xai-", "SG.", "dop_v1_", "pypi-", "shpat_", "lin_api_", "vcp_", "ntn_", "figd_", "dapi",
+                    "sbp_", "hvs.", "pplx-", "dp.pt.", "tskey-auth-", "dckr_pat_", "whsec_", "AGE-SECRET-KEY-1")]
+
 # Text that looks a little like a secret but is ordinary and must come through byte for byte.
 CLEAN = [
     "Refactor the parser and add retry logic around the sync client.",
@@ -103,6 +152,15 @@ CLEAN = [
     "ghp is short and ghp_short",
     "~/projects/hcp and ~ and /Users and /home",
     "{\"recent_intents\":[\"fix it\"],\"next_action\":\"Continue: ship\"}",
+    "pypi-publish-workflow-for-releases and xai-grok-pager-render and hvs. and SG.",
+    "sort --key=2 and ?key=name and ?code=ECONNREFUSED and error code=E0308 and state=open&code=200",
+    "cookie: SameSite=Lax is missing, set the Cookie header, cookie=yes; Path=/",
+    '{"password": "is required"} and password: string and tokens: 120k used and --token limit and --secret NAME',
+    "PWD=/srv/app make and pwd = getcwd and pass = 1200 fail = 1000",
+    "redis://cache:6379/0 and mongodb://db:27017/app and http://[::1]:8080/x",
+    "basic understanding, Basic YWJjZGVmZ2hpamts, bearer: authentication-mechanism",
+    "MIIT and MII and --token $GH_TOKEN and --api-key=<key> and docker login -u me",
+    "build 20251103-1234567:AA and /c/Users and /mnt/c/data and src/-home-page/x",
 ]
 
 
@@ -117,7 +175,7 @@ class Leaks(unittest.TestCase):
                 self.assertGreaterEqual(s.count, 1)
 
     def test_every_rule_name_is_covered_by_a_leak(self):
-        covered = {name for name, _, _ in LEAKS} | {"home", "home_win"}
+        covered = {"home_slug"} | {name for name, _, _ in LEAKS} | {"home", "home_win"}
         self.assertEqual({r.name for r in RULES} - covered, set())
 
     def test_context_around_a_secret_survives(self):
@@ -190,6 +248,15 @@ class Homes(unittest.TestCase):
         self.assertEqual(s("C:\\\\Users\\\\Carol\\\\x"), "~/x")
         self.assertEqual(s("cd /Users/alice && ls /home/bob"), "cd ~ && ls ~")
         self.assertEqual(s.count, 6)
+
+    def test_homes_in_other_spellings(self):
+        for text, want in (("/mnt/c/Users/Alice/x", "~/x"), ("/c/Users/Alice/x", "~/x"), ("C:/Users/Alice/x", "~/x"),
+                           ("C:\\Users\\Alice Smith\\x", "~/x"), ("C:\\Users\\Jos\u00e9\\x", "~/x"), ("/var/home/alice/x", "~/x"),
+                           ("\\\\srv\\Users\\Alice\\x", "~/x"), ("C:\\Documents and Settings\\Alice\\x", "~/x"),
+                           ("/Users/jos\u00e9/x", "~/x"), ("~/.claude/projects/-Users-alice-code/x.jsonl", "~/.claude/projects/-~-code/x.jsonl")):
+            with self.subTest(text=text):
+                self.assertEqual(Scrubber()(text), want)
+                self.assertEqual(Scrubber()(want), want)
 
     def test_actual_home_becomes_tilde_wherever_it_lives(self):
         s = Scrubber(home="/data/teams/zed")

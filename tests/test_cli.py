@@ -14,6 +14,7 @@ from unittest import mock
 
 from hcp import adapters, cli, core, schema, tokens, validate
 from hcp.model import Event, Ref, Session, Signals
+from hcp.adapters import claude_code, codex  # noqa: F401  (adapters load on first use; the mocks need the attributes)
 from tests.fixtures import claude_code, cli_env, codex, run_cli, seed
 
 SECRETS = ("sk-ant-", "ghp_", "AKIA", "/Users/alice", "eyJhbGci")
@@ -53,7 +54,7 @@ class HelpAndUsage(SandboxCase):
 
     def test_version(self):
         r = self.hcp("--version")
-        self.assertEqual((r.returncode, text(r.stdout)), (0, "hcp 0.3.0\n"))
+        self.assertEqual((r.returncode, text(r.stdout)), (0, "hcp 0.4.0\n"))
 
     def test_bad_calls_exit_2_and_point_to_help(self):
         calls = [
@@ -405,7 +406,7 @@ class StoreFailure(SandboxCase):
             code, out, err = self.run_main("status", "--harness", "codex", "--json")
         self.assertEqual(code, 3, err)
         self.assertIn("store failed", err)
-        self.assertEqual(json.loads(out), {"sessions": []})
+        self.assertEqual(json.loads(out), {"sessions": [], "errors": ["codex: RuntimeError: boom"]})
 
     def test_status_keeps_its_normal_exit_code_when_other_stores_gave_rows(self):
         with mock.patch.object(adapters.codex, "discover", side_effect=RuntimeError("boom")):

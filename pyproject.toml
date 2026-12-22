@@ -30,6 +30,7 @@ Issues = "https://github.com/SZoloth/hcp/issues"
 
 [project.scripts]
 hcp = "hcp.cli:main"
+harness-continuity = "hcp.cli:main"   # so `uvx harness-continuity status` works without --from
 
 [tool.setuptools.dynamic]
 version = {attr = "hcp.__version__"}

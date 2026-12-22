@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://hcp.dev/schemas/checkpoint.v1.json",
+  "$id": "https://raw.githubusercontent.com/SZoloth/hcp/main/schemas/checkpoint.v1.json",
   "title": "hcp.checkpoint.v1",
   "description": "Portable checkpoint of one coding-agent session: what it was doing, where it stopped, and how much pressure it was under. Built from native stores with zero LLM tokens; fits in 500 tokens. Optional fields are omitted when empty.",
   "type": "object",

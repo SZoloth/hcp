@@ -112,8 +112,11 @@ def two_sessions(directory: str, *specs) -> dict:
     repo.mkdir(parents=True)
     now = time.time()
     for writer, sid, pct, limited, age in specs:
-        writer.write_session(root / "home", str(repo), session_id=sid, context_pct=pct, rate_limited=limited,
-                             mtime=now - age)
+        path = writer.write_session(root / "home", str(repo), session_id=sid, context_pct=pct, rate_limited=limited,
+                                    mtime=now - age)
+        if limited and writer is claude_code:   # these tests are about age, so the limit names no reset time
+            Path(path).write_bytes(Path(path).read_bytes().replace(b" \\u00b7 resets 5pm (UTC)", b"").replace(" · resets 5pm (UTC)".encode(), b""))
+            os.utime(path, (now - age, now - age))
     return {"repo": str(repo), "env": cli_env(root), "store": sandbox_env(root)}
 
 
