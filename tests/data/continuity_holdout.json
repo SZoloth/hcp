@@ -1,0 +1,1914 @@
+{
+ "schema": "hcp.continuity_eval.v1",
+ "about": "Held-out cases for bench/eval_continuity.py --cases, written by an agent that had not seen the extractor, its docs or the other blind cases. Same format as continuity_eval.json. Do not tune rules on this file.",
+ "cases": [
+  {
+   "id": "ho-cc-01-zephyr-ble-sleep",
+   "harness": "claude_code",
+   "note": "Firmware power work. One approach dropped in prose, one measured change kept, a build error fixed, one unresolved current spike.",
+   "turns": [
+    {
+     "user": "Our nRF52840 sensor board draws ~900uA while idle and the battery budget assumes 15uA. BLE has to stay connectable (1s advertising interval is fine). Can you get idle current down? Code is Zephyr 3.6, app in app/."
+    },
+    {
+     "assistant": "I'll check the Kconfig and which peripherals stay powered before touching the radio settings."
+    },
+    {
+     "cmd": "cat app/prj.conf",
+     "ok": true,
+     "output": "CONFIG_BT=y\nCONFIG_BT_PERIPHERAL=y\nCONFIG_LOG=y\nCONFIG_UART_CONSOLE=y\nCONFIG_SERIAL=y\nCONFIG_SPI=y"
+    },
+    {
+     "cmd": "rg -n 'k_msleep|k_timer_start' app/src",
+     "ok": true,
+     "output": "app/src/main.c:88:        k_msleep(10);\napp/src/sensor.c:31:    k_timer_start(&sample_timer, K_SECONDS(30), K_SECONDS(30));"
+    },
+    {
+     "assistant": "Two obvious drains:\n\n- `UART_CONSOLE` keeps the high-frequency clock alive (roughly 600uA on this chip)\n- `main.c` polls a flag every 10ms instead of waiting on a semaphore\n\nFixing both."
+    },
+    {
+     "edit": "app/prj.conf"
+    },
+    {
+     "edit": "app/src/main.c"
+    },
+    {
+     "cmd": "west build -b nrf52840dk/nrf52840 app",
+     "ok": false,
+     "output": "app/src/main.c:91:9: error: 'sample_ready' undeclared (first use in this function)\nninja: build stopped: subcommand failed."
+    },
+    {
+     "edit": "app/src/main.c"
+    },
+    {
+     "cmd": "west build -b nrf52840dk/nrf52840 app",
+     "ok": true,
+     "output": "[212/212] Linking C executable zephyr/zephyr.elf\nMemory region  Used Size  Region Size  %age Used\n FLASH:  168420 B  1 MB  16.06%"
+    },
+    {
+     "user": "flashed it, PPK says 74uA average. better but not there"
+    },
+    {
+     "assistant": "Good drop. What's left is probably the external flash, which never gets told to power down. Let me put the whole SoC into System OFF between samples and see how that looks."
+    },
+    {
+     "edit": "app/src/power.c"
+    },
+    {
+     "cmd": "west build -b nrf52840dk/nrf52840 app",
+     "ok": true,
+     "output": "[214/214] Linking C executable zephyr/zephyr.elf"
+    },
+    {
+     "user": "1.2uA but the phone can't find it anymore"
+    },
+    {
+     "assistant": "Right, that's inherent: System OFF kills the radio, so nothing advertises until a GPIO wakes the chip. It can't meet the connectable requirement. I've taken power.c back out and I'm sending the MX25R flash its deep power-down command after each write instead."
+    },
+    {
+     "edit": "app/src/storage.c"
+    },
+    {
+     "cmd": "west build -b nrf52840dk/nrf52840 app",
+     "ok": true,
+     "output": "[212/212] Linking C executable zephyr/zephyr.elf"
+    },
+    {
+     "user": "19uA average. there's still a 3mA bump every ~8 seconds though, any idea?"
+    },
+    {
+     "assistant": "Not yet. It doesn't line up with advertising (1s) or sampling (30s). Eight seconds smells like the LF clock calibration on the RC oscillator, but I haven't confirmed that the board even uses RC rather than the crystal. I'll look at CONFIG_CLOCK_CONTROL_NRF_K32SRC in the generated .config to find out which source is selected."
+    }
+   ],
+   "dirty": [
+    "app/prj.conf",
+    "app/src/main.c",
+    "app/src/power.c",
+    "app/src/storage.c"
+   ],
+   "expect": {
+    "goal": [
+     "idle",
+     "current"
+    ],
+    "dead_ends": [
+     [
+      "System OFF",
+      "radio"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "calibration",
+      "oscillator"
+     ]
+    ],
+    "next_action": [
+     "K32SRC"
+    ],
+    "forbid": [
+     [
+      "sample_ready"
+     ],
+     [
+      "UART_CONSOLE"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cc-02-eks-node-upgrade",
+   "harness": "claude_code",
+   "note": "Terraform upgrade. User vetoes a rebuild, a plan fails on state lock and later works, one PDB check is pending.",
+   "turns": [
+    {
+     "user": "Upgrade the staging EKS cluster from 1.29 to 1.31 through terraform (infra/eks). No workload downtime, and prod must not show up in any plan."
+    },
+    {
+     "cmd": "aws eks describe-cluster --name staging --query cluster.version",
+     "ok": true,
+     "output": "\"1.29\""
+    },
+    {
+     "cmd": "terraform -chdir=infra/eks plan -var-file=staging.tfvars",
+     "ok": false,
+     "output": "Error: Error acquiring the state lock\n\nLock Info:\n  ID:        5b1d0c1e-22f9\n  Operation: OperationTypeApply\n  Who:       ci@runner-14\n  Created:   2026-01-02 17:40:11"
+    },
+    {
+     "assistant": "There's a lock held by a CI runner from three days ago. Checking whether that job is alive before I touch the lock."
+    },
+    {
+     "cmd": "gh run list --workflow infra.yml --limit 3",
+     "ok": true,
+     "output": "completed  cancelled  infra  main  push  3d ago\ncompleted  success    infra  main  push  5d ago"
+    },
+    {
+     "user": "yeah that run got cancelled, go ahead and unlock"
+    },
+    {
+     "cmd": "terraform -chdir=infra/eks force-unlock -force 5b1d0c1e-22f9",
+     "ok": true,
+     "output": "Terraform state has been successfully unlocked!"
+    },
+    {
+     "assistant": "EKS only moves one minor version at a time, so this is 1.29 -> 1.30 -> 1.31. For the nodes the simplest option would be to stand up a second cluster on 1.31 and shift DNS over."
+    },
+    {
+     "user": "no second cluster. the VPC has no spare address space and finance will yell. roll the node groups in place"
+    },
+    {
+     "assistant": "Understood, in-place it is: control plane first, then managed node groups with max_unavailable = 1."
+    },
+    {
+     "edit": "infra/eks/cluster.tf"
+    },
+    {
+     "edit": "infra/eks/staging.tfvars"
+    },
+    {
+     "cmd": "terraform -chdir=infra/eks plan -var-file=staging.tfvars -out=s130.plan",
+     "ok": true,
+     "output": "Plan: 0 to add, 3 to change, 0 to destroy."
+    },
+    {
+     "cmd": "terraform -chdir=infra/eks apply s130.plan",
+     "ok": true,
+     "output": "Apply complete! Resources: 0 added, 3 changed, 0 destroyed."
+    },
+    {
+     "cmd": "kubectl get nodes",
+     "ok": true,
+     "output": "NAME         STATUS   ROLES    AGE   VERSION\nip-10-2-1-8  Ready    <none>   9m    v1.30.4\nip-10-2-3-5  Ready    <none>   5m    v1.30.4"
+    },
+    {
+     "assistant": "## Status\n\nStaging is on 1.30, control plane and both node groups. Prod is untouched.\n\n## Before the 1.31 hop\n\n- [ ] `payments-api` has a PodDisruptionBudget with minAvailable equal to its replica count. I still need to verify it won't block the drain; on the 1.30 hop those pods happened to sit on the last node.\n- [x] No removed APIs in use (pluto is clean)\n\n## Next\n\nBump `cluster_version` to 1.31 in staging.tfvars and plan again once the disruption budget is sorted."
+    }
+   ],
+   "dirty": [
+    "infra/eks/cluster.tf",
+    "infra/eks/staging.tfvars"
+   ],
+   "expect": {
+    "goal": [
+     "eks",
+     "1.31"
+    ],
+    "dead_ends": [
+     [
+      "second cluster",
+      "address space"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "payments-api",
+      "drain"
+     ]
+    ],
+    "next_action": [
+     "cluster_version",
+     "1.31"
+    ],
+    "forbid": [
+     [
+      "state lock"
+     ],
+     [
+      "removed APIs"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cc-03-swift-widget-timeline",
+   "harness": "claude_code",
+   "note": "iOS widget goes stale. A documentation quote and a ruled-out theory must not be flagged; a simulator test still fails.",
+   "turns": [
+    {
+     "user": "the home screen widget shows yesterday's step count until you open the app. should refresh on its own at least every half hour. WidgetKit, iOS 17+"
+    },
+    {
+     "pad": 60000
+    },
+    {
+     "assistant": "The provider builds a timeline with one entry and policy `.never`, so WidgetKit has no reason to come back. I'll return entries through the next midnight and ask for a reload after 30 minutes."
+    },
+    {
+     "edit": "StepWidget/Provider.swift"
+    },
+    {
+     "cmd": "xcodebuild build -scheme StepWidgetExtension -destination 'generic/platform=iOS Simulator' -quiet",
+     "ok": true,
+     "output": ""
+    },
+    {
+     "user": "built to my phone. still stale. could it be the app group? the widget may not be able to read the shared defaults at all"
+    },
+    {
+     "cmd": "plutil -p StepWidget/StepWidget.entitlements",
+     "ok": true,
+     "output": "{\n  \"com.apple.security.application-groups\" => [\n    0 => \"group.com.example.steps\"\n  ]\n}"
+    },
+    {
+     "cmd": "plutil -p App/App.entitlements",
+     "ok": true,
+     "output": "{\n  \"com.apple.developer.healthkit\" => 1\n  \"com.apple.security.application-groups\" => [\n    0 => \"group.com.example.steps\"\n  ]\n}"
+    },
+    {
+     "assistant": "It isn't the app group. Both targets carry the same identifier, and the widget does render yesterday's number, so it's reading the container fine.\n\nApple's docs do say: \"If the user's device is locked, the system may not be able to access HealthKit data.\" That applies to queries, though, and we only read the cached value.\n\nThe real gap: only the foreground app ever writes that cache. I'm adding an HKObserverQuery with background delivery so new samples update the cache and then reload the timeline."
+    },
+    {
+     "edit": "App/HealthStore.swift"
+    },
+    {
+     "edit": "App/AppDelegate.swift"
+    },
+    {
+     "cmd": "xcodebuild test -scheme StepsTests -destination 'platform=iOS Simulator,name=iPhone 15'",
+     "ok": false,
+     "output": "Test Case '-[StepsTests.HealthStoreTests testBackgroundDeliveryWritesCache]' failed (10.021 seconds).\nHealthStoreTests.swift:57: error: Asynchronous wait failed: Exceeded timeout of 10 seconds, with unfulfilled expectations: \"cache written\".\n** TEST FAILED **"
+    },
+    {
+     "assistant": "The simulator never fires the observer because the mock store doesn't call the update handler. The test double needs to invoke it by hand; I'll extend MockHealthStore with a `fireUpdate()` and call that in testBackgroundDeliveryWritesCache."
+    }
+   ],
+   "dirty": [
+    "StepWidget/Provider.swift",
+    "App/HealthStore.swift",
+    "App/AppDelegate.swift"
+   ],
+   "expect": {
+    "goal": [
+     "widget",
+     "half hour"
+    ],
+    "dead_ends": [
+     [
+      "HealthStoreTests",
+      "timeout"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "MockHealthStore"
+    ],
+    "forbid": [
+     [
+      "app group"
+     ],
+     [
+      "device is locked"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cc-04-rails-search-index",
+   "harness": "claude_code",
+   "note": "Slow Postgres search. Structured summary with two rejected approaches, one open question about write load, a resolved migration failure.",
+   "turns": [
+    {
+     "user": "Customer search (/admin/customers?q=) takes 6-9s in production, 4M rows. Needs to be under 300ms. Substring match has to keep working, support searches by the tail end of phone numbers."
+    },
+    {
+     "assistant": "Pulling the query first."
+    },
+    {
+     "cmd": "rg -n 'ILIKE' app/models",
+     "ok": true,
+     "output": "app/models/customer.rb:52:    where(\"name ILIKE :q OR email ILIKE :q OR phone ILIKE :q\", q: \"%#{term}%\")"
+    },
+    {
+     "cmd": "psql $REPLICA -c \"explain analyze select * from customers where phone ilike '%4471%'\"",
+     "ok": true,
+     "output": "Seq Scan on customers  (cost=0.00..214881.00 rows=400 width=312) (actual time=12.1..6120.4 rows=388 loops=1)"
+    },
+    {
+     "edit": "db/migrate/20260105101500_add_customer_search_indexes.rb"
+    },
+    {
+     "cmd": "bin/rails db:migrate",
+     "ok": false,
+     "output": "PG::ActiveSqlTransaction: ERROR:  CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
+    },
+    {
+     "edit": "db/migrate/20260105101500_add_customer_search_indexes.rb"
+    },
+    {
+     "cmd": "bin/rails db:migrate",
+     "ok": true,
+     "output": "== 20260105101500 AddCustomerSearchIndexes: migrated (14.2201s)"
+    },
+    {
+     "pad": 30000
+    },
+    {
+     "user": "before we ship this, write down what you looked at so I can put it in the PR"
+    },
+    {
+     "assistant": "Here's the write-up.\n\n### What I looked at\n\n| Approach | Result |\n|---|---|\n| btree on lower(phone) | no use for `%term%`, planner stays on Seq Scan |\n| tsvector full-text column | matches whole tokens only, so phone tails return nothing |\n| pg_trgm GIN on name, email, phone | 40-120ms on the replica copy |\n\n### Decision\n\nTrigram GIN, one index per column, combined through BitmapOr.\n\n### Unknowns\n\n- How much the three GIN indexes slow the nightly CRM import (~300k upserts). Not measured.\n\n### To do\n\nBenchmark the CRM import against a staging restore with the indexes in place."
+    },
+    {
+     "user": "nice"
+    }
+   ],
+   "dirty": [
+    "db/migrate/20260105101500_add_customer_search_indexes.rb"
+   ],
+   "expect": {
+    "goal": [
+     "customer search",
+     "300ms"
+    ],
+    "dead_ends": [
+     [
+      "btree",
+      "Seq Scan"
+     ],
+     [
+      "tsvector",
+      "phone tails"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "GIN",
+      "import"
+     ]
+    ],
+    "next_action": [
+     "CRM import",
+     "staging"
+    ],
+    "forbid": [
+     [
+      "CONCURRENTLY"
+     ],
+     [
+      "40-120ms"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cx-01-go-grpc-goroutine-leak",
+   "harness": "codex",
+   "note": "Leak hunt in a Go service. One theory disproved by profile, one fix backed out for breaking clients, a soak test still to run.",
+   "turns": [
+    {
+     "user": "relay service memory climbs ~200MB/hour until k8s kills it. pprof endpoint is on :6060. find the leak & fix"
+    },
+    {
+     "cmd": "go tool pprof -top http://localhost:6060/debug/pprof/goroutine",
+     "ok": true,
+     "output": "Showing nodes accounting for 48211, 99.8% of 48307 total\n     48102 99.58%  runtime.gopark\n         0     0%  github.com/acme/relay/stream.(*Hub).pump"
+    },
+    {
+     "assistant": "48k goroutines parked in `Hub.pump`. My first guess was the zap logger's buffered writer, since it showed up in the heap profile, but its share is flat at 12MB across three samples. Not the logger."
+    },
+    {
+     "cmd": "sed -n '60,120p' stream/hub.go",
+     "ok": true,
+     "output": "func (h *Hub) pump(sub *subscriber) {\n\tfor msg := range sub.ch {\n\t\tif err := sub.stream.Send(msg); err != nil {\n\t\t\treturn\n\t\t}\n\t}\n}"
+    },
+    {
+     "assistant": "`pump` only exits when the channel closes or Send errors. A client that vanishes without a RST keeps both from happening. Setting server keepalive to `MaxConnectionAge: 5m` would force the issue."
+    },
+    {
+     "edit": "cmd/relay/main.go"
+    },
+    {
+     "cmd": "go test ./...",
+     "ok": true,
+     "output": "ok  \tgithub.com/acme/relay/stream\t1.204s\nok  \tgithub.com/acme/relay/cmd/relay\t0.311s"
+    },
+    {
+     "user": "deployed that to canary, mobile clients are reconnecting constantly and dropping messages in the gap"
+    },
+    {
+     "assistant": "MaxConnectionAge is gone again. It ends healthy streams too, and the mobile client doesn't resume from an offset, so every cycle loses messages.\n\nInstead: `pump` selects on `stream.Context().Done()`, and keepalive pings (30s, 10s timeout) detect dead peers without touching live ones."
+    },
+    {
+     "edit": "cmd/relay/main.go"
+    },
+    {
+     "edit": "stream/hub.go"
+    },
+    {
+     "cmd": "go vet ./...",
+     "ok": false,
+     "output": "stream/hub.go:71:3: unreachable code"
+    },
+    {
+     "edit": "stream/hub.go"
+    },
+    {
+     "cmd": "go vet ./... && go test -race ./...",
+     "ok": true,
+     "output": "ok  \tgithub.com/acme/relay/stream\t2.871s\nok  \tgithub.com/acme/relay/cmd/relay\t0.420s"
+    },
+    {
+     "assistant": "Vet and race tests pass. Unit tests can't show the leak is gone, so this still needs a soak: run `loadgen --kill-clients` against canary for an hour and watch go_goroutines."
+    }
+   ],
+   "dirty": [
+    "cmd/relay/main.go",
+    "stream/hub.go"
+   ],
+   "expect": {
+    "goal": [
+     "memory",
+     "leak"
+    ],
+    "dead_ends": [
+     [
+      "MaxConnectionAge",
+      "messages"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "loadgen",
+     "goroutines"
+    ],
+    "forbid": [
+     [
+      "logger"
+     ],
+     [
+      "unreachable code"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cx-02-cpp-windows-cross-build",
+   "harness": "codex",
+   "note": "Cross compiling with mingw. A failing link remains; an earlier toolchain was abandoned by the user; a package error was fixed through another command.",
+   "turns": [
+    {
+     "user": "Produce a Windows x64 build of `tilecut` from our Linux CI. Currently someone builds it by hand in Visual Studio. Deps: libpng, zlib, fmt."
+    },
+    {
+     "cmd": "cat CMakeLists.txt",
+     "ok": true,
+     "output": "cmake_minimum_required(VERSION 3.20)\nproject(tilecut CXX)\nset(CMAKE_CXX_STANDARD 20)\nfind_package(PNG REQUIRED)\nfind_package(fmt REQUIRED)"
+    },
+    {
+     "assistant": "Two options: clang-cl with the MSVC headers fetched by xwin, or mingw-w64. I'd lean to clang-cl because the ABI matches your current builds."
+    },
+    {
+     "user": "xwin means accepting the MS license in CI, legal said no last year. mingw please"
+    },
+    {
+     "cmd": "apt-get install -y mingw-w64-libpng",
+     "ok": false,
+     "output": "E: Unable to locate package mingw-w64-libpng"
+    },
+    {
+     "assistant": "Debian doesn't package libpng for mingw. vcpkg has an x64-mingw-static triplet that covers all three deps."
+    },
+    {
+     "edit": "vcpkg.json"
+    },
+    {
+     "edit": "cmake/mingw-toolchain.cmake"
+    },
+    {
+     "cmd": "vcpkg install --triplet x64-mingw-static",
+     "ok": true,
+     "output": "Total install time: 3.1 min\nlibpng:x64-mingw-static, zlib:x64-mingw-static, fmt:x64-mingw-static installed"
+    },
+    {
+     "cmd": "cmake -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-toolchain.cmake",
+     "ok": true,
+     "output": "-- Found PNG: libpng16.a (found version \"1.6.43\")\n-- Configuring done"
+    },
+    {
+     "cmd": "cmake --build build-win",
+     "ok": false,
+     "output": "[ 40%] Building CXX object src/mmap_file.cpp.obj\nsrc/mmap_file.cpp:4:10: fatal error: sys/mman.h: No such file or directory"
+    },
+    {
+     "edit": "src/mmap_file.cpp"
+    },
+    {
+     "edit": "src/mmap_file_win.cpp"
+    },
+    {
+     "cmd": "cmake --build build-win",
+     "ok": false,
+     "output": "[ 95%] Linking CXX executable tilecut.exe\nld: src/worker.cpp.obj: undefined reference to `__imp_WSAStartup'\ncollect2: error: ld returned 1 exit status"
+    },
+    {
+     "assistant": "mmap is ported via CreateFileMapping. The link now stops on Winsock: worker.cpp uses sockets for progress reporting. Adding ws2_32 to target_link_libraries under if(WIN32) should clear it."
+    }
+   ],
+   "dirty": [
+    "vcpkg.json",
+    "cmake/mingw-toolchain.cmake",
+    "src/mmap_file.cpp",
+    "src/mmap_file_win.cpp"
+   ],
+   "expect": {
+    "goal": [
+     "windows",
+     "tilecut"
+    ],
+    "dead_ends": [
+     [
+      "xwin",
+      "license"
+     ],
+     [
+      "cmake --build",
+      "WSAStartup"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "ws2_32"
+    ],
+    "forbid": [
+     [
+      "mman.h"
+     ],
+     [
+      "Unable to locate package"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cx-03-airflow-dbt-late-events",
+   "harness": "codex",
+   "note": "Data pipeline. Prose rejection on cost, two open doubts in different wording, tests fixed.",
+   "turns": [
+    {
+     "user": "Daily revenue in the mart is 1-3% lower than what Stripe reports, and it's worst for the most recent 2 days. dbt models in analytics/, orchestrated from Airflow. Finance closes the month on Friday."
+    },
+    {
+     "cmd": "sed -n '1,40p' analytics/models/marts/fct_revenue.sql",
+     "ok": true,
+     "output": "{{ config(materialized='incremental', unique_key='charge_id') }}\nselect ...\n{% if is_incremental() %}\nwhere created_at > (select max(created_at) from {{ this }})\n{% endif %}"
+    },
+    {
+     "cmd": "bq query --use_legacy_sql=false 'select count(*) from raw.charges where _loaded_at > timestamp_add(created_at, interval 6 hour)'",
+     "ok": true,
+     "output": "+-------+\n|  f0_  |\n+-------+\n| 41873 |\n+-------+"
+    },
+    {
+     "assistant": "Found it. The incremental filter keys on `created_at`, and ~42k charges landed more than six hours after creation. Anything that arrives after a newer row has been processed is skipped for good."
+    },
+    {
+     "user": "just run it full-refresh every night then?"
+    },
+    {
+     "assistant": "I priced that: a full refresh scans 11TB per run, about $70 a night, and pushes the DAG past the 7am finance deadline. Not worth it. A 3-day lookback on `_loaded_at` with merge catches the same rows for pennies."
+    },
+    {
+     "edit": "analytics/models/marts/fct_revenue.sql"
+    },
+    {
+     "cmd": "dbt build --select fct_revenue",
+     "ok": false,
+     "output": "Failure in test unique_fct_revenue_charge_id (models/marts/schema.yml)\n  Got 212 results, configured to fail if != 0"
+    },
+    {
+     "assistant": "Dupes come from refunds: Stripe re-emits the charge with a new status, and both versions are inside the window. Deduping on latest `_loaded_at`."
+    },
+    {
+     "edit": "analytics/models/marts/fct_revenue.sql"
+    },
+    {
+     "cmd": "dbt build --select fct_revenue",
+     "ok": true,
+     "output": "Completed successfully\nDone. PASS=6 WARN=0 ERROR=0 SKIP=0 TOTAL=6"
+    },
+    {
+     "cmd": "python scripts/compare_stripe.py --days 14",
+     "ok": true,
+     "output": "2025-12-22..2026-01-04  mart=1,204,331.20  stripe=1,204,892.75  diff=0.05%"
+    },
+    {
+     "assistant": "Down from 1-3% to 0.05%.\n\nTwo things I'm not sure about:\n1. The remaining $561 might be currency rounding on JPY charges (zero-decimal), I haven't traced it.\n2. Someone needs to confirm with finance whether disputed charges count as revenue. The mart includes them, the Stripe report does not.\n\nAfter that: backfill December with `dbt run --select fct_revenue --vars '{lookback_days: 45}'`."
+    }
+   ],
+   "dirty": [
+    "analytics/models/marts/fct_revenue.sql"
+   ],
+   "expect": {
+    "goal": [
+     "revenue",
+     "stripe"
+    ],
+    "dead_ends": [
+     [
+      "full refresh",
+      "11TB"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "JPY",
+      "rounding"
+     ],
+     [
+      "disputed",
+      "finance"
+     ]
+    ],
+    "next_action": [
+     "backfill",
+     "december"
+    ],
+    "forbid": [
+     [
+      "unique_fct_revenue"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cx-04-liveview-presence-flicker",
+   "harness": "codex",
+   "note": "Elixir session, chatty user, short agent replies. One dropped approach, hypothetical advice as a trap, session ends on success with a small next step.",
+   "turns": [
+    {
+     "user": "user avatars in the doc editor flicker (vanish and come back) every time somebody switches tabs. phoenix liveview 1.0"
+    },
+    {
+     "assistant": "Reproducing with two browsers first."
+    },
+    {
+     "cmd": "rg -n 'presence_diff' lib",
+     "ok": true,
+     "output": "lib/pad_web/live/doc_live.ex:64:  def handle_info(%{event: \"presence_diff\", payload: diff}, socket) do"
+    },
+    {
+     "cmd": "sed -n '60,90p' lib/pad_web/live/doc_live.ex",
+     "ok": true,
+     "output": "  def handle_info(%{event: \"presence_diff\", payload: diff}, socket) do\n    {:noreply, socket |> remove(diff.leaves) |> add(diff.joins)}\n  end"
+    },
+    {
+     "assistant": "Presence.update emits a leave and a join for the same user in one diff. The handler removes first, then adds, so there's a frame with no avatar."
+    },
+    {
+     "user": "so debounce it?"
+    },
+    {
+     "edit": "lib/pad_web/live/doc_live.ex"
+    },
+    {
+     "assistant": "Debounced the diff by 250ms with Process.send_after."
+    },
+    {
+     "user": "meh. now when someone actually leaves, their cursor hangs around and it feels laggy"
+    },
+    {
+     "assistant": "Agreed, the debounce trades one glitch for another. Removed. Applying the diff as one step instead: drop only the leaves whose key isn't in joins, and update metas in place."
+    },
+    {
+     "edit": "lib/pad_web/live/doc_live.ex"
+    },
+    {
+     "edit": "test/pad_web/live/doc_live_test.exs"
+    },
+    {
+     "cmd": "mix test test/pad_web/live/doc_live_test.exs",
+     "ok": false,
+     "output": "  1) test avatar stays mounted on meta update (PadWeb.DocLiveTest)\n     ** (KeyError) key :metas not found in: %{phx_ref: \"F5\"}\n1 test, 1 failure"
+    },
+    {
+     "edit": "lib/pad_web/live/doc_live.ex"
+    },
+    {
+     "cmd": "mix test test/pad_web/live",
+     "ok": true,
+     "output": "..............\nFinished in 0.9 seconds\n14 tests, 0 failures"
+    },
+    {
+     "user": "flicker's gone. would this survive multiple nodes?"
+    },
+    {
+     "assistant": "Yes. Presence is a CRDT over PubSub, so each node ends up with the same set. If you ever moved to a Redis adapter without node names set, you'd see ghosts, but you're on the default PG2 one.\n\nRemaining: the same remove-then-add code is copied into board_live.ex. I'll move the fixed version into a shared PresenceHelpers module and use it in both."
+    }
+   ],
+   "dirty": [
+    "lib/pad_web/live/doc_live.ex",
+    "test/pad_web/live/doc_live_test.exs"
+   ],
+   "expect": {
+    "goal": [
+     "avatars",
+     "flicker"
+    ],
+    "dead_ends": [
+     [
+      "debounce"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "PresenceHelpers"
+    ],
+    "forbid": [
+     [
+      "KeyError"
+     ],
+     [
+      "Redis"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-ge-01-compose-list-jank",
+   "harness": "gemini",
+   "note": "Android Compose jank. A dropped optimisation, a successful experiment as a trap, and one untested device concern.",
+   "turns": [
+    {
+     "user": "Scrolling the transaction list on a Pixel 4a drops frames badly. Compose, app/src/main/java/com/example/ledger/ui. Target is p95 frame time under 16ms, currently 41ms by Macrobenchmark."
+    },
+    {
+     "assistant": "I will start by examining the list composable and how its state is hoisted."
+    },
+    {
+     "cmd": "rg -n 'LazyColumn|items\\(' app/src/main/java/com/example/ledger/ui",
+     "ok": true,
+     "output": "TransactionList.kt:38:    LazyColumn(state = listState) {\nTransactionList.kt:41:        items(transactions) { tx ->"
+    },
+    {
+     "assistant": "Okay, I see several problems:\n\n1.  **No keys.** `items(transactions)` has no `key`, so an insert at the top recomposes everything.\n2.  **Unstable parameter.** `Transaction` contains a `java.util.Date`, which the compiler treats as unstable.\n3.  **Formatting in composition.** `NumberFormat.getCurrencyInstance()` is created per row."
+    },
+    {
+     "edit": "app/src/main/java/com/example/ledger/ui/TransactionList.kt"
+    },
+    {
+     "edit": "app/src/main/java/com/example/ledger/model/Transaction.kt"
+    },
+    {
+     "cmd": "./gradlew :app:compileDebugKotlin",
+     "ok": false,
+     "output": "e: TransactionMapper.kt:27:18 Type mismatch: inferred type is Date but Instant was expected"
+    },
+    {
+     "edit": "app/src/main/java/com/example/ledger/data/TransactionMapper.kt"
+    },
+    {
+     "cmd": "./gradlew :macrobenchmark:connectedCheck",
+     "ok": true,
+     "output": "scrollTransactions  frameDurationCpuMs  P50 7.9, P90 15.2, P95 22.4"
+    },
+    {
+     "assistant": "P95 went from 41ms to 22.4ms. I'll now experiment with rendering each row in its own `graphicsLayer` with an offscreen compositing strategy."
+    },
+    {
+     "edit": "app/src/main/java/com/example/ledger/ui/TransactionRow.kt"
+    },
+    {
+     "cmd": "./gradlew :macrobenchmark:connectedCheck",
+     "ok": true,
+     "output": "scrollTransactions  frameDurationCpuMs  P50 9.6, P90 21.0, P95 29.8"
+    },
+    {
+     "assistant": "That made it worse: 29.8ms at P95. Every row now allocates its own GPU texture, and the 4a doesn't have the bandwidth. I've undone the graphicsLayer change.\n\nI also experimented with a baseline profile, and this one helped: P95 is 14.1ms with it installed, so it stays."
+    },
+    {
+     "edit": "app/src/main/baseline-prof.txt"
+    },
+    {
+     "cmd": "./gradlew :macrobenchmark:connectedCheck",
+     "ok": true,
+     "output": "scrollTransactions  frameDurationCpuMs  P50 6.8, P90 12.0, P95 14.1"
+    },
+    {
+     "user": "great. anything else before I open the PR?"
+    },
+    {
+     "assistant": "One caveat: I have only measured with the light theme. Dark theme draws an extra elevation overlay per card and may push us back above 16ms. That should be measured prior to merging. I'll run the benchmark with dark mode forced via `adb shell cmd uimode night yes`."
+    }
+   ],
+   "dirty": [
+    "app/src/main/java/com/example/ledger/ui/TransactionList.kt",
+    "app/src/main/java/com/example/ledger/model/Transaction.kt",
+    "app/src/main/java/com/example/ledger/data/TransactionMapper.kt",
+    "app/src/main/java/com/example/ledger/ui/TransactionRow.kt",
+    "app/src/main/baseline-prof.txt"
+   ],
+   "expect": {
+    "goal": [
+     "transaction list",
+     "frame"
+    ],
+    "dead_ends": [
+     [
+      "graphicsLayer",
+      "texture"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "dark theme",
+      "16ms"
+     ]
+    ],
+    "next_action": [
+     "uimode"
+    ],
+    "forbid": [
+     [
+      "baseline profile"
+     ],
+     [
+      "Type mismatch"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-ge-02-pytorch-nan-loss",
+   "harness": "gemini",
+   "note": "Training diverges. Several hypotheses tested one after another; two dead, one ruled out by data, one current lead.",
+   "turns": [
+    {
+     "user": "Loss goes NaN around step 3200 every run when I train the segmentation model with AMP on the A100s. Full precision is fine but 2x slower. train.py + configs/seg_b4.yaml"
+    },
+    {
+     "cmd": "rg -n 'autocast|GradScaler|clip_grad' train.py",
+     "ok": true,
+     "output": "112:    with torch.autocast('cuda', dtype=torch.float16):\n120:    scaler.scale(loss).backward()\n121:    clip_grad_norm_(model.parameters(), 1.0)\n122:    scaler.step(optimizer)"
+    },
+    {
+     "assistant": "There is a real bug on line 121: gradients are clipped while still scaled. `scaler.unscale_(optimizer)` has to come first. Let me fix this and rerun to step 4000."
+    },
+    {
+     "edit": "train.py"
+    },
+    {
+     "cmd": "python train.py --config configs/seg_b4.yaml --max-steps 4000",
+     "ok": false,
+     "output": "step 3100 loss 0.412 scale 65536\nstep 3200 loss 0.409 scale 65536\nstep 3214 loss nan scale 32768\nRuntimeError: non-finite loss at step 3214, aborting"
+    },
+    {
+     "assistant": "Correct fix, but not the cause; NaN arrives at the same place. The consistent step number hints at a specific sample. I'll dump the batch at 3214."
+    },
+    {
+     "cmd": "python tools/dump_batch.py --step 3214",
+     "ok": true,
+     "output": "batch 3214: images finite=True min=-2.11 max=2.64; masks classes=[0,1,2,3,255]; void fraction=1.00 for item 5"
+    },
+    {
+     "user": "is the image corrupted maybe"
+    },
+    {
+     "assistant": "No, the image is clean: values are finite and in the normal range. The mask is the interesting part. Item 5 is 100% void (255), so Dice loss divides zero by zero for it. In fp32 the epsilon of 1e-8 saves us; in fp16 1e-8 underflows to 0."
+    },
+    {
+     "assistant": "Simplest possible repair is raising eps to 1e-4 in losses/dice.py."
+    },
+    {
+     "edit": "losses/dice.py"
+    },
+    {
+     "cmd": "python train.py --config configs/seg_b4.yaml --max-steps 6000",
+     "ok": true,
+     "output": "step 6000 loss 0.371 scale 131072"
+    },
+    {
+     "cmd": "python eval.py --ckpt out/last.pt",
+     "ok": true,
+     "output": "mIoU 0.702 (baseline fp32 0.741)"
+    },
+    {
+     "assistant": "No NaN, but mIoU fell four points against the fp32 baseline. With eps at 1e-4 the loss is biased for small objects, so that isn't an acceptable trade and I've put eps back to 1e-8.\n\nBetter: compute Dice outside autocast in float32 and mask out items that have no valid pixels.\n\n**Next step:** wrap the dice term in `torch.autocast('cuda', enabled=False)`, retrain to 6000 and compare mIoU with 0.741."
+    },
+    {
+     "edit": "losses/dice.py"
+    }
+   ],
+   "dirty": [
+    "train.py",
+    "losses/dice.py"
+   ],
+   "expect": {
+    "goal": [
+     "nan",
+     "amp"
+    ],
+    "dead_ends": [
+     [
+      "eps",
+      "1e-4"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "autocast",
+     "mIoU"
+    ],
+    "forbid": [
+     [
+      "corrupted"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-ge-03-nginx-bluegreen-deploy",
+   "harness": "gemini",
+   "note": "Ops scripting in bash. The user vetoes a tool, a command keeps failing on permissions, and the session waits on another team.",
+   "turns": [
+    {
+     "user": "write a blue/green deploy script for the two app instances behind nginx on web-01. zero dropped requests. it's a plain Debian box, systemd units app@blue and app@green"
+    },
+    {
+     "assistant": "Here is my plan:\n\n*   Start the idle colour and poll `/healthz`\n*   Rewrite the upstream include and reload nginx\n*   Drain, then stop the old colour\n\nI could use Traefik here, since it handles weighted switching natively and would save us most of the scripting."
+    },
+    {
+     "user": "not Traefik, nobody here knows it and nginx has to stay for the legacy vhosts. bash is fine"
+    },
+    {
+     "edit": "ops/deploy.sh"
+    },
+    {
+     "edit": "ops/upstream.conf.tmpl"
+    },
+    {
+     "cmd": "shellcheck ops/deploy.sh",
+     "ok": false,
+     "output": "In ops/deploy.sh line 34:\n  kill -0 $pid\n          ^--^ SC2086 (info): Double quote to prevent globbing and word splitting."
+    },
+    {
+     "edit": "ops/deploy.sh"
+    },
+    {
+     "cmd": "shellcheck ops/deploy.sh",
+     "ok": true,
+     "output": ""
+    },
+    {
+     "cmd": "scp ops/deploy.sh deploy@web-01:/opt/app/bin/",
+     "ok": true,
+     "output": "deploy.sh 100% 2214 1.1MB/s 00:00"
+    },
+    {
+     "cmd": "ssh deploy@web-01 /opt/app/bin/deploy.sh --colour green",
+     "ok": false,
+     "output": "[deploy] green healthy after 4s\n[deploy] switching upstream\nnginx: [emerg] open() \"/etc/nginx/ssl/legacy.key\" failed (13: Permission denied)\nnginx: configuration file /etc/nginx/nginx.conf test failed"
+    },
+    {
+     "assistant": "Green came up fine, but the `nginx -t` check runs as `deploy`, who can't read the legacy TLS key. Traffic is still on blue, nothing was dropped."
+    },
+    {
+     "user": "sudo is locked down on that box, only the platform team can edit sudoers. I'll ask them"
+    },
+    {
+     "assistant": "Thanks. The rule we need is:\n\n```\ndeploy ALL=(root) NOPASSWD: /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx\n```\n\nUntil that lands we're blocked on the platform team; the script already calls `sudo -n` for both commands.\n\nWhen the sudoers entry exists, re-run deploy.sh --colour green and keep `hey -z 60s` going against the vhost during the switch to prove no requests drop."
+    }
+   ],
+   "dirty": [
+    "ops/deploy.sh",
+    "ops/upstream.conf.tmpl"
+   ],
+   "expect": {
+    "goal": [
+     "blue/green",
+     "nginx"
+    ],
+    "dead_ends": [
+     [
+      "traefik",
+      "legacy vhosts"
+     ],
+     [
+      "deploy.sh",
+      "Permission denied"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "platform team",
+      "blocked"
+     ]
+    ],
+    "next_action": [
+     "deploy.sh",
+     "green"
+    ],
+    "forbid": [
+     [
+      "SC2086"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-ge-04-spring-kafka-rebalance",
+   "harness": "gemini",
+   "note": "Java Kafka consumer that reprocesses messages. Long headed reply with open questions, one failed attempt in a list, tests fixed.",
+   "turns": [
+    {
+     "user": "Orders are being processed twice whenever we scale the consumer deployment. Spring Boot 3.3, spring-kafka. Figure out why, and stop it. Exactly-once would be nice but at minimum no double charges."
+    },
+    {
+     "pad": 45000
+    },
+    {
+     "cmd": "rg -n 'enable-auto-commit|max-poll|ack-mode' src/main/resources",
+     "ok": true,
+     "output": "application.yml:31:      enable-auto-commit: true\napplication.yml:33:      max-poll-records: 500"
+    },
+    {
+     "assistant": "Auto-commit runs every 5 seconds regardless of what has been processed. During a rebalance, partitions move before the last batch is committed, and the new owner replays up to 500 orders."
+    },
+    {
+     "edit": "src/main/resources/application.yml"
+    },
+    {
+     "edit": "src/main/java/com/example/orders/OrderListener.java"
+    },
+    {
+     "cmd": "./mvnw -q test -Dtest=OrderListenerIT",
+     "ok": false,
+     "output": "[ERROR] OrderListenerIT.noDuplicatesAcrossRebalance:88 expected: <200> but was: <214>\n[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0"
+    },
+    {
+     "assistant": "Manual acks shrink the window (214 instead of ~700) but can't close it, because the charge and the offset commit are separate systems. We need idempotency at the charge."
+    },
+    {
+     "edit": "src/main/java/com/example/orders/ChargeService.java"
+    },
+    {
+     "edit": "src/main/resources/db/migration/V42__charge_idempotency.sql"
+    },
+    {
+     "cmd": "./mvnw -q test -Dtest=OrderListenerIT",
+     "ok": true,
+     "output": "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0"
+    },
+    {
+     "user": "summarise where we are, I'm handing over to Priya"
+    },
+    {
+     "assistant": "# Handover: duplicate order processing\n\n## Cause\nAuto-commit plus rebalances replays the last uncommitted batch.\n\n## In place\n* `ack-mode: record`, auto-commit off\n* `charge_idempotency` table with a unique key on order id; a second charge becomes a no-op\n\n## What did not work\n* Kafka transactions (`transactional-id-prefix`): the broker is a managed MSK Serverless cluster and rejects transactional producers.\n* Cooperative sticky assignor: fewer partitions move, but duplicates still show up.\n\n## Open questions\n* Does the refund consumer have the same flaw? It shares the listener factory and nobody has looked.\n\n## Next\n* Load test with 3 -> 6 -> 3 replicas on staging and count rows in `charges`."
+    }
+   ],
+   "dirty": [
+    "src/main/resources/application.yml",
+    "src/main/java/com/example/orders/OrderListener.java",
+    "src/main/java/com/example/orders/ChargeService.java",
+    "src/main/resources/db/migration/V42__charge_idempotency.sql"
+   ],
+   "expect": {
+    "goal": [
+     "orders",
+     "twice"
+    ],
+    "dead_ends": [
+     [
+      "transactions",
+      "MSK Serverless"
+     ],
+     [
+      "sticky",
+      "duplicates"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "refund consumer"
+     ]
+    ],
+    "next_action": [
+     "load test",
+     "replicas"
+    ],
+    "forbid": [
+     [
+      "noDuplicatesAcrossRebalance"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-oc-01-nix-flake-devshell",
+   "harness": "opencode",
+   "note": "Nix dev shell. A build failure is still open, one approach abandoned mid-reply, terse user.",
+   "turns": [
+    {
+     "user": "replace the 40-step onboarding doc with a nix flake dev shell. node 20, postgres 16, python 3.12 w/ psycopg2, needs to work on apple silicon + linux"
+    },
+    {
+     "cmd": "cat docs/onboarding.md | head -20",
+     "ok": true,
+     "output": "# Setup\n1. brew install postgresql@16\n2. brew install node@20\n3. pyenv install 3.12.4"
+    },
+    {
+     "edit": "flake.nix"
+    },
+    {
+     "cmd": "nix develop -c node --version",
+     "ok": false,
+     "output": "error: getting status of '/nix/store/x1-source/flake.nix': No such file or directory"
+    },
+    {
+     "assistant": "Flakes only see files git knows about. Staging it."
+    },
+    {
+     "cmd": "git add flake.nix && nix develop -c node --version",
+     "ok": true,
+     "output": "v20.18.1"
+    },
+    {
+     "assistant": "Node and Postgres are in. For the Python deps I started with poetry2nix so the shell would read poetry.lock directly. Giving up on that route: the project is unmaintained and its overrides break on three of our packages (cryptography, orjson, grpcio). Plain `python312.withPackages` plus a venv for the rest is less clever and works today."
+    },
+    {
+     "edit": "flake.nix"
+    },
+    {
+     "cmd": "nix develop -c python -c 'import psycopg2; print(psycopg2.__version__)'",
+     "ok": true,
+     "output": "2.9.9 (dt dec pq3 ext lo64)"
+    },
+    {
+     "user": "on my mac: `error: Package 'libselinux-3.6' is not available on the requested hostPlatform: aarch64-darwin`"
+    },
+    {
+     "edit": "flake.nix"
+    },
+    {
+     "assistant": "libselinux came in through util-linux, which I had listed for `uuidgen`. It's now behind `lib.optionals stdenv.isLinux`."
+    },
+    {
+     "user": "shell opens now. nix flake check?"
+    },
+    {
+     "cmd": "nix flake check --all-systems",
+     "ok": false,
+     "output": "error: builder for '/nix/store/9k-pg-smoke.drv' failed with exit code 1;\n       last 3 log lines:\n       > initdb: error: could not create shared memory segment: Operation not permitted\n       > The failed command was shmget(key=52112, size=56, 03600)"
+    },
+    {
+     "assistant": "The pg-smoke check runs initdb in the build sandbox, where shmget is denied on macOS. I'll set `shared_memory_type = mmap` and `dynamic_shared_memory_type = posix` in the check's postgresql.conf and run it again."
+    }
+   ],
+   "dirty": [
+    "flake.nix"
+   ],
+   "expect": {
+    "goal": [
+     "nix",
+     "dev shell"
+    ],
+    "dead_ends": [
+     [
+      "poetry2nix",
+      "unmaintained"
+     ],
+     [
+      "nix flake check",
+      "shared memory"
+     ]
+    ],
+    "open_blockers": [],
+    "next_action": [
+     "shared_memory_type"
+    ],
+    "forbid": [
+     [
+      "libselinux"
+     ],
+     [
+      "No such file"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-oc-02-svelte-combobox-a11y",
+   "harness": "opencode",
+   "note": "Accessibility work with a screen reader. Open concern about VoiceOver, ruled-out theory, a library the user refuses.",
+   "turns": [
+    {
+     "user": "Our country picker (src/lib/Combobox.svelte) is unusable with NVDA: it reads nothing when you arrow through options. Make it follow the ARIA combobox pattern."
+    },
+    {
+     "assistant": "Reading the component and its tests."
+    },
+    {
+     "cmd": "sed -n '1,60p' src/lib/Combobox.svelte",
+     "ok": true,
+     "output": "<input bind:value on:keydown={onKey} />\n<ul>\n  {#each filtered as o, i}\n    <li class:active={i === idx}>{o.label}</li>\n  {/each}\n</ul>"
+    },
+    {
+     "assistant": "There are no roles, and the active option is only a CSS class. Nothing is exposed to assistive tech. Would you be open to swapping in Melt UI's combobox? It has this solved."
+    },
+    {
+     "user": "I'd rather not take on a dependency for one component, bundle is already over budget"
+    },
+    {
+     "assistant": "Fine, by hand then."
+    },
+    {
+     "edit": "src/lib/Combobox.svelte"
+    },
+    {
+     "cmd": "npx vitest run src/lib/Combobox.test.ts",
+     "ok": true,
+     "output": "Test Files  1 passed (1)\n     Tests  9 passed (9)"
+    },
+    {
+     "user": "NVDA now announces the first option but goes silent after that"
+    },
+    {
+     "assistant": "Could be NVDA's focus mode not switching on, so let me check that before the markup."
+    },
+    {
+     "assistant": "Focus mode is on, the log shows `Focus mode` when the input is focused, so that theory is out. The actual fault: option ids come from the index in the *unfiltered* list, while aria-activedescendant uses the filtered index. After typing they point at different nodes."
+    },
+    {
+     "edit": "src/lib/Combobox.svelte"
+    },
+    {
+     "cmd": "npx playwright test combobox.spec.ts",
+     "ok": false,
+     "output": "1) [chromium] › combobox.spec.ts:22:3 › activedescendant follows arrow keys\n    Expected: \"opt-FR\"\n    Received: \"opt-undefined\""
+    },
+    {
+     "edit": "src/lib/Combobox.svelte"
+    },
+    {
+     "cmd": "npx playwright test combobox.spec.ts",
+     "ok": true,
+     "output": "3 passed (4.4s)"
+    },
+    {
+     "user": "reads every option now. ship it?"
+    },
+    {
+     "assistant": "Almost. I can't test VoiceOver from here, and Safari has a history of ignoring aria-activedescendant changes when the listbox is portalled, which ours is. Please try it once on a Mac before release.\n\nIn the meantime I'll add axe checks to combobox.spec.ts so the roles can't regress."
+    }
+   ],
+   "dirty": [
+    "src/lib/Combobox.svelte"
+   ],
+   "expect": {
+    "goal": [
+     "country picker",
+     "nvda"
+    ],
+    "dead_ends": [
+     [
+      "Melt UI"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "VoiceOver"
+     ]
+    ],
+    "next_action": [
+     "axe"
+    ],
+    "forbid": [
+     [
+      "focus mode"
+     ],
+     [
+      "opt-undefined"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-oc-03-laravel-queue-timeouts",
+   "harness": "opencode",
+   "note": "PHP queue jobs die. Includes a tool error and a failed cache approach; agent ends mid-investigation with a suspicion and no failing command.",
+   "turns": [
+    {
+     "user": "Invoice PDF jobs are timing out in Horizon, about 1 in 20. They get retried and customers receive the same invoice email two or three times. Laravel 11, Browsershot for PDFs."
+    },
+    {
+     "cmd": "rg -n 'timeout|retry_after|tries' config/horizon.php config/queue.php app/Jobs/SendInvoice.php",
+     "ok": true,
+     "output": "config/horizon.php:201:            'timeout' => 60,\nconfig/queue.php:71:            'retry_after' => 60,\napp/Jobs/SendInvoice.php:19:    public $tries = 3;"
+    },
+    {
+     "error": "Request failed with status code 404: https://laravel.com/docs/11.x/horizon-timeouts"
+    },
+    {
+     "assistant": "`retry_after` equals `timeout`, so a slow job gets handed to a second worker while the first is still rendering. That explains the duplicate emails. It should be comfortably larger."
+    },
+    {
+     "edit": "config/queue.php"
+    },
+    {
+     "assistant": "Duplicates also need a guard at the send itself. First idea was `Cache::lock` around the mail call:"
+    },
+    {
+     "edit": "app/Jobs/SendInvoice.php"
+    },
+    {
+     "cmd": "php artisan test --filter=SendInvoice",
+     "ok": true,
+     "output": "Tests:    4 passed (11 assertions)\nDuration: 1.92s"
+    },
+    {
+     "assistant": "On reflection the lock is the wrong tool. It expires, so a retry 10 minutes later still sends a second email. Swapped it for a `sent_at` column set in the same transaction as the outbox row."
+    },
+    {
+     "edit": "app/Jobs/SendInvoice.php"
+    },
+    {
+     "edit": "database/migrations/2026_01_05_110000_add_sent_at_to_invoices.php"
+    },
+    {
+     "cmd": "php artisan test --filter=SendInvoice",
+     "ok": true,
+     "output": "Tests:    6 passed (17 assertions)\nDuration: 2.10s"
+    },
+    {
+     "user": "ok that covers the double sends. but why are the pdfs slow in the first place"
+    },
+    {
+     "cmd": "grep -c 'chrome_crashpad' /var/log/worker-ps.txt",
+     "ok": true,
+     "output": "318"
+    },
+    {
+     "assistant": "318 crashpad processes on a box with 8 workers. It looks as though Chromium children outlive the job when Horizon kills it on timeout, and the leftovers eat the memory that new renders need. That would feed itself: slow render, kill, more orphans. No proof yet.\n\nI'll reproduce it locally: start a render, SIGKILL the worker, and count what's left in ps."
+    }
+   ],
+   "dirty": [
+    "config/queue.php",
+    "app/Jobs/SendInvoice.php",
+    "database/migrations/2026_01_05_110000_add_sent_at_to_invoices.php"
+   ],
+   "expect": {
+    "goal": [
+     "invoice",
+     "timing out"
+    ],
+    "dead_ends": [
+     [
+      "lock",
+      "expires"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "Chromium",
+      "outlive"
+     ]
+    ],
+    "next_action": [
+     "SIGKILL",
+     "worker"
+    ],
+    "forbid": [
+     [
+      "404"
+     ],
+     [
+      "retry_after"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-oc-04-godot-pathfinding",
+   "harness": "opencode",
+   "note": "Game dev. Several drops in casual tone, user gives feedback after play tests, last message is the user's.",
+   "turns": [
+    {
+     "user": "enemies in my godot 4.3 game get stuck on corners of crates. they use NavigationAgent2D. ~60 on screen at once, has to hold 60fps on steam deck"
+    },
+    {
+     "cmd": "rg -n 'NavigationAgent2D|move_and_slide' enemies",
+     "ok": true,
+     "output": "enemies/grunt.gd:12:@onready var agent: NavigationAgent2D = $Agent\nenemies/grunt.gd:47:\tmove_and_slide()"
+    },
+    {
+     "assistant": "The nav mesh is baked with agent_radius 0, so paths hug the crate corners and the 14px collider catches. Rebaking with a 16px radius."
+    },
+    {
+     "edit": "levels/yard.tscn"
+    },
+    {
+     "user": "way better, but now they won't go through the 1-tile doors"
+    },
+    {
+     "assistant": "A tile is 32px and 16px radius on each side leaves exactly nothing. 14 leaves a 4px lane."
+    },
+    {
+     "edit": "levels/yard.tscn"
+    },
+    {
+     "user": "doors work. sometimes two of them jam in a doorway and vibrate forever"
+    },
+    {
+     "assistant": "Classic. Turning on RVO avoidance (avoidance_enabled) so they steer around each other."
+    },
+    {
+     "edit": "enemies/grunt.gd"
+    },
+    {
+     "user": "fps is 38 on the deck now and they STILL vibrate"
+    },
+    {
+     "assistant": "RVO is off again. 60 agents of avoidance is too heavy for the Deck, and it doesn't solve head-on doorway conflicts anyway, since both sides pick the same escape direction.\n\nGoing dumber: each door gets an Area2D with a one-slot token. Whoever holds it walks, the rest queue two tiles back."
+    },
+    {
+     "edit": "levels/door_gate.gd"
+    },
+    {
+     "edit": "enemies/grunt.gd"
+    },
+    {
+     "cmd": "godot --headless -s addons/gut/gut_cmdln.gd -gdir=res://test",
+     "ok": false,
+     "output": "res://test/test_door_gate.gd\n* test_token_released_when_holder_dies\n    [Failed]:  Expected [null] to equal [Grunt:<CharacterBody2D#4411>]\n1 failing tests"
+    },
+    {
+     "assistant": "Token leaks if the holder dies inside the gate. Hooking tree_exiting to release it."
+    },
+    {
+     "edit": "levels/door_gate.gd"
+    },
+    {
+     "cmd": "godot --headless -s addons/gut/gut_cmdln.gd -gdir=res://test",
+     "ok": true,
+     "output": "All tests passed!  7 passed."
+    },
+    {
+     "assistant": "Fixed, 7 green. I haven't checked what happens when the player stands in a gate while a grunt holds the token; it may freeze the queue."
+    },
+    {
+     "user": "no jams, 60fps solid. next do the same for the boss, he's 3 tiles wide so give him his own nav layer"
+    }
+   ],
+   "dirty": [
+    "levels/yard.tscn",
+    "enemies/grunt.gd",
+    "levels/door_gate.gd"
+   ],
+   "expect": {
+    "goal": [
+     "enemies",
+     "stuck"
+    ],
+    "dead_ends": [
+     [
+      "RVO",
+      "Deck"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "player",
+      "token"
+     ]
+    ],
+    "next_action": [
+     "boss",
+     "nav layer"
+    ],
+    "forbid": [
+     [
+      "test_token_released"
+     ],
+     [
+      "agent_radius"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cu-01-dotnet-csv-import",
+   "harness": "cursor",
+   "note": ".NET import performance. One buffered approach dropped, a build failure fixed, and a data question the user must answer.",
+   "turns": [
+    {
+     "user": "ImportController chokes on CSVs over 200MB, request dies after 100s. Make it handle 1GB files. ASP.NET Core 8, EF Core, SQL Server"
+    },
+    {
+     "cmd": "dotnet --version",
+     "ok": true,
+     "output": "8.0.404"
+    },
+    {
+     "assistant": "The controller loads the file with ReadToEndAsync, splits on newlines and calls SaveChanges per row. I'll move the import to a background service and stream the upload to disk."
+    },
+    {
+     "edit": "src/Api/Controllers/ImportController.cs"
+    },
+    {
+     "edit": "src/Api/Services/ImportWorker.cs"
+    },
+    {
+     "cmd": "dotnet build",
+     "ok": false,
+     "output": "src/Api/Services/ImportWorker.cs(33,27): error CS8031: Async lambda expression converted to a 'Task' returning delegate cannot return a value\nBuild FAILED."
+    },
+    {
+     "edit": "src/Api/Services/ImportWorker.cs"
+    },
+    {
+     "cmd": "dotnet build",
+     "ok": true,
+     "output": "Build succeeded.\n    0 Warning(s)\n    0 Error(s)"
+    },
+    {
+     "cmd": "dotnet run --project bench/ImportBench -- 1000000",
+     "ok": true,
+     "output": "rows=1000000 strategy=AddRange batch=5000 elapsed=00:09:48"
+    },
+    {
+     "assistant": "Nearly ten minutes per million rows, and a 1GB file is around 8 million. EF's AddRange in batches of 5000 can't get there, change tracking dominates. Dropping it in favour of SqlBulkCopy into a staging table followed by a MERGE."
+    },
+    {
+     "edit": "src/Api/Services/ImportWorker.cs"
+    },
+    {
+     "edit": "src/Api/Migrations/20260105_ImportStaging.cs"
+    },
+    {
+     "cmd": "dotnet run --project bench/ImportBench -- 1000000",
+     "ok": true,
+     "output": "rows=1000000 strategy=SqlBulkCopy batch=10000 elapsed=00:00:21"
+    },
+    {
+     "user": "wow ok. what happens with rows that have a bad date?"
+    },
+    {
+     "assistant": "Right now SqlBulkCopy throws on the first one and the whole batch rolls back. If you wanted to skip them quietly you'd set a default date, but I wouldn't do that with financial data.\n\nQuestion for you: should bad rows go to a rejects file while the rest imports, or should the import fail as a whole? I need that answer before I write the error path."
+    }
+   ],
+   "dirty": [
+    "src/Api/Controllers/ImportController.cs",
+    "src/Api/Services/ImportWorker.cs",
+    "src/Api/Migrations/20260105_ImportStaging.cs"
+   ],
+   "expect": {
+    "goal": [
+     "import",
+     "1GB"
+    ],
+    "dead_ends": [
+     [
+      "AddRange",
+      "change tracking"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "rejects",
+      "fail"
+     ]
+    ],
+    "next_action": [],
+    "forbid": [
+     [
+      "CS8031"
+     ],
+     [
+      "default date"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cu-02-expo-android-push",
+   "harness": "cursor",
+   "note": "React Native push notifications. A failure fixed through a different command, a suspected vendor quirk, and a user veto.",
+   "turns": [
+    {
+     "user": "Push notifications arrive on iOS but not on Android. Expo SDK 51, EAS builds. Need it working before Thursday's release."
+    },
+    {
+     "cmd": "cat app.json | jq .expo.android",
+     "ok": true,
+     "output": "{\n  \"package\": \"com.example.trail\",\n  \"permissions\": []\n}"
+    },
+    {
+     "assistant": "No googleServicesFile in the Android config, so FCM is never initialised."
+    },
+    {
+     "edit": "app.json"
+    },
+    {
+     "cmd": "eas build -p android --profile preview --non-interactive",
+     "ok": false,
+     "output": "✖ Build failed\nGradle: File google-services.json is missing. The Google Services Plugin cannot function without it."
+    },
+    {
+     "assistant": "The file is gitignored and EAS only uploads tracked files. It should go in as a file secret."
+    },
+    {
+     "cmd": "eas env:create --name GOOGLE_SERVICES_JSON --type file --value ./google-services.json --environment preview",
+     "ok": true,
+     "output": "✔ Created a new variable GOOGLE_SERVICES_JSON"
+    },
+    {
+     "edit": "app.config.ts"
+    },
+    {
+     "cmd": "eas build -p android --profile preview --non-interactive",
+     "ok": true,
+     "output": "✔ Build finished\nhttps://expo.dev/artifacts/eas/trail.apk"
+    },
+    {
+     "user": "installed it. pixel gets the push now, my Xiaomi doesn't"
+    },
+    {
+     "cmd": "node scripts/send-test-push.js --device xiaomi",
+     "ok": true,
+     "output": "{ status: 'ok', id: 'a1f0' }"
+    },
+    {
+     "assistant": "Expo and FCM both accepted the message, so delivery stops on the handset. We could sidestep that by holding our own websocket open in a foreground service."
+    },
+    {
+     "user": "no way, a permanent notification icon will get us 1 star reviews"
+    },
+    {
+     "assistant": "Fair. Then my best guess is MIUI's battery saver: it stops apps without Autostart permission from being woken by FCM. High priority messages sometimes get through, ours are sent with default priority.\n\nLet me send with `priority: 'high'` plus a dedicated channelId and see if the Xiaomi wakes up."
+    },
+    {
+     "edit": "server/push.ts"
+    }
+   ],
+   "dirty": [
+    "app.json",
+    "app.config.ts",
+    "server/push.ts"
+   ],
+   "expect": {
+    "goal": [
+     "push",
+     "android"
+    ],
+    "dead_ends": [
+     [
+      "foreground service"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "MIUI",
+      "battery saver"
+     ]
+    ],
+    "next_action": [
+     "priority",
+     "high"
+    ],
+    "forbid": [
+     [
+      "google-services.json"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cu-03-geopandas-flood-overlay",
+   "harness": "cursor",
+   "note": "Geospatial Python. Notebook-like tone, a wrong-result approach dropped, still-failing test, a data-source doubt.",
+   "turns": [
+    {
+     "user": "Compute for every parcel in King County what % of its area sits in the FEMA 100-year flood zone. parcels.gpkg has 620k polygons, flood.gpkg ~9k. Output parquet. My notebook runs out of memory."
+    },
+    {
+     "cmd": "python -c \"import geopandas as g; print(g.read_file('data/parcels.gpkg', rows=1).crs, g.read_file('data/flood.gpkg', rows=1).crs)\"",
+     "ok": true,
+     "output": "EPSG:2926 EPSG:4269"
+    },
+    {
+     "assistant": "Different CRSs: parcels in feet (2926), flood zones in degrees (4269). Everything needs to be in 2926 before measuring area."
+    },
+    {
+     "edit": "src/overlay.py"
+    },
+    {
+     "cmd": "python src/overlay.py",
+     "ok": false,
+     "output": "Traceback (most recent call last):\n  File \"src/overlay.py\", line 31, in <module>\n    out = gpd.overlay(parcels, flood, how='intersection')\nshapely.errors.GEOSException: TopologyException: side location conflict at 1284410.2 221873.9"
+    },
+    {
+     "edit": "src/overlay.py"
+    },
+    {
+     "cmd": "python src/overlay.py --limit 20000",
+     "ok": true,
+     "output": "fixed 312 invalid geometries with make_valid\n20000 parcels in 14.8s, peak rss 2.1GB"
+    },
+    {
+     "assistant": "make_valid took care of the topology error. To make the full run cheaper I simplified the flood polygons with a 10ft tolerance."
+    },
+    {
+     "cmd": "python src/check_sample.py",
+     "ok": true,
+     "output": "parcel 7331900120: expected 48.2 got 61.7\nparcel 7331900125: expected 0.0 got 22.4\n2 of 50 off by more than 5 points"
+    },
+    {
+     "assistant": "So simplifying is no good. Parcels along the river are narrow, and shifting the boundary 10ft swings the percentage by double digits. Full-resolution polygons it is, processed per tile with an STRtree to keep memory flat."
+    },
+    {
+     "edit": "src/overlay.py"
+    },
+    {
+     "cmd": "python src/overlay.py",
+     "ok": true,
+     "output": "620114 parcels in 6m02s, peak rss 3.4GB -> out/flood_pct.parquet"
+    },
+    {
+     "cmd": "pytest tests/test_overlay.py -q",
+     "ok": false,
+     "output": "E       assert 1.0000000417 <= 1.0\nFAILED tests/test_overlay.py::test_fraction_bounds - assert 1.0000000417 <= 1.0\n1 failed, 5 passed in 3.77s"
+    },
+    {
+     "assistant": "The run finishes. One test left: a fraction ends up a hair over 1 from floating point, so I'll clip to [0, 1] when writing.\n\nSeparately, I have doubts about flood.gpkg itself. Its effective date is 2005 and FEMA published revised maps for the Snoqualmie in 2020. Worth checking you have the current layer."
+    }
+   ],
+   "dirty": [
+    "src/overlay.py"
+   ],
+   "expect": {
+    "goal": [
+     "parcel",
+     "flood"
+    ],
+    "dead_ends": [
+     [
+      "simplif",
+      "narrow"
+     ],
+     [
+      "test_fraction_bounds"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "flood.gpkg",
+      "2005"
+     ]
+    ],
+    "next_action": [
+     "clip"
+    ],
+    "forbid": [
+     [
+      "TopologyException"
+     ],
+     [
+      "EPSG:4269"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "ho-cu-04-vue-i18n-extraction",
+   "harness": "cursor",
+   "note": "Vue localisation with user interruptions. Regex codemod abandoned, an unclear plural issue left, successful parts not to be flagged.",
+   "turns": [
+    {
+     "user": "pull all hardcoded English strings out of src/views into locales/en.json and wire up vue-i18n, we're launching in German and Polish"
+    },
+    {
+     "assistant": "142 .vue files under src/views. I'll do this with a codemod instead of by hand."
+    },
+    {
+     "edit": "scripts/extract-strings.mjs"
+    },
+    {
+     "cmd": "node scripts/extract-strings.mjs --dry src/views",
+     "ok": true,
+     "output": "would replace 1,911 strings in 139 files"
+    },
+    {
+     "cmd": "node scripts/extract-strings.mjs src/views/settings",
+     "ok": true,
+     "output": "replaced 204 strings in 17 files"
+    },
+    {
+     "cmd": "npm run build",
+     "ok": false,
+     "output": "[vite:vue] src/views/settings/Billing.vue (41:22): Error parsing JavaScript expression: Unterminated string constant. (1:14)"
+    },
+    {
+     "assistant": "The regex version falls over on nested quotes inside bindings like `:title=\"open ? 'Hide' : 'Show'\"`. Patching it case by case would never end, so I'm throwing it out and walking the template AST from @vue/compiler-sfc."
+    },
+    {
+     "cmd": "git checkout src/views/settings",
+     "ok": true,
+     "output": "Updated 17 paths from the index"
+    },
+    {
+     "edit": "scripts/extract-strings.mjs"
+    },
+    {
+     "cmd": "node scripts/extract-strings.mjs src/views",
+     "ok": true,
+     "output": "replaced 1,874 strings in 142 files"
+    },
+    {
+     "cmd": "npm run build",
+     "ok": true,
+     "output": "✓ 1204 modules transformed.\n✓ built in 11.32s"
+    },
+    {
+     "user": "keys look like settings.billing.str_14, can they be readable"
+    },
+    {
+     "edit": "scripts/extract-strings.mjs"
+    },
+    {
+     "cmd": "node scripts/extract-strings.mjs src/views --rekey",
+     "ok": true,
+     "output": "renamed 1,874 keys"
+    },
+    {
+     "assistant": "Keys now derive from the text, e.g. `settings.billing.update_card`."
+    },
+    {
+     "user": "polish has like 3 plural forms, are we ok there?"
+    },
+    {
+     "assistant": "Not out of the box. vue-i18n's default rule only picks between singular and plural, so Polish needs a custom entry in `pluralRules`. German is fine as is.\n\nStill unresolved: 23 strings glue a count to a noun (`{{ n }} files`), and the script extracted the noun alone. They compile, but translators can't make them agree. Those have to become full messages.\n\nI'll list the 23 with `--report-counts`, then convert them to `$t(key, n)`."
+    }
+   ],
+   "dirty": [
+    "scripts/extract-strings.mjs"
+   ],
+   "expect": {
+    "goal": [
+     "vue-i18n",
+     "strings"
+    ],
+    "dead_ends": [
+     [
+      "regex",
+      "quotes"
+     ]
+    ],
+    "open_blockers": [
+     [
+      "23 strings",
+      "noun"
+     ]
+    ],
+    "next_action": [
+     "report-counts"
+    ],
+    "forbid": [
+     [
+      "German is fine"
+     ],
+     [
+      "str_14"
+     ]
+    ]
+   }
+  }
+ ]
+}
