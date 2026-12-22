@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
+import sys
 from datetime import datetime, timezone
 from typing import Callable, List, Optional, Tuple, Union
 
 from hcp import tail
-from hcp.model import env_path, fold
+from hcp.model import env_path, fold, home
 
 # What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
 HOSTILE = (TypeError, AttributeError, ValueError, KeyError, RecursionError)
@@ -22,6 +24,122 @@ def problem(harness: str, error: BaseException) -> None:
     line = "%s: %s" % (harness, fold(error, 160) or type(error).__name__)
     if line not in PROBLEMS:
         PROBLEMS.append(line)
+
+
+def repo_root(cwd: str) -> str:
+    """The nearest ancestor of `cwd` (itself included) holding a `.git` entry, else ''."""
+    cur = os.path.realpath(cwd)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
+
+
+def same_dir(recorded: object, cwd: Optional[str]) -> bool:
+    """Whether a directory a store recorded is `cwd`, under either's symlinked spelling. None matches any."""
+    if cwd is None:
+        return True
+    if not isinstance(recorded, str) or not os.path.isabs(recorded):
+        return False
+    try:
+        return os.path.normpath(recorded) == os.path.abspath(cwd) or os.path.realpath(recorded) == os.path.realpath(cwd)
+    except (OSError, ValueError):   # a stored path with a NUL byte
+        return False
+
+
+def contained(path: str, base: str) -> bool:
+    """`path` is a regular file, not a symlink, and no symlink on the way takes it out of `base`."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        top = os.path.realpath(base)
+        return os.path.realpath(path).startswith(top.rstrip(os.sep) + os.sep)
+    except (OSError, ValueError):
+        return False
+
+
+def uri_path(uri: object) -> str:
+    """The local path of a file:// URI or an absolute path, "" for anything else."""
+    if not isinstance(uri, str):
+        return ""
+    if uri.startswith("file://"):
+        from urllib.parse import unquote
+        uri = unquote(uri[7:])
+        if re.match(r"/[A-Za-z]:", uri):
+            uri = uri[1:]
+    return uri if os.path.isabs(uri) else ""
+
+
+def json_file(path: str, base: str, limit: int) -> object:
+    """The parsed JSON of a small file inside `base`; None when it is missing, unsafe, too big or malformed."""
+    if not contained(path, base):
+        return None
+    try:
+        if os.path.getsize(path) > limit:
+            return None
+        with open(path, "rb") as f:
+            return json.loads(f.read(limit + 1).decode("utf-8", errors="replace"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def json_obj(raw: object) -> dict:
+    """`raw` when it is a dict, else the dict its JSON text holds, else {}."""
+    if isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw).decode("utf-8", errors="replace")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def open_ro(path: str):
+    """A read-only sqlite connection. A WAL database in a directory hcp cannot write to opens only as immutable;
+    that is safe when no WAL holds newer rows, so it is tried only then."""
+    import sqlite3
+    from urllib.parse import quote
+    uri = "file:%s?mode=ro" % quote(os.path.abspath(path))
+
+    def connect(address: str):
+        conn = sqlite3.connect(address, uri=True, timeout=1.0)
+        conn.text_factory = lambda b: b.decode("utf-8", errors="replace")
+        try:
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        except sqlite3.Error:
+            conn.close()
+            raise
+        return conn
+
+    try:
+        return connect(uri)
+    except sqlite3.OperationalError as e:
+        wal = path + "-wal"
+        if "unable to open" not in str(e) or os.path.exists(wal) and os.path.getsize(wal):
+            raise
+        return connect(uri + "&immutable=1")
+
+
+def store_errors() -> tuple:
+    """What a read of a store can raise. sqlite3 loads only once a database is in play."""
+    try:
+        import sqlite3
+    except ImportError:
+        return (OSError,) + HOSTILE
+    return (sqlite3.Error, OSError) + HOSTILE
+
+
+def app_config_dir() -> str:
+    """Where desktop apps such as VS Code keep their per-user data."""
+    if sys.platform == "darwin":
+        return os.path.join(home(), "Library", "Application Support")
+    if os.name == "nt":
+        return env_path("APPDATA") or os.path.join(home(), "AppData", "Roaming")
+    return env_path("XDG_CONFIG_HOME") or os.path.join(home(), ".config")
 
 
 USER_NOISE = ("<", "Caveat:", "This session is being continued", "[Request interrupted", "# AGENTS.md instructions")
@@ -129,8 +247,8 @@ def first_line(text: object, limit: int = 160) -> str:
 
 
 def as_int(v: object) -> int:
-    """`v` when it is a real integer (not a bool), else 0."""
-    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+    """`v` when it is a real integer (not a bool) of a size a counter can have, else 0."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and abs(v) < 1 << 53 else 0
 
 
 def real_int(v: object) -> Optional[int]:

@@ -26,14 +26,15 @@ hcp reads the session stores below, read-only: 0 LLM tokens, no network, no hook
 
 hcp status [--all] [--json]        context %, headroom, quota, level
 hcp checkpoint [SOURCE] [--out F]  scrubbed checkpoint, <= 500 tokens (--format md); SOURCE = harness|id|auto|FILE.json
-hcp handoff SOURCE --to TARGET     prompt (--format prompt|json|cmd, --clipboard); --to any to paste
+hcp handoff SOURCE --to TARGET     prompt (--format prompt|json|cmd, --clipboard); targets: hcp handoff --help
 hcp watch [--once]                 write .hcp/ handoff files under pressure
 hcp inspect FILE|-                 validate a checkpoint, count tokens
 hcp schema                         the checkpoint JSON Schema
 
-Stores: claude_code, codex, gemini, opencode, cursor. Flags: --cwd, --warn-pct 75, --critical-pct 90, --active-hours 24.
+Stores: claude_code, codex, gemini, opencode, cursor, antigravity, devin, aider, cline, roo, pi.
+Also --to: grok, amp, goose, copilot, droid, windsurf, any.
+Flags: --cwd, --warn-pct 75, --active-hours 24. Env: HCP_CONTEXT_WINDOW.
 Exit: 0 ok, 1 pressure or invalid checkpoint, 2 bad usage, 3 store failed.
-Env: CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME, OPENCODE_DATA_DIR, CURSOR_DATA_DIR, HCP_CONTEXT_WINDOW.
 """
 
 
@@ -74,14 +75,36 @@ class _Formatter(argparse.HelpFormatter):
         super().__init__(prog, indent_increment, max_help_position, _columns() - 2 if width is None else width)
 
 
+class _RawFormatter(_Formatter, argparse.RawDescriptionHelpFormatter):
+    pass
+
+
 class _Parser(argparse.ArgumentParser):
     def __init__(self, *args, **kwargs):
         kwargs.setdefault("formatter_class", _Formatter)
         super().__init__(*args, **kwargs)
 
+    epilog_from = None    # builds the epilog when help is printed; it loads every adapter
+
+    def format_help(self):
+        if self.epilog_from:
+            self.epilog, self.formatter_class = self.epilog_from(), _RawFormatter
+        return super().format_help()
+
     def error(self, message):
         sys.stderr.write("%s\nhcp: %s\nRun '%s --help' for usage.\n" % (self.format_usage().rstrip(), message, self.prog))
         raise SystemExit(2)
+
+
+def _targets_help() -> str:
+    """Every handoff target, its aliases, and what hcp can do with it."""
+    from hcp import capabilities
+    out = ["targets:"]
+    for row in capabilities.matrix():
+        names = ", ".join([row["target"]] + row["aliases"])
+        out.append("  %-42s %s%s" % (names, row["capability"], ", answers once and exits" if row["mode"] == "one_shot" else ""))
+    return "\n".join(out + ["read: hcp can continue from its sessions. launch: --format cmd prints a command that starts it.",
+                            "paste: no such command, so hcp prints a prompt to paste. clipboard also copies it."])
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -123,7 +146,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sp = add("handoff", "print what continues a session in another harness")
     sp.add_argument("source", metavar="SOURCE", help="harness name, session id, checkpoint FILE.json or auto")
     sp.add_argument("--to", required=True, metavar="TARGET", dest="target",
-                    help="one of: %s, grok, devin, antigravity, any (a prompt to paste anywhere)" % ", ".join(adapters.ADAPTERS))
+                    help="a name or alias from the list below")
+    sp.epilog_from = _targets_help
     sp.add_argument("--from-session", metavar="ID", help="a specific session id of SOURCE")
     sp.add_argument("--max-tokens", type=int, default=schema.DEFAULT_TOKENS, metavar="N")
     sp.add_argument("--format", choices=("prompt", "json", "cmd"), default="prompt")
@@ -209,7 +233,7 @@ def _no_reader(name: str) -> str:
     """Why `name` cannot be read, when hcp can only hand work to it; "" for any other name."""
     from hcp import handoff
     target = handoff.target_name(name)
-    if target not in handoff.LAUNCH_ONLY:
+    if target is None or target == handoff.PASTE or adapters.get(target):
         return ""
     return "hcp has no adapter that reads %s sessions; it can only hand work to it (--to %s)" % (handoff.label(target), target)
 
@@ -217,10 +241,11 @@ def _no_reader(name: str) -> str:
 def _looked_in() -> str:
     """Each store with whether it exists, so an empty status says where hcp looked."""
     stores = [(mod.NAME, mod.root()) for mod in adapters.ADAPTERS.values()]
-    return "".join("  %-12s %s%s\n" % (name, path, "" if os.path.isdir(path) else " (not found)") for name, path in stores)
+    return "".join("  %-12s %s%s\n" % (name, path, "" if os.path.exists(path) else " (not found)") for name, path in stores)
 
 
 def cmd_status(a: argparse.Namespace) -> int:
+    from hcp import capabilities
     _thresholds(a)
     if a.limit < 1:
         raise UsageError("--limit must be at least 1")
@@ -232,9 +257,10 @@ def cmd_status(a: argparse.Namespace) -> int:
     for e in errors:
         _err("hcp: store failed: " + e)
     rows = core.status_rows(refs, a.warn_pct, a.critical_pct, a.active_hours)
+    tiers = {name: capabilities.tier(name) for name in {r["harness"] for r in rows}}
     errors += _common.PROBLEMS
     if a.json:
-        doc = {"sessions": rows}
+        doc = {"sessions": [dict(r, capability=tiers[r["harness"]]) for r in rows]}
         if errors:
             doc["errors"] = [_scrub(e) for e in errors]
         _out(core.dump_json(doc))
@@ -248,7 +274,9 @@ def cmd_status(a: argparse.Namespace) -> int:
                  "%.0f%%" % r["quota_used_pct"] if r["quota_used_pct"] is not None else "-",
                  r["level"] + (" (stale)" if r["stale"] else ""), r["note"][:48]] for r in rows]
         blind = sorted({r["harness"] for r in rows if r["quota_used_pct"] is None and not r["rate_limited"]})
-        _out(_table([head] + body) + ("quota unknown for %s: LEVEL covers context only\n" % ", ".join(blind) if blind else ""))
+        paste = sorted(name for name, tier in tiers.items() if tier == capabilities.READ_PASTE)
+        _out(_table([head] + body) + ("quota unknown for %s: LEVEL covers context only\n" % ", ".join(blind) if blind else "")
+             + ("no launch command for %s: a handoff to it is a prompt to paste\n" % ", ".join(paste) if paste else ""))
     if errors and not rows:
         return 3
     return 1 if any(core.is_pressure(r) for r in rows) else 0
@@ -362,15 +390,15 @@ def _check_source(source: str, from_session: str, cwd: str) -> None:
 
 
 def cmd_handoff(a: argparse.Namespace) -> int:
-    from hcp import handoff, tokens
+    from hcp import capabilities, handoff, tokens
     _budget(a.max_tokens)
     target = handoff.target_name(a.target)
     if target is None:
-        raise UsageError("unknown target %r; valid targets: %s. For any other tool use --to any, which prints a prompt to paste."
-                         % (a.target, ", ".join(handoff.TARGETS)))
-    if target == handoff.PASTE and a.format == "cmd":
-        raise UsageError("--to %s has no launch command; use --format prompt and paste it, or name a target: %s"
-                         % (a.target, ", ".join(t for t in handoff.TARGETS if t != handoff.PASTE)))
+        raise UsageError("unknown target %r; valid targets: %s. For any other tool use --to any, which prints a prompt to paste. "
+                         "'hcp handoff --help' lists aliases and what each target can do." % (a.target, ", ".join(handoff.TARGETS)))
+    if a.format == "cmd" and not handoff.launch(target, "x"):
+        raise UsageError("--to %s has no launch command; use --format prompt and paste it, or name a target that has one: %s"
+                         % (a.target, ", ".join(t for t in handoff.TARGETS if handoff.launch(t, "x"))))
     clipboard = a.clipboard or a.target.strip().lower() == "clipboard"
     _thresholds(a)
     cwd = _cwd(a)
@@ -378,16 +406,18 @@ def cmd_handoff(a: argparse.Namespace) -> int:
         _check_source(a.source, a.from_session, cwd)
     cp = _checkpoint(a, a.from_session or a.source, cwd)
     text = handoff.prompt(cp)
-    argv = handoff.launch(target, text) if target != handoff.PASTE else []
+    argv = handoff.launch(target, text)
     if a.format == "prompt":
         out = text + "\n"
     elif a.format == "cmd":
         out = handoff.shell(argv) + "\n"
     else:
-        doc = {"checkpoint": cp, "target": target}
+        doc = {"checkpoint": cp, "target": target, "capability": capabilities.tier(target), "launch_mode": capabilities.mode(target)}
         doc.update({"argv": argv} if argv else {"prompt": text})
         if cp["source_harness"] == target and adapters.get(target) and safe_id(cp["session_id"]):
-            doc["resume_argv"] = handoff.resume(target, cp["session_id"])
+            resume = handoff.resume(target, cp["session_id"])
+            if resume:
+                doc["resume_argv"] = resume
         out = core.dump_json(doc)
     if not clipboard:
         _out(out)

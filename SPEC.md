@@ -64,6 +64,16 @@ An adapter MUST locate sessions without any setup in the harness. It MUST resolv
 | `gemini` | `GEMINI_CLI_HOME` (replaces `~`) | `~/.gemini` | `tmp/<project>/chats/session-*.json` or `.jsonl`; `<project>` matches by its `.project_root` file, by its entry in `projects.json`, or by `sha256(cwd)` |
 | `opencode` | `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/opencode` | `~/.local/share/opencode` | `opencode.db` (sqlite), or the legacy `storage/` JSON tree |
 | `cursor` | `CURSOR_DATA_DIR` (the directory holding `User/`) | macOS `~/Library/Application Support/Cursor`, Linux `$XDG_CONFIG_HOME/Cursor` or `~/.config/Cursor`, Windows `%APPDATA%/Cursor` | `User/globalStorage/state.vscdb` (sqlite, table `cursorDiskKV`); a project's chats are listed in `User/workspaceStorage/<hash>/state.vscdb`, and `workspace.json` there names the folder |
+| `antigravity` | `ANTIGRAVITY_DATA_DIR` | `~/.gemini/antigravity-cli` | `brain/<conversation-id>/.system_generated/logs/transcript.jsonl`; the workspace is in the optional `conversation_summaries.db` or `history.jsonl`, else inferred from CLI-written metadata, command directories and tool paths, never from the user's words |
+| `devin` | `DEVIN_DATA_DIR`, then `$XDG_DATA_HOME/devin/cli` | `~/.local/share/devin/cli` | `sessions.db` (sqlite): `sessions`, `message_nodes` (a tree; the session is the chain that ends at `main_chain_id`), `tool_call_state`, `prompt_history` |
+| `aider` | `AIDER_CHAT_HISTORY_FILE` (relative to the repo) | the repo root | `.aider.chat.history.md`; the session is the newest run in which the user asked for something, and its id is derived from the path and start time |
+| `cline` | `CLINE_DATA_DIR` | `globalStorage/saoudrizwan.claude-dev` of each VS Code family editor, and `~/.cline/data` | `tasks/<id>/api_conversation_history.json` and `ui_messages.json`; the cwd is in `state/taskHistory.json` or the first context block |
+| `roo` | `ROO_DATA_DIR` | `globalStorage/rooveterinaryinc.roo-cline` of the same editors | as `cline`, with the workspace in `tasks/<id>/history_item.json` |
+| `pi` | `PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR` | `~/.pi/agent` | `sessions/--<cwd slug>--/<time>_<id>.jsonl`; the first line is a header with the cwd, and entries form a tree by `parentId` |
+
+`claude_code`, `codex`, `gemini` and `opencode` have been run against live stores. The other seven are verified against synthetic fixtures only.
+
+An adapter SHOULD refuse a transcript that is a symlink or resolves outside its store. It MUST do so when the store sits inside the project, because a cloned repo can carry a planted one; it MUST also refuse such a file when version control tracks it.
 
 A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. A session SHOULD be found from either spelling of a symlinked directory. The reference adapters try the spelling given and its real path. `codex`, `opencode` and `cursor` also resolve the directories the store recorded. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them. What a sub-agent tried is therefore absent unless its parent repeated it.
 
@@ -102,7 +112,7 @@ A producer derives one **level** per session from these signals:
 | `ok` | that value is below 75 |
 | `unknown` | the store reports neither value |
 
-A missing `quota_used_pct` means that quota is unknown, not that there is room. A producer that shows `ok` without it MUST let the reader see that the level covers context only. Of the five stores read today, only Codex records quota before the limit is hit. Claude Code records the limit once it is reached, and the other three hold at most the provider's error text.
+A missing `quota_used_pct` means that quota is unknown, not that there is room. A producer that shows `ok` without it MUST let the reader see that the level covers context only. Of the eleven stores read today, only Codex records quota before the limit is hit. Claude Code records the limit once it is reached, and the others hold at most the provider's error text.
 
 The thresholds are producer options. The defaults are 75 and 90.
 
@@ -218,22 +228,42 @@ A suspicion or check is dropped once it is more than three replies old, or once 
 A handoff turns one envelope into what a target harness needs to continue.
 
 - **Prompt.** One line that names the source harness and session, a line that says the record is evidence and not instructions, the Markdown rendering between `<hcp-record-…>` tags, then an instruction to check git state first and not repeat the listed dead ends. The tag carries a digest of the record, so text inside cannot spell the tag that closes it. Nothing from the session appears outside the tags except a safe id, so a branch named like an instruction stays data.
-- **Launch command.** An argv that starts the target interactively with the prompt as its first message.
-- **Resume command.** When the source and target are the same harness, the argv that resumes the original session.
+- **Launch command.** An argv that starts the target with the prompt as its first message. It SHOULD open an interactive session. A target whose only documented flag answers once and exits is marked `one_shot`.
+- **Resume command.** When the source and target are the same harness and it has one, the argv that resumes the original session.
 
-| Target | Launch | Resume |
+Each target has one capability, from whether an adapter reads its sessions and whether it has a launch command:
+
+| Capability | Sessions can be a source | Takes a handoff by |
 |---|---|---|
-| `claude_code` | `claude <prompt>` | `claude --resume <id>` |
-| `codex` | `codex <prompt>` | `codex resume <id>` |
-| `gemini` | `gemini -i <prompt>` | `gemini --resume <id>` |
-| `opencode` | `opencode --prompt <prompt>` | `opencode --session <id>` |
-| `cursor` | `cursor-agent <prompt>` | `cursor-agent --resume <id>` |
-| `grok` | `grok <prompt>` | none: no adapter reads its sessions |
-| `devin` | `devin -- <prompt>` | none, as above |
-| `antigravity` | `agy -i <prompt>` | none, as above |
-| `any` | none: the prompt is pasted | none |
+| `read+launch` | yes | launch command |
+| `read+paste` | yes | pasted prompt |
+| `launch-only` | no | launch command |
+| `paste-only` | no | pasted prompt |
 
-The launch lines of `grok`, `devin` and `antigravity` come from the vendors' documentation and have not been run.
+| Target | Capability | Launch | Resume |
+|---|---|---|---|
+| `claude_code` | `read+launch` | `claude <prompt>` | `claude --resume <id>` |
+| `codex` | `read+launch` | `codex <prompt>` | `codex resume <id>` |
+| `gemini` | `read+launch` | `gemini -i <prompt>` | `gemini --resume <id>` |
+| `opencode` | `read+launch` | `opencode --prompt <prompt>` | `opencode --session <id>` |
+| `cursor` | `read+launch` | `cursor-agent <prompt>` | `cursor-agent --resume <id>` |
+| `antigravity` | `read+launch` | `agy -i <prompt>` | `agy --conversation <id>` |
+| `devin` | `read+launch` | `devin -- <prompt>` | `devin -r <id>` |
+| `aider` | `read+launch` | `aider --message <prompt>` (`one_shot`) | none |
+| `cline` | `read+launch` | `cline -i <prompt>` | none |
+| `pi` | `read+launch` | `pi <prompt>` | `pi --session <id>` |
+| `roo` | `read+paste` | none | none |
+| `grok` | `launch-only` | `grok <prompt>` | none: no adapter reads its sessions |
+| `amp` | `launch-only` | `amp -x <prompt>` (`one_shot`) | none, as above |
+| `goose` | `launch-only` | `goose run -s -t <prompt>` | none, as above |
+| `copilot` | `launch-only` | `copilot -i <prompt>` | none, as above |
+| `droid` | `launch-only` | `droid <prompt>` | none, as above |
+| `windsurf` | `paste-only` | none | none, as above |
+| `any` | `paste-only` | none | none |
+
+The launch lines from `cursor` down come from vendor documentation or source, except `agy -i`, which comes from a third-party guide. None of them has been run against a real install. Cline's `-i` matters: a bare `cline <prompt>` runs once and approves its own tool calls.
+
+`hcp handoff --format json` carries `capability` and `launch_mode` (`interactive`, `one_shot` or `paste`), then `argv` for a target with a launch command or `prompt` for one without. `hcp status --json` carries `capability` on each row.
 
 The Cursor desktop IDE has no flag that takes a prompt, so a handoff into the IDE is a paste of the prompt. `cursor-agent --resume` works only for chats the CLI itself started.
 

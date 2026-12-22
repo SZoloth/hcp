@@ -3,7 +3,7 @@
     python3 examples/regen.py
 
 checkpoint.json, HANDOFF.md, handoff-codex.txt and status.txt are verbatim CLI output, and the
-samples in README.md are rewritten from them. over-budget.json
+samples in README.md are rewritten from them. The capability table there comes from hcp.capabilities. over-budget.json
 is the checkpoint at --max-tokens 500 with realistic extra items appended until it no longer fits
 (schema-valid, too big). invalid.json is the checkpoint with `branch` removed and
 `redactions_applied` given the wrong type.
@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "src")]
 
-from hcp import schema, tokens  # noqa: E402
+from hcp import capabilities, schema, tokens  # noqa: E402
 from tests.fixtures import sandbox_env, seed  # noqa: E402
 
 
@@ -60,19 +60,33 @@ def main() -> int:
     bad["redactions_applied"] = "twelve"
     write("invalid.json", json.dumps(bad, indent=2, ensure_ascii=False) + "\n")
     read = lambda name: open(os.path.join(HERE, name), encoding="utf-8").read()  # noqa: E731
-    readme(STATUS=("text", "$ hcp status\n" + read("status.txt")),
+    readme(CAPABILITIES=(None, capability_table()),
+           STATUS=("text", "$ hcp status\n" + read("status.txt")),
            CHECKPOINT=("json", read("checkpoint.json")),
            INSPECT=("text", "$ hcp inspect checkpoint.json\n" + inspect),
            HANDOFF=("markdown", read("HANDOFF.md")))
     return 0
 
 
+def capability_table() -> str:
+    tiers = {"read+launch": "Read + Launch", "read+paste": "Read + Paste", "launch-only": "Launch only", "paste-only": "Paste only"}
+    readers = {"live-tested": "live sessions", "fixture-verified": "fixtures only", "none": "no reader"}
+    out = ["| `--to` | Harness | Capability | Reader tested on | Launch command |", "|---|---|---|---|---|"]
+    for r in capabilities.matrix():
+        names = ", ".join("`%s`" % n for n in [r["target"]] + r["aliases"])
+        cmd = "`%s`" % " ".join(r["launch"]).replace("PROMPT", "<prompt>") if r["launch"] else "none: paste the prompt"
+        out.append("| %s | %s | %s | %s | %s%s |" % (names, r["label"], tiers[r["capability"]], readers[r["reader"]], cmd,
+                                                   " (answers once and exits)" if r["mode"] == "one_shot" else ""))
+    return "\n".join(out)
+
+
 def readme(**blocks) -> None:
-    """Replace each <!-- BEGIN X --> ... <!-- END X --> block in README.md with a fenced sample."""
+    """Replace each <!-- BEGIN X --> ... <!-- END X --> block in README.md: fenced, or as it is when `lang` is None."""
     path = os.path.join(ROOT, "README.md")
     text = open(path, encoding="utf-8").read()
     for name, (lang, body) in blocks.items():
-        fenced = "<!-- BEGIN %s -->\n```%s\n%s```\n<!-- END %s -->" % (name, lang, body.rstrip("\n") + "\n", name)
+        body = body.rstrip("\n") + "\n"
+        fenced = "<!-- BEGIN %s -->\n%s<!-- END %s -->" % (name, body if lang is None else "```%s\n%s```\n" % (lang, body), name)
         text, n = re.subn(r"<!-- BEGIN %s -->.*?<!-- END %s -->" % (name, name), lambda m: fenced, text, flags=re.S)
         if n != 1:
             raise SystemExit("README.md has no %s block" % name)

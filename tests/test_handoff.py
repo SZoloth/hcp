@@ -22,10 +22,10 @@ class Registry(unittest.TestCase):
             self.assertEqual(handoff.label(name), mod.LABEL)
             launch = handoff.launch(name, "do the thing")
             self.assertEqual(launch, mod.launch("do the thing"))
-            self.assertIn("do the thing", launch)
+            self.assertEqual("do the thing" in launch, bool(launch))     # [] means that the prompt has to be pasted
             resume = handoff.resume(name, "abc123")
             self.assertEqual(resume, mod.resume("abc123"))
-            self.assertIn("abc123", resume)
+            self.assertEqual("abc123" in resume, bool(resume))
         self.assertEqual([hasattr(handoff, n) for n in ("_fill",)], [False])
 
     def test_aliases_resolve(self):
@@ -93,6 +93,8 @@ class Cli(unittest.TestCase):
 
     def test_cmd_is_a_launch_line_for_each_target(self):
         for target, mod in adapters.ADAPTERS.items():
+            if not mod.launch("x"):
+                continue
             r = self.hcp("claude_code", "--to", target, "--format", "cmd")
             self.assertEqual(r.returncode, 0)
             argv = shlex.split(r.stdout.decode())
@@ -103,7 +105,7 @@ class Cli(unittest.TestCase):
     def test_json_other_target_has_no_resume_argv(self):
         r = self.hcp("claude_code", "--to", "codex", "--format", "json")
         doc = json.loads(r.stdout)
-        self.assertEqual(set(doc), {"checkpoint", "target", "argv"})
+        self.assertEqual(set(doc), {"checkpoint", "target", "capability", "launch_mode", "argv"})
         self.assertEqual(doc["target"], "codex")
         self.assertEqual(doc["argv"][0], "codex")
         self.assertEqual(validate.errors(doc["checkpoint"]), [])

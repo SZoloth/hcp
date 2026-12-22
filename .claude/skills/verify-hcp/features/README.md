@@ -26,4 +26,5 @@ The maintained source for verifying what a user of `hcp` sees. Read this index, 
 - [Status](./status.md): pressure levels across harnesses.
 - [Checkpoint](./checkpoint.md): scrubbed, budgeted envelope in JSON and Markdown; `inspect`.
 - [Handoff](./handoff.md): resume prompt and target command for any harness pair.
+- [Providers](./providers.md): the six adapters whose stores the sandbox does not seed by default, and the capability of every target.
 - [Watch](./watch.md): writes `.hcp/latest.json` and `.hcp/HANDOFF.md` under pressure.

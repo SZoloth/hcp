@@ -244,7 +244,8 @@ class WatchKeepsTheLastGoodHandoff(Sandbox):
 
 class Targets(Sandbox):
     def test_the_harnesses_hcp_cannot_read_still_take_a_handoff(self):
-        for target, argv0 in (("grok", ["grok"]), ("devin", ["devin", "--"]), ("antigravity", ["agy", "-i"]), ("AGY", ["agy", "-i"])):
+        for target, argv0 in (("grok", ["grok"]), ("Grok-Build", ["grok"]), ("amp", ["amp", "-x"]), ("goose", ["goose", "run", "-s", "-t"]),
+                              ("copilot", ["copilot", "-i"]), ("droid", ["droid"])):
             doc = json.loads(out(self.hcp("handoff", "claude_code", "--to", target, "--format", "json")))
             self.assertEqual(doc["argv"][:-1], argv0)
             self.assertTrue(doc["argv"][-1].startswith("Continue work from a Claude Code session"))
@@ -256,7 +257,7 @@ class Targets(Sandbox):
             self.assertEqual(r.returncode, 0, err(r))
             self.assertIn("<hcp-record-", out(r))
         doc = json.loads(out(self.hcp("handoff", "claude_code", "--to", "any", "--format", "json")))
-        self.assertEqual(set(doc), {"checkpoint", "target", "prompt"})
+        self.assertEqual(set(doc), {"checkpoint", "target", "capability", "launch_mode", "prompt"})
         r = self.hcp("handoff", "claude_code", "--to", "any", "--format", "cmd")
         self.assertEqual(r.returncode, 2)
         self.assertIn("no launch command", err(r))
@@ -273,12 +274,12 @@ class Targets(Sandbox):
         self.assertIn("<hcp-record-", (Path(self.dir) / "clip").read_text(encoding="utf-8"))
 
     def test_an_unknown_target_points_to_any(self):
-        r = self.hcp("handoff", "claude_code", "--to", "windsurf")
+        r = self.hcp("handoff", "claude_code", "--to", "vim")
         self.assertEqual(r.returncode, 2)
         self.assertIn("--to any", err(r))
 
     def test_reading_from_a_launch_only_harness_says_there_is_no_adapter(self):
-        for args in (["checkpoint", "grok"], ["handoff", "devin", "--to", "codex"], ["status", "--harness", "antigravity"]):
+        for args in (["checkpoint", "grok"], ["handoff", "windsurf", "--to", "codex"], ["status", "--harness", "droid"]):
             r = self.hcp(*args)
             self.assertEqual(r.returncode, 2, args)
             self.assertIn("no adapter that reads", err(r))

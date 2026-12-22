@@ -21,6 +21,12 @@ export CODEX_HOME="$d/home/.codex"
 export GEMINI_CLI_HOME="$d/home"
 export OPENCODE_DATA_DIR="$d/home/.local/share/opencode"
 export CURSOR_DATA_DIR="$d/home/.config/Cursor"
+export ANTIGRAVITY_DATA_DIR="$d/home/.gemini/antigravity-cli"
+export DEVIN_DATA_DIR="$d/home/.local/share/devin/cli"
+export CLINE_DATA_DIR="$d/home/.cline/data"
+export ROO_DATA_DIR="$d/home/.config/Code/User/globalStorage/rooveterinaryinc.roo-cline"
+export PI_CODING_AGENT_DIR="$d/home/.pi/agent"
+unset PI_CODING_AGENT_SESSION_DIR AIDER_CHAT_HISTORY_FILE HCP_CONTEXT_WINDOW
 export SANDBOX="$d"
 export PATH="$d/bin:\$PATH"
 ENV

@@ -153,3 +153,11 @@ def snapshot(cwd: str) -> Snapshot:
     if stat is not None and stat[0] == 0:
         snap["diff_stat"] = stat[1].strip()
     return snap
+
+
+def tracked(path: str) -> Optional[bool]:
+    """Whether git tracks `path`: the file came with the repo, so somebody else may have written it. None when git
+    does not say, as in a repo that another user owns."""
+    folder, name = os.path.split(path)
+    ran = _finish(_start(folder, ["ls-files", "--error-unmatch", "--", ":(literal)" + name], _env()), time.monotonic() + TIMEOUT_S)
+    return {0: True, 1: False}.get(ran[0]) if ran is not None else None

@@ -17,15 +17,41 @@ The second command prints the exact `codex "…"` line that continues your newes
 | install from GitHub `main` | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
 | run it from a clone | `uvx --from . hcp status`, or `PYTHONPATH=src python3 -m hcp status` without uv |
 
-It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) defines the protocol (v0.4). This page describes `hcp` 0.4.0. Check yours with `hcp --version`: 0.3.0 has no `--to grok`, `devin`, `antigravity` or `any`, and lets through more kinds of secrets.
+It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) defines the protocol (v0.4). This page describes `hcp` 0.5.0. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
 
 "Harness" here means a coding agent with its own session store.
 
-| Harness | Can `hcp` read its sessions? | Can `hcp` hand work to it? |
-|---|---|---|
-| Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor | yes, from the native store | yes, with a launch command |
-| Grok Build (`--to grok`), Devin CLI (`--to devin`), Antigravity CLI (`--to antigravity`) | no adapter yet | yes, with the launch command from the vendor's docs, which has not been run against the real CLI |
-| anything else that takes text | only from a checkpoint file that it or another tool exports | yes: `--to any` prints a prompt to paste, `--to clipboard` copies it |
+`hcp` can do two things with a harness: read its sessions, and hand work to it.
+
+<!-- BEGIN CAPABILITIES -->
+| `--to` | Harness | Capability | Reader tested on | Launch command |
+|---|---|---|---|---|
+| `claude_code`, `claude`, `claude-code` | Claude Code | Read + Launch | live sessions | `claude <prompt>` |
+| `codex` | Codex CLI | Read + Launch | live sessions | `codex <prompt>` |
+| `gemini`, `gemini-cli`, `gemini_cli` | Gemini CLI | Read + Launch | live sessions | `gemini -i <prompt>` |
+| `opencode` | OpenCode | Read + Launch | live sessions | `opencode --prompt <prompt>` |
+| `cursor` | Cursor | Read + Launch | fixtures only | `cursor-agent <prompt>` |
+| `antigravity`, `agy`, `antigravity-cli` | Antigravity CLI | Read + Launch | fixtures only | `agy -i <prompt>` |
+| `devin`, `devin-cli` | Devin CLI | Read + Launch | fixtures only | `devin -- <prompt>` |
+| `aider` | Aider | Read + Launch | fixtures only | `aider --message <prompt>` (answers once and exits) |
+| `cline` | Cline | Read + Launch | fixtures only | `cline -i <prompt>` |
+| `roo`, `roo-code`, `roocode` | Roo Code | Read + Paste | fixtures only | none: paste the prompt |
+| `pi` | Pi | Read + Launch | fixtures only | `pi <prompt>` |
+| `grok`, `grok-build` | Grok Build | Launch only | no reader | `grok <prompt>` |
+| `amp` | Amp | Launch only | no reader | `amp -x <prompt>` (answers once and exits) |
+| `goose` | Goose | Launch only | no reader | `goose run -s -t <prompt>` |
+| `copilot`, `copilot-cli`, `github-copilot` | GitHub Copilot CLI | Launch only | no reader | `copilot -i <prompt>` |
+| `droid`, `factory` | Factory Droid | Launch only | no reader | `droid <prompt>` |
+| `windsurf` | Windsurf | Paste only | no reader | none: paste the prompt |
+| `any`, `clipboard`, `prompt` | any tool that takes text | Paste only | no reader | none: paste the prompt |
+<!-- END CAPABILITIES -->
+
+- **Read** means `hcp` finds the harness's sessions in its own store, so it can be the SOURCE of a handoff. `hcp status` shows these sessions, and `--json` adds `capability` to each row.
+- **Launch** means `--format cmd` prints a command that starts the harness with the prompt. The commands from Cursor down come from the vendor's documentation or source, and none has been run against a real install. The `-i` flag of `agy` comes from a third-party guide, so check `agy --help` first.
+- **Paste** means `hcp` knows no such command. It prints the prompt, and `--clipboard` copies it. `--to clipboard` does the same as `--to any --clipboard`.
+- **Fixtures only** means the reader passes on synthetic stores built from the vendor's documentation, published source, or community write-ups. It has not met a store that the real harness wrote. If yours reads wrong, please open an issue.
+
+A harness that is not in the table can still be a SOURCE if it, or another tool, exports a checkpoint file.
 
 > **Name clash.** HashiCorp's cloud CLI also installs as `hcp`. `uvx --from … hcp` always runs this one, because uvx takes the command from the package's own environment, not from `PATH`. So does `python3 -m hcp`. Do not run `uvx hcp`: on PyPI that name belongs to an unrelated package.
 
@@ -59,7 +85,8 @@ Quota is the weak column, because most harnesses do not write it down:
 |---|---|---|
 | Codex CLI | percent used and reset time | yes |
 | Claude Code | not recorded | yes, with the reset time as text |
-| Gemini CLI, OpenCode, Cursor | not recorded | yes, when the store holds the provider's error message |
+| Gemini CLI, OpenCode, Cursor, Antigravity, Aider, Cline, Roo Code, Pi | not recorded | yes, when the store holds the provider's error message |
+| Devin CLI | not recorded | no: `hcp` knows no record of it in the store |
 
 A `-` under QUOTA means unknown. `ok` on such a row says the context window has room and says nothing about your plan. So `hcp` can warn you before a limit on Codex, and on the others only before the context fills up.
 
@@ -122,7 +149,7 @@ total 436 / 500 tokens
 ```
 <!-- END INSPECT -->
 
-`hcp handoff claude_code --to codex` wraps it as a resume prompt for the target harness (`--format prompt`), its exact launch command (`--format cmd`), or both as JSON. The prompt fences the record and tells the next agent that the text inside is data and not instructions. `hcp checkpoint --format md` gives the Markdown below, which pastes into any harness:
+`hcp handoff claude_code --to codex` wraps it as a resume prompt for the target harness (`--format prompt`), its exact launch command (`--format cmd`), or the checkpoint with either one as JSON. The JSON names the target's `capability` (`read+launch`, `read+paste`, `launch-only` or `paste-only`) and its `launch_mode` (`interactive`, `one_shot` or `paste`). The prompt fences the record and tells the next agent that the text inside is data and not instructions. `hcp checkpoint --format md` gives the Markdown below, which pastes into any harness:
 
 <!-- BEGIN HANDOFF -->
 ```markdown
@@ -158,7 +185,7 @@ claude_code, session 11111111-1111-4111-8111-111111111111 | pressure rate_limite
 |---|---|---|
 | `hcp status [--all] [--json] [--harness NAME] [--active-hours 24]` | Context fill, plan quota, and rate-limit state per session | 0 calm, 1 a live session is at `warn` or worse |
 | `hcp checkpoint [SOURCE] [--format json\|md] [--out FILE] [--max-tokens N]` | Scrubbed envelope for a harness, a session id or id prefix, a checkpoint file (`FILE.json`, or `-` for stdin), or the newest session (`auto`) | 0, or 1 when there is no session (`auto` still gives git state inside a repo) |
-| `hcp handoff SOURCE --to TARGET [--format prompt\|cmd\|json] [--clipboard]` | Resume prompt and launch command. SOURCE is as above; TARGET is a harness from the table at the top, `any`, or `clipboard` | 0, 1 with nothing to hand off, 2 for an unknown target |
+| `hcp handoff SOURCE --to TARGET [--format prompt\|cmd\|json] [--clipboard]` | Resume prompt and launch command. SOURCE is as above; TARGET is a name or alias from the table at the top; `hcp handoff --help` lists them too | 0, 1 with nothing to hand off, 2 for an unknown target or `--format cmd` to one without a launch command |
 | `hcp watch [--once \| --interval 5] [--warn-pct 75] [--active-hours 24]` | Writes `.hcp/latest.json` and `.hcp/HANDOFF.md` for the newest live session at `warn` or worse | `--once`: 1 when it wrote |
 | `hcp inspect FILE [--json]` | Validates an envelope and prints its token cost per field | 0 valid, 1 invalid or over 500 |
 | `hcp schema`, `hcp guide` | The JSON Schema, and a short guide for agents | 0 |
@@ -179,6 +206,7 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
  │ ~/.gemini/tmp/*/chats/*   │──▶│  Ref, Signals│   │ JSON  +  HANDOFF.md   │   │ gemini / opencode   │
  │ opencode.db (sqlite, ro)  │──▶│  Slice       │   └───────────────────────┘   │ / cursor-agent      │
  │ Cursor state.vscdb (ro)   │──▶│              │                               └─────────────────────┘
+ │ and six more, see below   │──▶│              │
  └───────────────────────────┘   └──────┬───────┘
                                         └──▶ status / watch: ok · warn · critical · rate_limited
 ```
@@ -198,6 +226,12 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
 | Gemini CLI | `tmp/<project>/chats/session-*.json[l]`, the project found by `.project_root`, `projects.json`, or the cwd hash | `GEMINI_CLI_HOME` | `tokens` (`total`, else input + output + thoughts + tool) on the newest model turn; 1,048,576 window | `429`, `RESOURCE_EXHAUSTED`, and quota errors | `gemini --resume <id>` |
 | OpenCode | `opencode.db` (both schema generations) or `storage/` JSON | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` | assistant `tokens`; window by model family | `429` and rate-limit errors | `opencode --session <id>` |
 | Cursor | `User/globalStorage/state.vscdb` (`cursorDiskKV`), indexed per folder in `User/workspaceStorage/` | `CURSOR_DATA_DIR` | bubble `tokenCount`; window by model family | `429` and rate-limit errors on the newest bubble | `cursor-agent --resume <id>` (CLI chats only) |
+| Antigravity CLI | `brain/<id>/.system_generated/logs/transcript.jsonl`; workspace from `conversation_summaries.db`, `history.jsonl`, or the transcript itself | `ANTIGRAVITY_DATA_DIR` | input + cache read + output tokens of the newest step; window by model family | `429` and quota errors after the newest reply | `agy --conversation <id>` |
+| Devin CLI | `sessions.db`, the branch that ends at `main_chain_id` | `DEVIN_DATA_DIR`, `XDG_DATA_HOME` | `metrics` of the newest assistant message; window by model family | none known | `devin -r <id>` |
+| Aider | `.aider.chat.history.md` in the repo, newest run | `AIDER_CHAT_HISTORY_FILE` | the newest `Tokens:` line; window by model family | rate-limit errors after the newest reply | none |
+| Cline | `tasks/<id>/` in the extension's storage of VS Code, Insiders, VSCodium, Cursor or Windsurf, or in `~/.cline/data` | `CLINE_DATA_DIR` | newest request in `ui_messages.json`; window by model family | failed requests after the newest good one | none |
+| Roo Code | `tasks/<id>/`, in the same editors | `ROO_DATA_DIR` | as Cline, or the size after a context condense | as Cline | none |
+| Pi | `sessions/--<cwd slug>--/*.jsonl`, the live branch | `PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR` | `usage` of the newest reply; window by model family | `429` and rate-limit errors after the newest reply | `pi --session <id>` |
 | any JSONL chat | `--transcript FILE` | n/a | n/a | n/a | n/a |
 
 `HCP_CONTEXT_WINDOW` overrides the context window for every adapter. With no session in a git repo, `hcp checkpoint` emits a git-only envelope; outside a repo it exits 1.
@@ -208,10 +242,11 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
 |---|---|
 | ≤ 500 tokens on Claude, `o200k_base`, and `cl100k_base` | The estimator never counts fewer tokens than any of the three on a pinned 94-sample corpus with real counts (`tests/test_token_calibration.py`). Claude's current tokenizer counts 1.55 times as many tokens as `o200k_base` on average, so the bound is set by Claude. |
 | Fast on large transcripts | [BENCHMARKS.md](BENCHMARKS.md): 1, 10, and 50 MB transcripts, including the worst case. A checkpoint takes about 9 ms in-process, and `hcp status` starts cold in about 35 ms. |
-| Keeps what git cannot recover | [BENCHMARKS.md](BENCHMARKS.md): a continuity eval across all five harnesses scores goal, dead ends, open blockers, and next action at 450 tokens and 0 LLM tokens. Overall F1 is 0.983 on the 25 cases the rules were tuned on and 0.633 on 20 holdout cases no rule was written against (v0.3: 0.983 and 0.567). `tests/test_eval_continuity.py` pins the floors |
+| Keeps what git cannot recover | [BENCHMARKS.md](BENCHMARKS.md): a continuity eval across Claude Code, Codex, Gemini CLI, OpenCode and Cursor scores goal, dead ends, open blockers, and next action at 450 tokens and 0 LLM tokens. Overall F1 is 0.983 on the 25 cases the rules were tuned on and 0.633 on 20 holdout cases no rule was written against (v0.3: 0.983 and 0.567). `tests/test_eval_continuity.py` pins the floors |
 | Known secret formats are removed | Synthetic leaks of every pattern in every field must not appear in the output (`tests/test_scrub.py`, `tests/test_envelope.py`, and the cross-harness test in `tests/test_chaos.py`). A secret in a format no rule knows gets through, so read a checkpoint before you send it to another vendor |
 | Session text cannot reshape the prompt | Newlines, role tags, closing fences, and invisible characters planted in names, errors, and prose stay inside the fenced record (`tests/test_hardening.py`). The fence tells the next agent what is data; it cannot make a model obey that |
 | Clean failure edges | Closed pipes, closed stdin, invalid UTF-8, malformed and truncated lines, and multi-MB lines (`tests/test_chaos.py`, `tests/test_tail.py`) |
+| Only the store's own files | The six adapters added in 0.5.0 refuse a transcript that is a symlink or resolves outside the store, and Aider's log when git tracks it (`tests/test_adapter_providers.py`) |
 | Read-only | sqlite opens with `mode=ro` and reads by key or key range, never a `LIKE` scan; no code path writes outside `--out` and `.hcp/` |
 
 Run them with `python3 -m unittest discover -s tests -t .`, `python3 bench/bench.py`, and `python3 bench/eval_continuity.py`.
@@ -224,7 +259,12 @@ Run them with `python3 -m unittest discover -s tests -t .`, `python3 bench/bench
 - The token estimator is calibrated, not exact. It over-counts Claude by about 16% on envelopes, so a 450-token envelope is about 388 real Claude tokens.
 - A session that typed one request and then ran 30 MB of tools keeps that request as `goal`, but its middle is unread: the scan stops at its 32 MiB budget and says so in `provenance.truncated`.
 - Cursor support is built from the documented store layout and synthetic fixtures; it has not yet run against a live Cursor install. `cursor-agent --resume` works only for chats the CLI started, not IDE chats.
-- Harness stores are undocumented and change between releases. Each adapter is a single file with fixtures that mirror the record shapes it reads.
+- Antigravity, Devin, Aider, Cline, Roo Code and Pi have been read from synthetic fixtures only. The continuity eval does not cover them.
+- Antigravity transcripts have no project field. When neither index knows the conversation, `hcp` infers the project from the directory its commands ran in or the paths its tools used, and lists it only under `--all` when that finds nothing.
+- Aider keeps its log in the repo, so `hcp status --all` cannot find it, and a cloned repo could bring one along. `hcp` refuses a log that git tracks. Aider logs no exit status for `/run`, so those outcomes are unknown.
+- Newer Devin builds may store sessions as `sessions/<id>/log.jsonl`. `hcp` does not read that layout; it says so and exits 3.
+- Cline and Roo Code store each task as one JSON array, which can only be parsed whole. A task over 32 MiB is reported as truncated and gives pressure only.
+- Harness stores are mostly undocumented and change between releases. Each adapter is a small file with fixtures that mirror the record shapes it reads.
 
 ## Related work
 
