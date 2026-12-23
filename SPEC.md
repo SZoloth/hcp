@@ -1,6 +1,6 @@
-# Harness Continuity Protocol (HCP) v0.4
+# Harness Continuity Protocol (HCP) v0.5
 
-Status: draft for review. Protocol version `0.4`. Envelope schema id `hcp.checkpoint.v1`.
+Status: draft for review. Protocol version `0.5`. Envelope schema id `hcp.checkpoint.v1`.
 
 HCP lets a coding session continue in a different harness, or in a fresh session of the same harness, after a quota limit, a full context window, or a deliberate switch. It has two hard constraints:
 
@@ -163,6 +163,7 @@ Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo
 | `open_blockers` | string[] | what a resuming agent must check before retrying, newest first (section 4.6): each failed command that no later run of the same invocation fixed, each error event that no later successful command followed, and each dead end (`dead end: …`), suspected cause (`suspect: …`) or pending check (`to check: …`) the session stated in its own words. A consumer must not repeat a dead end blindly. Quota, rate-limit, overload and dropped-stream errors are not blockers; they block the source harness's model API, not the work, and pressure lives in `pressure`. |
 | `next_action` | string | rule in section 4.4 |
 | `redactions_applied` | integer | count of scrubber replacements made while building this envelope, including in text that was later cut to fit. A non-zero count tells the consumer that the session held secrets or home paths. |
+| `privacy` | `"off"` | present only when the producer left personal details in (section 4.3), added in protocol 0.5 |
 | `provenance` | object | `truncated` (the scan stopped on its byte budget before the start of the transcript) and `dropped` (items and cuts made to fit the token budget). Every content field is a heuristic extraction from native records. |
 
 ### 4.2 Token budget
@@ -185,18 +186,24 @@ A producer MUST scrub every string in the envelope before it emits or writes it.
 - keys with a published prefix from other vendors (the reference list is `_VENDOR` in `src/hcp/scrub.py`), session cookies, webhook and bot URLs, and signatures, keys and codes in query strings
 - `Bearer`, `Basic` and other authorization values, and JWTs, including a JWT cut before its signature
 - PEM private key blocks
-- passwords quoted in prose (`the password "…"`), and credentials inside URLs (`scheme://user:password@host`) and on command lines (`curl -u user:password`, `--password value`)
+- passwords quoted in prose (`the password "…"`), and credentials inside URLs (`scheme://user:password@host`, and `user:password@host` without the scheme) and on command lines (`curl -u user:password`, `--password value`)
 - `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents
-- email addresses
-- phone numbers: North American numbers written in groups or after `+1`, numbers of any country written with `+` and a country code, and ten digits after a label such as `phone:`. Ten digits with neither SHOULD stay, because they are more often a timestamp or an id.
-
-A producer SHOULD let its user list names to protect, and MUST then replace each with `[REDACTED:name]` in every string except the fixed values (`schema`, `source_harness`, `level`, `head_sha` and the timestamps). Matching ignores letter case and whatever joins the words of a name (spaces, `.`, `_`, `-` or nothing). A producer that is given a list it cannot use MUST stop instead of going on without it.
-
-A producer that shortens text before it scrubs MUST NOT cut through a phone number or a listed name, because half of one matches no pattern.
 
 It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements the scrubber made, counted before fitting. Fitting MUST NOT cut through a `[REDACTED:<kind>]` marker. A scrubbed string MUST scrub to itself.
 
 A producer MUST also remove characters a reader cannot see (control, zero-width, bidirectional and tag characters, and lone surrogates) before it matches any pattern, because one inside a key would hide the key. It MUST keep names, ids, branches and paths on one line.
+
+**Personal details are a setting.** The rules above have no off switch. Three kinds of personal detail do, under one setting, `privacy`, which is `on` or `off`:
+
+- email addresses
+- phone numbers: North American numbers written in groups or after `+1`, numbers of any country written with `+` and a country code, and ten digits after a label such as `phone:`. Ten digits with neither SHOULD stay, because they are more often a timestamp or an id.
+- names the user lists
+
+`privacy` is optional for the user, not for the producer: a producer MUST support both values, and MUST use `on` when the user has not chosen. With `on`, it MUST replace each of these with `[REDACTED:<kind>]`. With `off`, it leaves them in, MUST still apply every rule above, and MUST set the envelope field `privacy` to `"off"`, so a reader knows that the text may name people. An envelope without the field makes no such statement. A producer that is given a value it does not know MUST stop.
+
+A producer SHOULD let its user list names to protect, and MUST then, while `privacy` is `on`, replace each with `[REDACTED:name]` in every string except the fixed values (`schema`, `source_harness`, `level`, `head_sha` and the timestamps). Matching ignores letter case and whatever joins the words of a name (spaces, `.`, `_`, `-` or nothing). A producer that is given a list it cannot use MUST stop instead of going on without it.
+
+A producer that shortens text before it scrubs MUST NOT cut through a phone number or a listed name, because half of one matches no pattern.
 
 Scrubbing is a safety net and cannot be complete: a secret in a format no rule knows gets through. A consumer that sends an envelope to a third-party model should still read it first.
 
@@ -284,7 +291,7 @@ An envelope carries text that an attacker may have written: a web page an agent 
 
 1. A producer MUST keep the envelope's text from changing the shape of what it is embedded in (sections 4.3, 4.5 and 5).
 2. A consumer MUST present the text to a model as data, and MUST NOT run a command only because an envelope holds it. `next_action` is what the last session meant to do, to be checked against the repo.
-3. A consumer that takes an envelope from elsewhere MUST validate it, drop fields it does not know, and scrub it again. Another producer may not have scrubbed it.
+3. A consumer that takes an envelope from elsewhere MUST validate it, drop fields it does not know, and scrub it again. Another producer may not have scrubbed it. When its own `privacy` is `on`, it cleans an envelope marked `off` and MUST then remove the `privacy` field. It MUST NOT add the field to an envelope that came without it.
 
 Fencing lowers the risk and does not remove it: a model can still follow a sentence that it was told is data.
 
@@ -305,9 +312,9 @@ A conforming consumer:
 
 ## 9. Versioning
 
-The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Protocol 0.4 split producers into exporters and store readers, made the blocker labels normative, added section 7, and changed the prompt; no field changed. The schema `$id` moved to a URL this project controls. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
+The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Protocol 0.4 split producers into exporters and store readers, made the blocker labels normative, added section 7, and changed the prompt; no field changed. Protocol 0.5 made the scrubbing of personal details a setting and added `privacy`. The schema `$id` moved to a URL this project controls. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
 
-## 10. Out of scope for v0.4
+## 10. Out of scope for v0.5
 
 - Writing a native session file into the target harness. Stores change shape between releases, and HCP stays read-only.
 - Model-written summaries. They cost tokens, which constraint 1 rules out.

@@ -252,6 +252,10 @@ RULES: List[Rule] = [
     # prose: the password "Tr0ub4dor&3"
     _rule("secret", r"(?P<keep>\b(?:password|passphrase|passcode|passwd|secret|token|api key)\s+(?:is\s+|was\s+|of\s+)?)" + _NOT_REDACTED
           + r"(?P<val>\"[^\"\s]{4,}\"|'[^'\s]{4,}'|`[^`\s]{4,}`)", re.I, _quoted_secret),
+    # admin:pass@db.example.com, with no scheme. Its tail looks like an email address, but it is a secret, so it must go
+    # when `privacy` is off too. Not "mailto:ana@example.com", a line number from grep, or "origin:git@github.com".
+    _rule("url_password", r"(?P<keep>(?<![\w.%+@-])(?!(?:mailto|e-?mail|to|from|cc|bcc|by|reply-to|author|contact|\d+):)[\w.%+@-]+:)(?!git@)"
+          r"(?P<val>[^\s:@/\[\]\"'<>]{3,})(?=@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-]))", re.I),
     _rule("email", r"(?<![\w.%+-])(?!git@)[\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])(?!:[A-Za-z0-9_~./-])"),
     _rule(
         "secret",
@@ -280,8 +284,20 @@ RULES: List[Rule] = [
 
 KINDS = sorted({r.name for r in RULES if not r.name.startswith("home")} | {"name"})
 _HOME_TOKEN = "~"
+PERSONAL = ("email", "phone")   # what `privacy(False)` lets through, with the listed names. Never a secret or a home path
+_PRIVACY = True
 _NAMES = None   # the user's protected names, a names.Finder; None when there are none
 _CONTRACT = frozenset(("schema", "source_harness", "level", "head_sha", "captured_at", "resets_at"))   # fixed values, never a person's name
+
+
+def privacy(on: bool) -> None:
+    """Set whether every Scrubber in this process redacts personal details. Secrets and home paths always go."""
+    global _PRIVACY
+    _PRIVACY = on
+
+
+def privacy_on() -> bool:
+    return _PRIVACY
 
 
 def protect(names: Iterable[str]) -> None:
@@ -342,7 +358,7 @@ class Scrubber:
 
     def __init__(self, home: Optional[str] = None):
         self.count = 0
-        self._rules = list(RULES)
+        self._rules = [r for r in RULES if _PRIVACY or r.name not in PERSONAL]
         home = (home or "").rstrip("/\\")
         if len(home) > 1 and home != "~":
             # git reports real paths, so a symlinked $HOME must match in both spellings, longest first

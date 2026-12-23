@@ -71,6 +71,8 @@ SCHEMA = {
                                                   "and the dead ends, suspicions and checks the session stated"},
         "next_action": _SHORT,
         "redactions_applied": {"type": "integer", "minimum": 0},
+        "privacy": {"enum": ["off"], "description": "present when the producer left personal details (emails, phone "
+                                                    "numbers, listed names) in; secrets are still redacted"},
         "provenance": {
             "type": "object",
             "additionalProperties": True,

@@ -24,7 +24,7 @@ The second command prints the exact `codex "…"` line that continues your newes
 | install from GitHub `main` | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
 | run it from a clone | `uvx --from . hcp status`, or `PYTHONPATH=src python3 -m hcp status` without uv |
 
-It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) defines the protocol (v0.4). This page describes `hcp` 0.6.0. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
+It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) defines the protocol (v0.5). This page describes `hcp` 0.7.0. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
 
 "Harness" here means a coding agent with its own session store.
 
@@ -217,6 +217,17 @@ export HCP_NAMES=~/.config/hcp/names.txt    # or set it once, instead of passing
 Phone numbers go without any setup and become `[REDACTED:phone]`: North American numbers written in groups (`303-555-0142`, `(303) 555-0142`), and international ones that start with `+`. Ten digits in a row stay, because in a session they are usually a timestamp or an id, unless they follow `+1` or a label such as `phone:`.
 
 Both need 0.6.0 or later.
+
+### Turning the privacy setting off
+
+Hiding names, phone numbers and email addresses is optional. Turn it off when the next agent needs them:
+
+```sh
+hcp handoff claude_code --to codex --privacy off
+export HCP_PRIVACY=off    # or set it once; --privacy on overrides it for one run
+```
+
+API keys, passwords, tokens and home paths are always removed, whatever this is set to. A checkpoint made with it off carries `"privacy": "off"`, so whoever receives it knows it may name people. `off` also sets aside the list in `HCP_NAMES`; `--names` together with `off` is a wrong call (exit 2). The setting is part of the protocol ([SPEC.md](SPEC.md), section 4.3) and needs 0.7.0 or later.
 
 ## How it works
 

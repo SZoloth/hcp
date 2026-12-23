@@ -33,6 +33,8 @@ LEAKS = [
     ("private_key", "-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ", "b3BlbnNzaC1rZXk"),
     ("url_password", "postgres://app:hunter2hunter2@db.internal:5432/prod", "hunter2hunter2"),
     ("url_password", "redis://:s3cr3tpass@cache:6379", "s3cr3tpass"),
+    ("url_password", "connect admin:s3cr3tpass@db.example.com:5432/app", "s3cr3tpass"),
+    ("url_password", "https://dana@example.com:s3cr3tpass@x.example.com/r", "s3cr3tpass"),
     ("email", "mail jane.doe+work@example.co.uk about it", "jane.doe"),
     ("email", "From: bob@corp.example.com.", "bob@corp"),
     ("secret", "export FOO_API_KEY=abc123def456ghi", "abc123def456ghi"),
