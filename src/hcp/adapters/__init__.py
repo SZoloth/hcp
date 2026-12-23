@@ -30,7 +30,7 @@ from collections.abc import Mapping
 # One module name per adapter; add a new adapter here.
 MODULES = ("claude_code", "codex", "gemini", "opencode", "cursor", "antigravity", "devin", "aider", "cline", "roo", "pi")
 # Adapters whose reader has met only synthetic fixtures, never a store that the real harness wrote.
-FIXTURE_ONLY = ("cursor", "antigravity", "devin", "aider", "cline", "roo", "pi")
+FIXTURE_ONLY = ("cursor", "aider", "cline", "roo")
 ALIASES = {"claude": "claude_code", "claude-code": "claude_code", "gemini-cli": "gemini", "gemini_cli": "gemini",
            "agy": "antigravity", "antigravity-cli": "antigravity", "devin-cli": "devin", "roo-code": "roo", "roocode": "roo"}
 

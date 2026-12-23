@@ -71,7 +71,7 @@ An adapter MUST locate sessions without any setup in the harness. It MUST resolv
 | `roo` | `ROO_DATA_DIR` | `globalStorage/rooveterinaryinc.roo-cline` of the same editors | as `cline`, with the workspace in `tasks/<id>/history_item.json` |
 | `pi` | `PI_CODING_AGENT_SESSION_DIR`, then `PI_CODING_AGENT_DIR` | `~/.pi/agent` | `sessions/--<cwd slug>--/<time>_<id>.jsonl`; the first line is a header with the cwd, and entries form a tree by `parentId` |
 
-`claude_code`, `codex`, `gemini` and `opencode` have been run against live stores. The other seven are verified against synthetic fixtures only.
+`claude_code`, `codex`, `gemini`, `opencode`, `antigravity`, `devin` and `pi` have been run against live stores. The other four are verified against synthetic fixtures only.
 
 An adapter SHOULD refuse a transcript that is a symlink or resolves outside its store. It MUST do so when the store sits inside the project, because a cloned repo can carry a planted one; it MUST also refuse such a file when version control tracks it.
 

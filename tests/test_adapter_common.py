@@ -23,13 +23,19 @@ class ModelWindow(unittest.TestCase):
             ("claude-opus-4-5[1m]", 1_000_000), ("sonnet-4.5", 200_000), ("opus", None), ("claude-sonnet-5-5", 1_000_000),
             ("claude-haiku-5-5", 1_000_000), ("claude-5.5-sonnet", 1_000_000), ("anthropic.Claude-Sonnet-5", 1_000_000),
             ("us.anthropic.claude-opus-5-5-v1:0", 1_000_000),
+            ("claude-fable-5-2", 1_000_000),
+            ("claude-mythos-5-1", 1_000_000),
         ):
             with self.subTest(model=model):
                 self.assertEqual(_common.model_window(model), size)
 
     def test_other_families_and_unknown_models(self):
         self.assertEqual(_common.model_window("gpt-5-codex"), 400_000)
+        self.assertEqual(_common.model_window("gpt-5.4"), 1_050_000)
+        self.assertEqual(_common.model_window("openai/gpt-5.4-mini"), 400_000)
         self.assertEqual(_common.model_window("gemini-2.5-pro"), 1_048_576)
+        self.assertEqual(_common.model_window("swe-2-flash-medium"), 262_144)
+        self.assertIsNone(_common.model_window("swe-2-high"))
         for model in ("auto", "", "llama-3"):
             self.assertIsNone(_common.model_window(model))
 

@@ -1,8 +1,8 @@
 """Antigravity CLI adapter: <root>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl.
 
 Each line is one step. A PLANNER_RESPONSE carries the reply and its `tool_calls`; the results are the steps after it,
-matched by position, because nothing in a result names its call. A command that fails still has status DONE, and
-only its text gives the exit code.
+matched by position, because nothing in a result names its call. A command that fails still has status DONE. Newer
+builds record its `exit_code`; before that, only its text gives the code.
 
 A transcript has no field for the project. The workspace comes from the first of these that knows it: the
 optional `conversation_summaries.db`, `history.jsonl`, a `Workspace` line that the CLI itself wrote into the transcript, the
@@ -19,7 +19,7 @@ from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, contained, error_line, head_goal, json_obj, known_window,
-                                  open_ro, problem, repo_root, same_dir, store_errors, text_of, uri_path, user_text)
+                                  open_ro, problem, real_int, repo_root, same_dir, store_errors, text_of, uri_path, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "antigravity"
@@ -27,10 +27,12 @@ LABEL = "Antigravity CLI"
 ENV = ("ANTIGRAVITY_DATA_DIR",)
 
 SHELL_TOOLS = ("run_command",)
-EDIT_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file")
-PATH_ARGS = ("TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath", "SearchDirectory", "Cwd")
+EDIT_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content")   # the last three: older builds
+EDIT_ARGS = ("Path", "TargetFile")
+NOT_DONE = ("RUNNING", "CANCELED", "INVALID")     # an edit in one of these states changed nothing yet
+PATH_ARGS = ("Path", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath", "SearchDirectory", "Cwd")
 BOOKKEEPING = ("CHECKPOINT", "CONVERSATION_HISTORY", "SYSTEM_MESSAGE", "EPHEMERAL_MESSAGE")
-MAX_CONVERSATIONS = 200       # newest transcripts considered by discovery
+MAX_CONVERSATIONS = 200       # newest transcripts discovery opens to find a workspace the indexes do not give
 MAX_ROWS = 2000               # rows read of the summaries database, newest first
 EDGE_BYTES = 1 << 16          # read from each end of a transcript to find its workspace
 REQUEST, REQUEST_END = "<USER_REQUEST>", "</USER_REQUEST>"
@@ -196,11 +198,16 @@ def discover(cwd: Optional[str] = None, limit: int = 20) -> List[Ref]:
     index = _Index()
     out: List[Ref] = []
     unplaced = False
-    for mtime, sid, path in found[:MAX_CONVERSATIONS]:
+    opened = 0
+    for mtime, sid, path in found:
         if len(out) >= limit:
             break
         if sid in index.children or not contained(path, brain):
             continue
+        if sid not in index.dirs:
+            opened += 1
+            if opened > MAX_CONVERSATIONS:
+                continue
         dirs = _workspaces(sid, path, mtime, index)
         unplaced = unplaced or not dirs
         hit = next((d for d in dirs if same_dir(d, cwd)), "")
@@ -302,13 +309,17 @@ class _Scan:
             if not isinstance(cmd, str):
                 return
             head, _, output = text.partition("\nOutput:")     # the CLI's own words come first; the command's can say anything
-            code = _EXIT.search(head)
-            ok = False if refused else int(code.group(1)) == 0 if code else True if _PASSED.search(head) else None
+            found = _EXIT.search(head)
+            code = real_int(result.get("exit_code"))
+            if code is None and found:
+                code = int(found.group(1))
+            ok = False if refused else code == 0 if code is not None else True if _PASSED.search(head) else None
             self.col.add(Event("command", fold(cmd, 200), ok, error_line(output or _EXIT.sub("", head)) if ok is False else ""))
         elif refused:
             self.col.add(Event("error", fold("%s: %s" % (name, error_line(text) or "failed"), 200)))
-        elif name in EDIT_TOOLS and isinstance(args.get("TargetFile"), str):
-            self.col.add(Event("edit", uri_path(args["TargetFile"]) or args["TargetFile"]))
+        elif name in EDIT_TOOLS and result.get("status") not in NOT_DONE:
+            path = next((args[k] for k in EDIT_ARGS if isinstance(args.get(k), str) and args[k]), "")
+            self.col.add(Event("edit", uri_path(path) or path))
 
 
 def _result_text(rec: dict) -> str:
