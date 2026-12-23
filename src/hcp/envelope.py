@@ -14,7 +14,7 @@ from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 from hcp import SCHEMA_ID, gitinfo, prose, schema, tokens
 from hcp.model import ASSISTANT_CHARS, CRITICAL_PCT, RECENT_REPLIES, WANT, WARN_PCT, Event, Session, fold, one_line, safe_id
-from hcp.scrub import Scrubber
+from hcp.scrub import Scrubber, privacy_on
 
 SCRUB_LIMIT = 2000        # longer strings are cut before scrubbing so a 1 MB tool output costs nothing
 HARD_STR = 400            # schema maxLength for every free-text field
@@ -35,7 +35,7 @@ EMPTY = {
     "model": "", "captured_at": "", "dirty_files": [], "diff_stat": "",
     "pressure": {"level": "unknown", "context_pct": None, "quota_used_pct": None, "note": "", "resets_at": None},
     "goal": "", "recent_intents": [], "last_assistant_state": "", "files_touched": [], "recent_commands_or_errors": [],
-    "open_blockers": [], "next_action": "", "provenance": {"truncated": False, "dropped": 0},
+    "open_blockers": [], "next_action": "", "privacy": "", "provenance": {"truncated": False, "dropped": 0},
 }
 KEEP = {"level"}   # nested keys kept even when empty
 CAPS = {"recent_intents": WANT["user"], "files_touched": WANT["edit"],
@@ -411,6 +411,7 @@ def _assemble(session: Optional[Session], cwd: str, warn_pct: float, critical_pc
         "open_blockers": blockers,
         "next_action": next_action,
         "redactions_applied": 0,
+        "privacy": "" if privacy_on() else "off",
         "provenance": {
                        "truncated": bool(session.truncated) if session else False, "dropped": 0},
     }
@@ -899,6 +900,8 @@ def adopt(cp: dict, max_tokens: int = schema.DEFAULT_TOKENS) -> dict:
     out = expand(_only_known(cp, schema.SCHEMA))
     _cap(out)   # first, so a hostile file cannot make the scrubber read a megabyte
     out = scrubber.walk(out)
+    if privacy_on():
+        out.pop("privacy", None)
     if out["session_id"] and not safe_id(out["session_id"]):
         out["session_id"] = ""
     out["redactions_applied"] += scrubber.count

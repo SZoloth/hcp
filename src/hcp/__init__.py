@@ -1,4 +1,4 @@
 """Harness Continuity Protocol reference implementation."""
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 PROTOCOL = "0.1"
 SCHEMA_ID = "hcp.checkpoint.v1"

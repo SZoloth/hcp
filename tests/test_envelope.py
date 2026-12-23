@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from hcp import envelope, schema, tokens, validate
+from hcp.scrub import privacy
 from hcp.model import Event, Ref, Session, Signals
 from tests.test_gitinfo import HAVE_GIT, git, write
 
@@ -79,6 +80,10 @@ def noisy(seed, events=300, width=2500, sid="s-1"):
         else:
             evs.append(Event(kind, text()))
     return session(evs, Signals(context_tokens=170000, context_window=200000), sid=sid)
+
+
+def setUpModule():
+    privacy(False)   # the default, whatever an in-process CLI test left behind
 
 
 class Base(unittest.TestCase):
@@ -173,8 +178,8 @@ class Fit(Base):
             with self.subTest(budget=budget, session=None):
                 with self.assertRaises(ValueError):
                     self.build(None, max_tokens=budget)
-        self.assertLessEqual(tokens.count_json(self.build(None, max_tokens=100)), 100)
-        self.assertLessEqual(tokens.count_json(self.build(rich(sid=UUID), max_tokens=200)), 200)
+        self.assertLessEqual(tokens.count_json(self.build(None, max_tokens=110)), 110)
+        self.assertLessEqual(tokens.count_json(self.build(rich(sid=UUID), max_tokens=208)), 208)
 
     def test_the_search_gives_the_stepwise_reference_result(self):
         sessions = [rich(sid=UUID)] + [noisy(seed, events=60 + 50 * seed, width=300 + 700 * seed) for seed in range(4)]
@@ -327,7 +332,7 @@ class Compact(Base):
 
     def test_empty_optional_fields_are_absent_and_required_ones_stay(self):
         cp = self.build(None, cwd="")
-        self.assertEqual(set(cp), set(schema.REQUIRED))
+        self.assertEqual(set(cp), set(schema.REQUIRED) | {"privacy"})
         self.assertEqual(cp["pressure"], {"level": "unknown"})
         self.assertEqual((cp["session_id"], cp["repo_root"], cp["branch"], cp["head_sha"], cp["redactions_applied"]), ("", "", "", "", 0))
         self.assertEqual(validate.errors(cp), [])
@@ -339,7 +344,7 @@ class Compact(Base):
         full["pressure"].update(context_pct=None, quota_used_pct=0.0, note="", resets_at=None)
         full["provenance"].update(truncated=False, dropped=0)
         cp = envelope.compact(full)
-        self.assertEqual(set(cp), set(schema.REQUIRED))
+        self.assertEqual(set(cp), set(schema.REQUIRED) | {"privacy"})
         self.assertEqual(cp["pressure"], {"level": "unknown", "quota_used_pct": 0.0})  # a measured 0 is data
 
     def test_compact_keeps_what_has_a_value(self):
@@ -483,7 +488,7 @@ class GitOnly(Base):
         self.assertEqual(cp["source_harness"], "generic")
         self.assertEqual(cp["session_id"], "")
         self.assertEqual(cp["branch"], "main")
-        self.assertEqual(set(cp), set(schema.REQUIRED) | {"dirty_files", "diff_stat"})   # nothing else is emitted
+        self.assertEqual(set(cp), set(schema.REQUIRED) | {"dirty_files", "diff_stat", "privacy"})   # nothing else is emitted
         cp = envelope.expand(cp)
         self.assertRegex(cp["head_sha"], r"^[0-9a-f]{8}$")
         self.assertEqual(cp["dirty_files"], [" M a.txt"])
@@ -499,7 +504,7 @@ class GitOnly(Base):
         self.assertEqual(cp["repo_root"], "~/plain")
         self.assertEqual(cp["head_sha"], "")
         self.assertEqual(cp["pressure"], {"level": "unknown"})
-        self.assertEqual(set(cp), set(schema.REQUIRED))
+        self.assertEqual(set(cp), set(schema.REQUIRED) | {"privacy"})
 
     def test_outside_a_repo_repo_root_is_the_scrubbed_session_cwd(self):
         elsewhere = os.path.join(self.tmp, "work", "app")

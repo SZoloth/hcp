@@ -12,7 +12,7 @@
   },
   "goal": "/review the auth module",
   "recent_intents": [
-    "Why did the header say Bearer [REDACTED:bearer] earlier? Do…",
+    "Why did the header say Bearer…",
     "Rerun the login test, then run the linter."
   ],
   "last_assistant_state": "Lint passes, but test_login still fails on the token expiry assertion.",
@@ -43,6 +43,7 @@
   ],
   "next_action": "Next I'll check the token expiry comparison in x.py.",
   "redactions_applied": 8,
+  "privacy": "off",
   "provenance": {
     "dropped": 13
   },

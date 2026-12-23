@@ -6,7 +6,7 @@ import unittest
 
 from hcp import names
 from hcp.model import fold
-from hcp.scrub import RULES, Scrubber, protect
+from hcp.scrub import RULES, Scrubber, protect, privacy
 
 JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\nVTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u\n-----END RSA PRIVATE KEY-----"
@@ -33,6 +33,18 @@ LEAKS = [
     ("private_key", "-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ", "b3BlbnNzaC1rZXk"),
     ("url_password", "postgres://app:hunter2hunter2@db.internal:5432/prod", "hunter2hunter2"),
     ("url_password", "redis://:s3cr3tpass@cache:6379", "s3cr3tpass"),
+    ("url_password", "connect admin:s3cr3tpass@db.example.com:5432/app", "s3cr3tpass"),
+    ("url_password", "https://dana@example.com:s3cr3tpass@x.example.com/r", "s3cr3tpass"),
+    # credentials that only the email or phone rule hid, so `privacy off` printed them
+    ("url_password", "connect admin:p@ssw0rd@db.example.com:5432/app", "ssw0rd"),
+    ("url_password", "connect admin:ab/cd12xy@db.example.com", "cd12xy"),
+    ("url_password", "proxy 10234:hunter2@proxy.example.com:8080", "hunter2"),
+    ("url_password", "https://tok12345678abc@api.example.com/x", "tok12345678abc"),
+    ("cli_password", "sqlplus scott/tiger@db.example.com:1521/orcl", "tiger"),
+    ("cli_password", "sqlplus -S scott/tiger@orcl", "tiger"),
+    ("secret", "the password is hunter2@example.com", "hunter2"),
+    ("secret", "pwd: hunter2@example.com", "hunter2"),
+    ("secret", "passcode: 303-555-0142", "555-0142"),
     ("email", "mail jane.doe+work@example.co.uk about it", "jane.doe"),
     ("email", "From: bob@corp.example.com.", "bob@corp"),
     ("secret", "export FOO_API_KEY=abc123def456ghi", "abc123def456ghi"),
@@ -193,6 +205,14 @@ CLEAN = [
     "call_id 3035550142 and excel 3035550142 and hotel 3035550142 and phone 1767607200",
     "build 20251103-1234567:AA and /c/Users and /mnt/c/data and src/-home-page/x",
 ]
+
+
+def setUpModule():
+    privacy(True)   # these tests cover every rule; tests/test_privacy.py covers the setting
+
+
+def tearDownModule():
+    privacy(False)
 
 
 class Leaks(unittest.TestCase):

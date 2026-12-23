@@ -21,6 +21,7 @@
   ],
   "next_action": "Next I'll check the token expiry comparison in x.py.",
   "redactions_applied": "twelve",
+  "privacy": "off",
   "provenance": {
     "dropped": 14
   }

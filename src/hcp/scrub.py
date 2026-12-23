@@ -114,6 +114,11 @@ def _credential_pair(m: "re.Match[str]") -> bool:
     return bool(sep) and bool(pw) and not _placeholder(pw)
 
 
+def _bare_password(m: "re.Match[str]") -> bool:
+    """`12:ana@example.com` is a line number and an address; `10234:hunter2@proxy.example.com` is a proxy login."""
+    return not _placeholder(m.group("val")) and (not m.group("user").isdigit() or _opaque(m.group("val")))
+
+
 def _port_mapping(m: "re.Match[str]") -> bool:
     return re.fullmatch(r"\d{1,5}(?::\d{1,5})?", m.group("val")) is None
 
@@ -170,6 +175,7 @@ def _rule(name: str, pattern: str, flags: int = 0, accept=None) -> Rule:
     return Rule(name, re.compile(pattern, flags), accept)
 
 
+_DOMAIN = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])"
 _ARG = r"(?:\\?\"[^\"\\\n]*\\?\"|'[^'\n]*'|[^\s\"'\\]+)"   # one shell word, quoted or not
 _SAME_COMMAND = r"(?:[^\n|;&]*?|(?:[^\n|;&\"']|\"[^\"\n]*\"|'[^'\n]*')*?)"   # a quoted "|" or "&" does not end it
 
@@ -228,7 +234,7 @@ RULES: List[Rule] = [
           + _NOT_REDACTED + r"(?P<val>[^\s&#\"'<>\\]{12,})", re.I, _opaque_value),
     _rule("url_password", r"(?P<keep>\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s:/@]*:)(?!\d{2,5}/)"
           + _NOT_REDACTED + r"[^\s,;\"']+(?=@)"),
-    _rule("url_password", r"(?P<keep>\bhttps?://)(?P<val>[A-Za-z0-9_-]{20,})(?=@)", 0, _opaque_value),
+    _rule("url_password", r"(?P<keep>\bhttps?://)(?P<val>[A-Za-z0-9_-]{12,})(?=@)", 0, _opaque_value),
     # The password may hold "@": the userinfo ends at the last "@" before the host. The password ends at "@", or, when a cut made before scrubbing removed the "@", at the cut ("…" or the
     # end of the text). A cut tail must be 8+ characters and not all digits, so "host:8080" stays a port.
     _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@\[]*:)" + _NOT_REDACTED
@@ -252,6 +258,18 @@ RULES: List[Rule] = [
     # prose: the password "Tr0ub4dor&3"
     _rule("secret", r"(?P<keep>\b(?:password|passphrase|passcode|passwd|secret|token|api key)\s+(?:is\s+|was\s+|of\s+)?)" + _NOT_REDACTED
           + r"(?P<val>\"[^\"\s]{4,}\"|'[^'\s]{4,}'|`[^`\s]{4,}`)", re.I, _quoted_secret),
+    # A password shaped like an email address or a phone number: "password is hunter2@example.com". With `privacy` off,
+    # no later rule would take it.
+    _rule("secret", r"(?P<keep>\b(?:password|passphrase|passcode|passwd|pass|pwd|secret|token|api key)\s*(?:[:=]|\bis\b|\bwas\b)\s*)" + _NOT_REDACTED
+          + r"(?P<val>[^\s\"',;<>]+@" + _DOMAIN + r"|\+?\(?\d{3}\)?[-. ]?\d{3}[-. ]\d{4}(?!\d))", re.I),
+    # sqlplus scott/tiger@db.example.com
+    _rule("cli_password", r"(?P<keep>\b(?:sqlplus|sqlcl|sqlldr|expdp|impdp|rman)\b" + _SAME_COMMAND + r"\s[\"']?[\w$#.-]+/)" + _NOT_REDACTED
+          + r"(?P<val>[^\s/\"']+)(?=@)", re.I, _argument_secret),
+    # admin:pass@db.example.com, with no scheme. Its tail looks like an email address, but it is a secret, so it must go
+    # when `privacy` is off too. The password may hold "@" and "/", so it ends at the last "@" before a host. Not
+    # "mailto:ana@example.com", a line number from grep, a URL, a port and a path, or "origin:git@github.com".
+    _rule("url_password", r"(?P<keep>(?<![\w.%+@-])(?!(?:mailto|e-?mail|to|from|cc|bcc|by|reply-to|author|contact):)(?P<user>[\w.%+@-]+):)"
+          r"(?!git@|//|\d{2,5}/)" + _NOT_REDACTED + r"(?P<val>[^\s:\[\]\"'<>]{3,})(?=@" + _DOMAIN + ")", re.I, _bare_password),
     _rule("email", r"(?<![\w.%+-])(?!git@)[\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])(?!:[A-Za-z0-9_~./-])"),
     _rule(
         "secret",
@@ -280,8 +298,20 @@ RULES: List[Rule] = [
 
 KINDS = sorted({r.name for r in RULES if not r.name.startswith("home")} | {"name"})
 _HOME_TOKEN = "~"
+PERSONAL = ("email", "phone")   # what only `privacy(True)` hides, with the listed names. Never a secret or a home path
+_PRIVACY = False   # the protocol's default (SPEC 4.3)
 _NAMES = None   # the user's protected names, a names.Finder; None when there are none
 _CONTRACT = frozenset(("schema", "source_harness", "level", "head_sha", "captured_at", "resets_at"))   # fixed values, never a person's name
+
+
+def privacy(on: bool) -> None:
+    """Set whether every Scrubber in this process redacts personal details. Secrets and home paths always go."""
+    global _PRIVACY
+    _PRIVACY = on
+
+
+def privacy_on() -> bool:
+    return _PRIVACY
 
 
 def protect(names: Iterable[str]) -> None:
@@ -342,7 +372,7 @@ class Scrubber:
 
     def __init__(self, home: Optional[str] = None):
         self.count = 0
-        self._rules = list(RULES)
+        self._rules = [r for r in RULES if _PRIVACY or r.name not in PERSONAL]
         home = (home or "").rstrip("/\\")
         if len(home) > 1 and home != "~":
             # git reports real paths, so a symlinked $HOME must match in both spellings, longest first
