@@ -12,7 +12,7 @@ from typing import List, Optional, Tuple
 from hcp import __version__, adapters, core, schema
 from hcp.adapters import _common
 from hcp.model import CRITICAL_PCT, WARN_PCT, safe_id
-from hcp.scrub import Scrubber
+from hcp.scrub import Scrubber, protect
 
 MIN_TOKENS = 220   # build() fits a 36-character session id from 200 tokens; 20 more for a longer harness name or counts
 MAX_STDIN = 1 << 20
@@ -22,18 +22,18 @@ MAX_CANDIDATES = 5
 CLIPBOARDS = (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"])
 
 GUIDE = """\
-hcp reads the session stores below, read-only: 0 LLM tokens, no network, no hooks.
+hcp reads the session stores below, read-only: 0 LLM tokens.
 
 hcp status [--all] [--json]        context %, headroom, quota, level
 hcp checkpoint [SOURCE] [--out F]  scrubbed checkpoint, <= 500 tokens (--format md); SOURCE = harness|id|auto|FILE.json
 hcp handoff SOURCE --to TARGET     prompt (--format prompt|json|cmd, --clipboard); targets: hcp handoff --help
-hcp watch [--once]                 write .hcp/ handoff files under pressure
-hcp inspect FILE|-                 validate a checkpoint, count tokens
-hcp schema                         the checkpoint JSON Schema
+hcp watch [--once]                 write .hcp/ files under pressure
+hcp inspect FILE|-                 validate, count tokens
+hcp schema                         the JSON Schema
 
 Stores: claude_code, codex, gemini, opencode, cursor, antigravity, devin, aider, cline, roo, pi.
 Also --to: grok, amp, goose, copilot, droid, windsurf, any.
-Flags: --cwd, --warn-pct 75, --active-hours 24. Env: HCP_CONTEXT_WINDOW.
+Flags: --cwd, --warn-pct 75, --active-hours 24, --names FILE (to redact). Env: HCP_CONTEXT_WINDOW, HCP_NAMES.
 Exit: 0 ok, 1 pressure or invalid checkpoint, 2 bad usage, 3 store failed.
 """
 
@@ -113,6 +113,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", metavar="COMMAND", parser_class=_Parser)
     sub.required = True
 
+    def names(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--names", metavar="FILE",
+                        help='names to redact, one per line or JSON {"terms": []} (default: the file in HCP_NAMES)')
+
     def add(name: str, help: str, cwd: bool = True) -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help, description=help)
         if cwd:
@@ -133,6 +137,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--harness", metavar="NAME", help="only this harness: " + ", ".join(adapters.ADAPTERS))
     sp.add_argument("--all", action="store_true", help="every project, not only --cwd")
     sp.add_argument("--limit", type=int, default=20, metavar="N", help="show at most N sessions (default 20)")
+    names(sp)
 
     sp = add("checkpoint", "build a scrubbed checkpoint of a session (at most 500 tokens)")
     sp.add_argument("source", nargs="?", metavar="SOURCE", help="harness name, session id, checkpoint FILE.json or auto (default auto)")
@@ -142,6 +147,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", metavar="FILE", help="write here (atomically) instead of stdout")
     sp.add_argument("--transcript", metavar="FILE", help="read a generic JSONL transcript instead of a harness store")
     thresholds(sp, active=False)
+    names(sp)
 
     sp = add("handoff", "print what continues a session in another harness")
     sp.add_argument("source", metavar="SOURCE", help="harness name, session id, checkpoint FILE.json or auto")
@@ -153,6 +159,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--format", choices=("prompt", "json", "cmd"), default="prompt")
     sp.add_argument("--clipboard", action="store_true", help="copy the prompt (pbcopy, wl-copy or xclip)")
     thresholds(sp, active=False)
+    names(sp)
 
     sp = add("watch", "write .hcp/latest.json and .hcp/HANDOFF.md while a session is under pressure")
     thresholds(sp)
@@ -160,6 +167,7 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--once", action="store_true", help="check once; exit 1 if a session is under pressure")
     mode.add_argument("--interval", type=float, default=5.0, metavar="SECONDS", help="poll period (default 5)")
     sp.add_argument("--for", type=float, dest="duration", metavar="SECONDS", help="stop after this long")
+    names(sp)
 
     sp = add("inspect", "validate a checkpoint file and show its token cost", cwd=False)
     sp.add_argument("file", metavar="FILE", help="checkpoint JSON, or - for stdin")
@@ -187,6 +195,27 @@ def _err(text: str) -> None:
         sys.stderr.write(_scrub(text) + "\n")
     except Exception:
         pass
+
+
+def _load_names(a: argparse.Namespace) -> None:
+    """Protect the names in --names or HCP_NAMES. A list that cannot be used stops the run: going on would print the names."""
+    protect(())
+    if "names" not in vars(a):   # a command that prints no session text
+        return
+    path = a.names if a.names is not None else os.environ.get("HCP_NAMES", "")
+    source = "--names" if a.names is not None else "HCP_NAMES"
+    if not path and a.names is None:
+        return
+    from hcp.names import NamesError, load
+    path = os.path.expanduser(path)
+    if not os.path.isfile(path):
+        raise UsageError("%s: no such file: %s" % (source, path or '""'))
+    try:
+        protect(load(path))
+    except NamesError as e:
+        raise UsageError("%s: %s %s" % (source, path, e))
+    except OSError as e:
+        raise StoreFailed("%s: cannot read %s (%s)" % (source, path, e.strerror or type(e).__name__))
 
 
 def _cwd(a: argparse.Namespace) -> str:
@@ -541,6 +570,7 @@ def _run(argv: Optional[List[str]]) -> int:
     a = _build_parser().parse_args(argv)
     _common.PROBLEMS.clear()
     try:
+        _load_names(a)
         code = COMMANDS[a.cmd](a)
         for p in _common.PROBLEMS:
             _err("hcp: cannot read a store: " + p)

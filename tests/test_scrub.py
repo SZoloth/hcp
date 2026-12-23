@@ -1,6 +1,12 @@
+import json
+import os
+import tempfile
+import unicodedata
 import unittest
 
-from hcp.scrub import RULES, Scrubber
+from hcp import names
+from hcp.model import fold
+from hcp.scrub import RULES, Scrubber, protect
 
 JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\nVTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u\n-----END RSA PRIVATE KEY-----"
@@ -112,6 +118,14 @@ LEAKS += [
      for prefix in ("sk-or-v1-", "gsk_", "xai-", "SG.", "dop_v1_", "pypi-", "shpat_", "lin_api_", "vcp_", "ntn_", "figd_", "dapi",
                     "sbp_", "hvs.", "pplx-", "dp.pt.", "tskey-auth-", "dckr_pat_", "whsec_", "AGE-SECRET-KEY-1")]
 
+LEAKS += [("phone", "ring " + number + ", then wait", number) for number in (
+    "303-555-0142", "(303) 555-0142", "(303)555-0142", "(303)5550142", "303.555.0142", "303 555 0142", "303-5550142",
+    "1-303-555-0142", "+1 303 555 0142", "+1 (303) 555-0142", "+13035550142", "1-8005550142", "303\u2011555\u20110142",
+    "303-555-0142 x12", "+44 20 7946 0958", "+442079460958", "+447911 123456", "+33 6 12 34 56 78",
+    "\u0663\u0660\u0663-\u0665\u0665\u0665-\u0660\u0661\u0664\u0662")]
+LEAKS += [("phone", label + "3035550142 today", "3035550142") for label in (
+    "phone: ", "Phone number is ", "tel:", '{"phone": "', '{\\"mobile\\": \\"', "userPhone=", "phone_number=", "call me at ", "fax #")]
+
 # Text that looks a little like a secret but is ordinary and must come through byte for byte.
 CLEAN = [
     "Refactor the parser and add retry logic around the sync client.",
@@ -160,6 +174,23 @@ CLEAN = [
     "redis://cache:6379/0 and mongodb://db:27017/app and http://[::1]:8080/x",
     "basic understanding, Basic YWJjZGVmZ2hpamts, bearer: authentication-mechanism",
     "MIIT and MII and --token $GH_TOKEN and --api-key=<key> and docker login -u me",
+    # numbers that are not phone numbers
+    "+22-12-2026 09:30 deploy and +31.12.2026 23:59 and 2026-02-01 214530-0500 and 093000-0800",
+    "+202612220930 and +2026-12-22 1030 deploy and tool_call=3035550142 and call 3035550142ab",
+    "ts 1700000000 and 1767607200123 and exp=1767607200 and 2345678901 rows and id 3035550142",
+    "2026-12-22T03:45:36.000Z and 2026-12-22 10:30:45.303 and 20261222-303-555-0142",
+    "session 22222222-2222-4222-8222-222222222222 and 9f3c1a2b-4d5e-4303-a303-5550142b7c8d and aa11-b303-5550142c9d0e",
+    "listening on 127.0.0.1:8080, 192.168.100.2000 and 10.0.0.1:5432 and localhost:3000",
+    "src/app.py:303:55 and app.ts(303,55): error TS2345 and lines 303-555 and @@ -303,555 +303,555 @@",
+    "chrome 143.0.7499.109 and v300.250.1024 and python 3.13.1 and 0.303.555.0142 and node 22.12.0",
+    "input_tokens 9000 output 300 cache 182000 and 82% of 200k and 345678 tokens",
+    '"GET /x HTTP/1.1" 200 512 4096 and 500 512 4096',
+    "sizes 300 250 1024 512 and 12 303 555 1024 and 303 555 1024 77",
+    "  342  2893 12345 total and 3 passed, 303 failed in 5551.42s",
+    "+1700000000 and +2026122209 and +20261222093000 and +1,234,567 and UTC+0530",
+    "area 111-555-0142 and 211-555-0142 and 303-155-0142 are not assignable",
+    "card 4111 1111 1111 1111 and sha 3035550142ab and 9fceb02d0ae598e95dc970b74767f19372d61af8",
+    "call_id 3035550142 and excel 3035550142 and hotel 3035550142 and phone 1767607200",
     "build 20251103-1234567:AA and /c/Users and /mnt/c/data and src/-home-page/x",
 ]
 
@@ -313,6 +344,150 @@ class Walk(unittest.TestCase):
         self.assertEqual(src[secret][0], secret)
         self.assertEqual(s.count, 3)
         self.assertIsNot(out[secret], src[secret])
+
+
+class Names(unittest.TestCase):
+    """Names come from the user's file. Every one here is invented."""
+
+    LIST = ["Dana Whitfield", "Ana", "Ana Quillby", "Quillby Doe", "Jos\u00e9 N\u00fa\u00f1ez", "Zorblax", "$ecret Co", "name", "redacted"]
+
+    def setUp(self):
+        self.addCleanup(protect, ())
+        protect(self.LIST)
+
+    def test_a_name_goes_however_it_is_written(self):
+        for text, want in (
+                ("for Dana Whitfield, now", "for [REDACTED:name], now"),
+                ("DANA WHITFIELD's refund", "[REDACTED:name]'s refund"),
+                ("dana  whitfield / dana.whitfield / dana-whitfield / DanaWhitfield", " / ".join(["[REDACTED:name]"] * 4)),
+                ("src/dana_whitfield_refund.csv", "src/[REDACTED:name]_refund.csv"),
+                ("Jos\u00e9 N\u00fa\u00f1ez", "[REDACTED:name]"),
+                (unicodedata.normalize("NFD", "JOS\u00c9 N\u00da\u00d1EZ"), "[REDACTED:name]"),
+                ("Dana\u200b Whitfield", "[REDACTED:name]"),
+                ("pay $ecret Co today", "pay [REDACTED:name] today"),
+                ("x$ecret Co", "x[REDACTED:name]")):
+            with self.subTest(text=text):
+                self.assertEqual(Scrubber()(text), want)
+
+    def test_overlapping_names_leave_nothing_behind(self):
+        s = Scrubber()
+        self.assertEqual(s("Ana Quillby Doe left"), "[REDACTED:name] left")
+        self.assertEqual(s.count, 1)
+
+    def test_hard_places(self):
+        protect(self.LIST + ["\u7530\u4e2d\u592a\u90ce", "Van Der Berg", "Vanderberg Li", "Ed"])
+        for text, want in (
+                ("~/.claude/projects/-Users-dana-whitfield-code", "~/.claude/projects/-~-code"),
+                ("token=Dana Whitfield ok", "token=[REDACTED:secret] ok"),
+                ("Dana Whitfield@example.com", "[REDACTED:email]"),
+                ("Dana Whitfield_token=abc12345", "[REDACTED:name]_token=[REDACTED:secret]"),
+                ("printf 'Hi\\nDana Whitfield'", "printf 'Hi\\n[REDACTED:name]'"),
+                ("\u7530\u4e2d\u592a\u90ce\u3055\u3093\u306b\u96fb\u8a71", "[REDACTED:name]\u3055\u3093\u306b\u96fb\u8a71"),
+                ("src/dana_whitfield2.py", "src/[REDACTED:name]2.py"),
+                ("[REDACTED:Zorblax]", "[[REDACTED:name]:[REDACTED:name]]"),
+                ("Vanderberg Li left", "[REDACTED:name] left"),
+                ("id 3f2ed91a-4ed9-4ed1-8ed2-0123456789ed", "id 3f2ed91a-4ed9-4ed1-8ed2-0123456789ed")):
+            with self.subTest(text=text):
+                self.assertEqual(Scrubber()(text), want)
+
+    def test_any_mix_scrubs_to_itself(self):
+        import random
+        rnd = random.Random(3)
+        bits = ["303-555-0142", "(303) 555-0142", "+1", "+44 20 7946 0958", "Dana", "Whitfield", "Dana Whitfield", "ANA", "zorblax", "name",
+                "phone:", "3035550142", "token=", "password: ", "\u2026", " ", "-", ".", "_", "(", ")", "\n", "x", "1", "@example.com",
+                "/Users/ana/", "[REDACTED:phone]", "1700000000", '"', "call "]
+        for _ in range(4000):
+            text = "".join(rnd.choice(bits) for _ in range(rnd.randint(2, 9)))
+            once, again = Scrubber()(text), Scrubber()
+            self.assertEqual((again(once), again.count), (once, 0), repr(text))
+
+    def test_longer_words_stay(self):
+        for text in ("banana Analysis Zorblaxian", "Dana went to Whitfield Street", "the username field"):
+            self.assertEqual(Scrubber()(text), text)
+
+    def test_other_redactions_are_kept_whole_and_output_scrubs_to_itself(self):
+        text = "Ana dana.whitfield@example.com, 303-555-0142, token=Zx9_Zorblax_1234, name Zorblax /Users/zorblax/x"
+        once = Scrubber()(text)
+        self.assertEqual(once, "[REDACTED:name] [REDACTED:email], [REDACTED:phone], token=[REDACTED:secret], [REDACTED:name] [REDACTED:name] ~/x")
+        again = Scrubber()
+        self.assertEqual((again(once), again.count), (once, 0))
+
+    def test_fixed_values_of_the_checkpoint_are_not_names(self):
+        protect(["codex", "ok", "abc1234"])
+        doc = {"source_harness": "codex", "head_sha": "abc1234", "pressure": {"level": "ok"}, "branch": "codex/fix"}
+        self.assertEqual(Scrubber().walk(doc), dict(doc, branch="[REDACTED:name]/fix"))
+
+    def test_no_names_means_no_change(self):
+        protect(())
+        self.assertEqual(Scrubber()("Dana Whitfield"), "Dana Whitfield")
+
+    def test_hostile_text_stays_fast(self):
+        import time
+        for text in ("phone" + " " * 100000, "Ana " * 50000, "Ana [REDACTED:name] " * 10000, "Dana Whitfield a@b.co " * 20000, "Dana" + " " * 200000, "303-" * 50000,
+                     "+44 " * 50000, "1" * 200000, "-" * 200000):
+            start = time.perf_counter()
+            Scrubber()(text)
+            with self.subTest(text=text[:12]):
+                self.assertLess(time.perf_counter() - start, 4.0)
+
+    def test_ten_thousand_names_stay_fast(self):
+        import time
+        protect("Person%d Surname%d" % (i, i) for i in range(names.MAX_NAMES))
+        text = "person at the port " * 100 + "Person9999 Surname9999"
+        start = time.perf_counter()
+        self.assertTrue(Scrubber()(text).endswith("[REDACTED:name]"))
+        self.assertLess(time.perf_counter() - start, 2.0)
+
+
+class Phones(unittest.TestCase):
+    def test_neighbours_do_not_hide_a_number(self):
+        for text in ("303 555 0142 303 555 0143", "303 555 0142 303-555-0143", "303 555 0142\n303 555 0143", "ring +44 20 7946 0958 2026-12-22",
+                     "+442079460958 2026-12-22", "Dana+44 20 7946 0958", "Call 303 555 0142 10am-5pm", "phone: 303 5550142", "a\\n303.555.0142"):
+            with self.subTest(text=text):
+                out = Scrubber()(text)
+                self.assertNotRegex(out, r"014[23]|0958")
+                self.assertEqual(Scrubber()(out), out)
+
+
+class CutsBeforeScrubbing(unittest.TestCase):
+    """Adapters shorten text first. A cut must not leave half a phone number or half a name in it."""
+
+    def test_no_cut_leaves_a_piece(self):
+        self.addCleanup(protect, ())
+        protect(["Dana Whitfield"])
+        for secret, pieces in (("Dana Whitfield", ("Dana", "Whit")), ("(303) 555-0142", ("303", "555")), ("+1 303 555 0142", ("+1", "303"))):
+            text = "please ring " + secret + " about the refund that went out twice last week"
+            for limit in range(14, 60):
+                out = Scrubber()(fold(text, limit))
+                with self.subTest(secret=secret, limit=limit):
+                    self.assertFalse([p for p in pieces if p in out], out)
+                    self.assertLessEqual(len(fold(text, limit)), limit)
+
+
+class NamesFile(unittest.TestCase):
+    def load(self, text, name="names.txt"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, name)
+            with open(path, "wb") as f:
+                f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+            return names.load(path)
+
+    def test_both_formats(self):
+        self.assertEqual(self.load("\ufeff# people\r\nDana Whitfield\r\n\r\n  Ana  \n"), ["Dana Whitfield", "Ana"])
+        doc = json.dumps({"_comment": "x", "terms": ["Dana Whitfield"], "text_terms": ["Ana"]})
+        self.assertEqual(self.load(doc, "names.json"), ["Dana Whitfield", "Ana"])
+        self.assertEqual(self.load(doc), ["Dana Whitfield", "Ana"])
+        self.assertEqual(self.load("Dana\u200b Whitfield\n\u200b\n"), ["Dana Whitfield"])
+
+    def test_a_list_that_cannot_be_used_is_refused_without_quoting_it(self):
+        for text, name in (("", "n.txt"), ("# only a comment\n", "n.txt"), ('{"terms": []}', "n.json"), ('{"terms": ["Dana"', "n.json"),
+                           ('["Dana"]', "n.json"), ('{"terms": "Dana"}', "n.json"), ('{"terms": ["Dana", 3]}', "n.json"),
+                           ('{"terms": ["Dana"], "comms_builtin_regex": ["Da.a"]}', "n.json"), ('["Dana"]', "n.txt"),
+                           ('{"terms": ["Ana"], "names": ["Dana"]}', "n.json"), (b"Dana\xff\xfe", "n.txt"),
+                           ("Dana\n" * (names.MAX_NAMES + 1), "n.txt"), ("D" * (names.MAX_BYTES + 1), "n.txt")):
+            with self.subTest(text=text[:40]), self.assertRaises(names.NamesError) as caught:
+                self.load(text, name)
+            self.assertNotIn("Dana", str(caught.exception))
 
 
 class ProseSecrets(unittest.TestCase):

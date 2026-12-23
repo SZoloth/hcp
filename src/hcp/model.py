@@ -184,7 +184,7 @@ def fold(text: object, limit: int = 0) -> str:
     """Drop control characters, collapse whitespace, and cut to `limit` characters with an ellipsis.
 
     A cut falls on a word boundary when one lies in the last 40% of `limit`, so a token is never
-    split in two.
+    split in two. It never falls inside a phone number or a protected name.
     """
     s = " ".join(visible(str(text or "")).split())
     if not limit or len(s) <= limit:
@@ -195,4 +195,5 @@ def fold(text: object, limit: int = 0) -> str:
         space = head.rfind(" ")
         if space >= cut - int(limit * _TAIL_FRACTION):
             head = head[:space]
-    return head.rstrip() + "…"
+    from hcp.scrub import whole   # scrub imports this module
+    return s[:whole(s, len(head.rstrip()))].rstrip() + "…"

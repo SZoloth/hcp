@@ -196,6 +196,21 @@ Pressure is acted on only for live sessions, meaning sessions written within `--
 
 Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a store could not be read (a locked or corrupt database is named, never shown as "no session"), a checkpoint could not fit, or `.hcp` is a symlink, which `hcp` refuses to write through. `hcp watch` is optional: nothing else needs it running. If you leave `hcp watch --interval 5` in a spare terminal, `.hcp/HANDOFF.md` is already written when a limit hits, and any harness can read it without `hcp` installed.
 
+### Names and phone numbers
+
+`hcp` can keep the names of customers, colleagues or projects out of everything it prints and writes. List them in a file, one per line (`#` starts a comment line), or as JSON: `{"terms": ["Dana Whitfield"]}`.
+
+```sh
+hcp handoff claude_code --to codex --names ~/.config/hcp/names.txt
+export HCP_NAMES=~/.config/hcp/names.txt    # or set it once, instead of passing the flag
+```
+
+`status`, `checkpoint`, `handoff` and `watch` take the list. Each name becomes `[REDACTED:name]` in any letter case and however its words are joined: `Dana Whitfield` also covers `dana.whitfield`, `DanaWhitfield` and `src/dana_whitfield_refund.py`. A file whose path held a name is therefore listed under a path that does not exist. Only the names as you list them are covered, so add `Dana` on its own line if the first name alone should go too. If the list is missing, empty or broken, `hcp` exits 2 and prints no session text. Pass the list when you first build a checkpoint: one built without it may already hold a name cut short, and `hcp` cannot recognize half a name.
+
+Phone numbers go without any setup and become `[REDACTED:phone]`: North American numbers written in groups (`303-555-0142`, `(303) 555-0142`), and international ones that start with `+`. Ten digits in a row stay, because in a session they are usually a timestamp or an id, unless they follow `+1` or a label such as `phone:`.
+
+These two arrived after 0.5.0, so until the next release they need an install from `main`.
+
 ## How it works
 
 ```
@@ -212,7 +227,7 @@ Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a st
 ```
 
 - **Layer 1, adapters.** Each adapter finds sessions for a directory and reads one bounded slice from the end of the transcript, never the whole file. Lines over 1 MiB, such as pasted attachments, are skipped without parsing. The scan stops at the sixth-newest thing you typed, because older detail is stale. A second bounded read of the head (64 KiB, or 512 KiB when a harness preamble fills that) finds the ask that started the session, so a long or sparse session keeps its goal.
-- **Layer 2, envelope.** The slice and `git status` become `hcp.checkpoint.v1`. Every string passes through a deterministic scrubber that removes API keys, tokens, JWTs, private keys, URL credentials, and emails, and rewrites home paths to `~`. A fixed, ordered list of shrink steps then fits the envelope to the budget, so the same session always gives the same bytes. Empty fields are omitted, so the budget goes to content.
+- **Layer 2, envelope.** The slice and `git status` become `hcp.checkpoint.v1`. Every string passes through a deterministic scrubber that removes API keys, tokens, JWTs, private keys, URL credentials, emails, and phone numbers, and rewrites home paths to `~`. It also removes the names you list (see [Names and phone numbers](#names-and-phone-numbers)). A fixed, ordered list of shrink steps then fits the envelope to the budget, so the same session always gives the same bytes. Empty fields are omitted, so the budget goes to content.
 - **Layer 3, handoff.** The envelope becomes a prompt and an argv for the target harness.
 
 `open_blockers` holds what the next agent must check before retrying, which is the part of a session you cannot recover from `git diff`. It lists commands that failed and were not later fixed, plus the dead ends (`dead end: tried X, reverted because Y`), suspected causes (`suspect: …`), and pending checks (`to check: …`) that the session stated in its own words. Fixed patterns extract them with zero tokens, and they skip questions, conditionals, quoted docs, and code comments. Rate-limit, overload, and dropped-stream errors are left out, because they block the old harness's model API, not the work.

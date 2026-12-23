@@ -188,6 +188,11 @@ A producer MUST scrub every string in the envelope before it emits or writes it.
 - passwords quoted in prose (`the password "…"`), and credentials inside URLs (`scheme://user:password@host`) and on command lines (`curl -u user:password`, `--password value`)
 - `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents
 - email addresses
+- phone numbers: North American numbers written in groups or after `+1`, numbers of any country written with `+` and a country code, and ten digits after a label such as `phone:`. Ten digits with neither SHOULD stay, because they are more often a timestamp or an id.
+
+A producer SHOULD let its user list names to protect, and MUST then replace each with `[REDACTED:name]` in every string except the fixed values (`schema`, `source_harness`, `level`, `head_sha` and the timestamps). Matching ignores letter case and whatever joins the words of a name (spaces, `.`, `_`, `-` or nothing). A producer that is given a list it cannot use MUST stop instead of going on without it.
+
+A producer that shortens text before it scrubs MUST NOT cut through a phone number or a listed name, because half of one matches no pattern.
 
 It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements the scrubber made, counted before fitting. Fitting MUST NOT cut through a `[REDACTED:<kind>]` marker. A scrubbed string MUST scrub to itself.
 

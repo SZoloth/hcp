@@ -2,14 +2,15 @@
 
 Every string that leaves the process passes through a `Scrubber`. It applies a fixed, ordered table
 of rules (`RULES`); each match is replaced with `[REDACTED:<name>]` and counts as one redaction.
-Home directories collapse to `~`. Scrubbing already-scrubbed text changes nothing.
+Home directories collapse to `~`. Names the user listed (`protect`) go last. Scrubbing already-scrubbed
+text changes nothing.
 """
 from __future__ import annotations
 
 import base64
 import os
 import re
-from typing import Any, Callable, List, NamedTuple, Optional, Pattern
+from typing import Any, Callable, Iterable, List, NamedTuple, Optional, Pattern
 
 from hcp.model import visible
 
@@ -123,6 +124,48 @@ def _encoded(m: "re.Match[str]") -> bool:
     return bool(re.search(r"[0-9+/=]", val)) or sum(c.isupper() for c in val) >= 2
 
 
+def _us_number(digits: str) -> bool:
+    """Ten digits, or eleven with a leading 1, that North America could assign: no area code or exchange starts with 0 or 1."""
+    d = [int(c) for c in digits if c.isdecimal()]
+    if len(d) == 11 and d[0] == 1:
+        d = d[1:]
+    return len(d) == 10 and d[0] > 1 and d[3] > 1 and d[1:3] != [1, 1]
+
+
+def _phone(m: "re.Match[str]") -> bool:
+    """Digits grouped as a phone number. Ten bare digits are an id or a timestamp far more often, so they need `+1` or a label."""
+    if not _us_number(m.group("num")):
+        return False
+    before, after = m.string[max(0, m.start() - 14):m.start()], m.string[m.end():m.end() + 14]
+    if re.search(r"\d[-.]$", before) or re.match(r"[-.]\d", after):   # part of a longer id, version or decimal
+        return False
+    a, b = m.group("a"), m.group("b")
+    if m.group(0).startswith("+") or m.group("open") and a.startswith(")"):
+        return True
+    if not (a and b):
+        if before[-1:].isalnum() or after[:1].isalnum():   # inside a UUID: "9f3c-a303-5550142b..."
+            return False
+        if re.fullmatch(r"(?:[01]\d|2[0-3])[0-5]\d[0-5]\d-(?:0\d|1[0-2])(?:00|30)", m.group(0)):   # a time and its UTC offset
+            return False
+        return "-" in (a, b, m.group("one") and m.group("one")[-1])
+    if a == b == ".":
+        return not before[-1:].isalnum() or re.search(r"\\[nrt]$", before) is not None
+    if a.isspace() and b.isspace():   # a row of numbers: "200 512 4096", "300 250 1024 512"
+        round_area = m.group("area")[1:] == "00" and m.group("area")[0] in "234567"
+        row = re.search(r"\d\d\s$", before) and not re.search(r"\d{3}\D\d{3}\D\d{4}\s$", before) \
+            or re.match(r"\s\d\d", after) and not re.match(r"\s\(?\d{3}\D{1,2}\d{3}\D\d{4}", after)
+        return not (round_area or row)
+    return True
+
+
+def _foreign_phone(m: "re.Match[str]") -> bool:
+    """`+44 20 7946 0958` or `+447911 123456`. "+2026-12-22" and "+22-12-2026 09:30" are added lines in a diff."""
+    s = m.group(0)
+    if re.match(r"\+(?:[0-2]?\d|3[01])([-.])(?:0?[1-9]|1[0-2])\1(?:19|20)\d\d(?!\d)", s):
+        return False
+    return re.match(r"\+(?:\d{1,3}|44\d{2,4})\D", s) is not None and sum(c.isdecimal() for c in s) >= 9
+
+
 def _rule(name: str, pattern: str, flags: int = 0, accept=None) -> Rule:
     return Rule(name, re.compile(pattern, flags), accept)
 
@@ -137,6 +180,8 @@ _KEYWORD = r"(?:api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|secret|t
 # happens to start the same way ("pypi-publish-workflow-for-releases") stays.
 _VENDOR = (r"sk-or-v1-|gsk_|xai-|pplx-|do[oprt]_v1_|pypi-|shp(?:at|ca|pa|ss)_|lin_(?:api|oauth)_|vc[pkai]_|ntn_|figd_|dapi|sbp_|"
            r"hv[sbr]\.|r8_|dp\.(?:pt|st|ct|sa)\.|tskey-[a-z]+-|dckr_[a-z]?[po]at_|whsec_|AGE-SECRET-KEY-1|SG\.|glsa_|sq0[a-z]{3}-")
+
+_GAP = r"(?:[-.\u2010-\u2015]|[^\S\n])"   # between the groups of a phone number
 
 RULES: List[Rule] = [
     _rule("private_key", r"-{4,5} ?BEGIN" + _PEM_NAME + r".*?-{4,5} ?END" + _PEM_NAME, re.S),
@@ -217,6 +262,15 @@ RULES: List[Rule] = [
         re.I,
         _looks_secret,
     ),
+    # After every secret rule: a phone rule that ran first would cut digits out of a token and hide the rest of it.
+    _rule("phone", r"(?<!\d)(?P<num>(?P<one>\+?1" + _GAP + r"?)?(?P<open>\()?(?P<area>\d{3})(?P<a>\)?" + _GAP + r"?)\d{3}(?P<b>" + _GAP
+          + r"?)\d{4})(?!\d)(?:\s?(?:x|ext\.?)\s?\d{1,6}(?!\w))?", re.I, _phone),
+    # +442079460958. Eleven digits or more, and not a date: "+202612220930" is an added line in a diff.
+    _rule("phone", r"(?<![\d+])\+(?!20\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))[2-9]\d{10,12}(?!\d)"),
+    _rule("phone", r"(?<![\d+])\+[2-9]\d{0,2}(?:" + _GAP + r"?\(?\d{1,4}\)?){2,6}(?!\d)", 0, _foreign_phone),
+    _rule("phone", r"(?P<keep>(?:phone|mobile|fax|whatsapp|(?<![A-Za-z])(?:tel|cell|sms)|(?<![A-Za-z_])call(?: (?:me|us|him|her|them))?(?: (?:at|on|back))?)"
+          r"(?:[ _-]?(?:number|num|no))?\\?[\"']?\s*(?:(?:[:=#]|is\b)\s*)?\\?[\"']?)(?P<val>\+?(?:1" + _GAP + r"?)?\(?\d{3}\)?" + _GAP + r"?\d{3}" + _GAP + r"?\d{4})(?![^\W_])", re.I,
+          lambda m: _us_number(m.group("val"))),
     _rule("home_win", r"(?:\b[A-Za-z]:|\\{2,4}[\w.$-]+)[\\/]{1,2}(?:Users|Documents and Settings)[\\/]{1,2}(?:[\w.@+-]+(?: [\w.@+-]+)?(?=[\\/])|[\w.@+-]+)[\\/]{0,2}"),
     # a Windows drive as WSL and MSYS spell it, then Linux and macOS homes, then the user in Claude Code's project slugs
     _rule("home", r"(?<![\w.~/-])(?:/mnt)?/[a-z]/Users/[\w.@+-]+(?=/|\b)"),
@@ -224,7 +278,35 @@ RULES: List[Rule] = [
     _rule("home_slug", r"(?<=projects/)-(?:Users|home)-[A-Za-z0-9]+(?=-|/|\b)"),
 ]
 
+KINDS = sorted({r.name for r in RULES if not r.name.startswith("home")} | {"name"})
 _HOME_TOKEN = "~"
+_NAMES = None   # the user's protected names, a names.Finder; None when there are none
+_CONTRACT = frozenset(("schema", "source_harness", "level", "head_sha", "captured_at", "resets_at"))   # fixed values, never a person's name
+
+
+def protect(names: Iterable[str]) -> None:
+    """Make every Scrubber in this process redact `names` too. An empty list clears them."""
+    global _NAMES
+    names = list(names)
+    if names:
+        from hcp.names import Finder   # not at the top: most runs have no names, and status starts cold in 35 ms
+        _NAMES = Finder(names)
+    else:
+        _NAMES = None
+
+
+def whole(text: str, at: int) -> int:
+    """`at`, moved back to the start of the phone number or protected name it would cut in two.
+
+    Text is shortened before it is scrubbed, and half a name ("Dana Whit…") matches no rule.
+    """
+    base = max(0, at - 200)
+    near = text[base:at + 200]
+    spans = _NAMES.spans(near) if _NAMES else []
+    for rule in RULES:
+        if rule.name == "phone":
+            spans += [m.span() for m in rule.pattern.finditer(near) if rule.accept is None or rule.accept(m)]
+    return min([at] + [base + start for start, end in spans if base + start < at < base + end])
 
 
 def _redaction(rule: Rule, m: "re.Match[str]") -> str:
@@ -234,8 +316,25 @@ def _redaction(rule: Rule, m: "re.Match[str]") -> str:
         return _HOME_TOKEN + "/" if m.group(0).endswith(("\\", "/")) else _HOME_TOKEN
     if rule.name == "home_slug":
         return "-" + _HOME_TOKEN
+    return "[REDACTED:%s]" % rule.name
+
+
+def _kept(m: "re.Match[str]") -> int:
+    """How much of the start of a match stays: the label before a secret."""
     groups = m.groupdict()
-    return (groups.get("keep") or groups.get("keep2") or "") + "[REDACTED:%s]" % rule.name
+    return len(groups.get("keep") or groups.get("keep2") or "")
+
+
+def _splice(text: str, edits: list) -> str:
+    """`text` with each (start, end, new) put in place. An edit that runs into the one before it keeps only its own text."""
+    parts, at = [], 0
+    for start, end, new in edits:
+        parts += [text[at:max(at, start)], new]
+        at = max(at, end)
+    return "".join(parts + [text[at:]]) if edits else text
+
+
+_MAX_PASSES = 6
 
 
 class Scrubber:
@@ -252,26 +351,51 @@ class Scrubber:
                 exact = re.compile(r"(?<![A-Za-z0-9_.~-])" + re.escape(spelling) + r"(?![A-Za-z0-9_-])")
                 self._rules.insert(0, Rule("home", exact))
 
-    def __call__(self, text: str) -> str:
+    def __call__(self, text: str, names: bool = True) -> str:
         if not text:
             return text
         text = visible(text)   # a zero-width character inside a key would hide it from every rule
-        for rule in self._rules:
-            text = rule.pattern.sub(lambda m, r=rule: self._apply(r, m), text)
+        finder = _NAMES if names else None
+        for _ in range(_MAX_PASSES):   # one redaction can uncover another, and the result must scrub to itself
+            before = self.count
+            for rule in self._rules:
+                text = self._replace(rule, text, finder)
+            if finder:
+                spans = finder.spans(text)
+                self.count += len(spans)
+                text = _splice(text, [(start, end, "[REDACTED:name]") for start, end in spans])
+            if self.count == before:
+                break
         return text
 
-    def _apply(self, rule: Rule, m: "re.Match[str]") -> str:
-        if rule.accept is not None and not rule.accept(m):
-            return m.group(0)
-        self.count += 1
-        return _redaction(rule, m)
+    def _replace(self, rule: Rule, text: str, finder) -> str:
+        edits, spans, i = [], None, 0
+        for m in rule.pattern.finditer(text):
+            if rule.accept is not None and not rule.accept(m):
+                continue
+            self.count += 1
+            start, end = m.start() + _kept(m), m.end()
+            if finder:   # a rule that takes part of a name takes all of it, or the rest would stay
+                if spans is None:
+                    spans = finder.spans(text)
+                while i < len(spans) and spans[i][1] <= start:   # both run left to right
+                    i += 1
+                if i < len(spans) and spans[i][0] < start:
+                    start = spans[i][0]
+                j = i
+                while j < len(spans) and spans[j][1] <= end:
+                    j += 1
+                if j < len(spans) and spans[j][0] < end:
+                    end = spans[j][1]
+            edits.append((start, end, _redaction(rule, m)))
+        return _splice(text, edits)
 
     def walk(self, obj: Any) -> Any:
         """A scrubbed deep copy of a JSON value. Dict keys are left alone."""
         if isinstance(obj, str):
             return self(obj)
         if isinstance(obj, dict):
-            return {k: self.walk(v) for k, v in obj.items()}
+            return {k: self(v, names=False) if k in _CONTRACT and isinstance(v, str) else self.walk(v) for k, v in obj.items()}
         if isinstance(obj, (list, tuple)):
             return [self.walk(v) for v in obj]
         return obj
