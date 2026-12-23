@@ -46,10 +46,9 @@ class NamesCase(unittest.TestCase):
 
 
 class EveryOutput(NamesCase):
-    def test_without_a_list_the_name_shows_and_the_phone_does_not(self):
-        out = self.hcp("checkpoint", "claude_code").stdout.decode("utf-8")
-        self.assertIn("DanaWhitfield", out)
-        self.assertNotIn("555-0142", out)
+    def test_without_a_list_the_name_shows(self):
+        for setting in ("on", "off"):
+            self.assertIn("DanaWhitfield", self.hcp("checkpoint", "claude_code", "--privacy", setting).stdout.decode("utf-8"))
 
     def test_checkpoint_and_handoff(self):
         calls = (["checkpoint", "claude_code"], ["checkpoint", "claude_code", "--format", "md"],

@@ -39,15 +39,29 @@ class Privacy(NamesCase):
                 self.assertNotIn(KEY[:20], out)
                 self.assertNotIn("alice", out)
 
-    def test_on_is_the_default_and_changes_nothing(self):
+    def test_off_is_the_default(self):
         for call in FORMATS:
             with self.subTest(call=call):
                 out = self.out(*call)
+                self.assertEqual(out, self.out(*call, "--privacy", "off"))
+                self.assertEqual(out, self.out(*call, HCP_PRIVACY=""))
+        self.assertEqual(json.loads(self.out("checkpoint", "claude_code"))["privacy"], "off")
+
+    def test_on_hides_personal_details_in_every_format(self):
+        for call in FORMATS:
+            with self.subTest(call=call):
+                out = self.out(*call, "--privacy", "on")
                 self.assertNotIn("555-0142", out)
                 self.assertNotIn("@example.com", out)
-                self.assertEqual(out, self.out(*call, "--privacy", "on"))
-                self.assertEqual(out, self.out(*call, HCP_PRIVACY=""))
-        self.assertNotIn("privacy", json.loads(self.out("checkpoint", "claude_code")))
+                self.assertNotIn(KEY[:20], out)
+        self.assertNotIn("privacy", json.loads(self.out("checkpoint", "claude_code", "--privacy", "on")))
+
+    def test_a_list_of_names_turns_it_on(self):
+        for how in ({"args": ["--names", str(self.list)]}, {"env": {"HCP_NAMES": str(self.list)}}):
+            with self.subTest(how=how):
+                out = self.out("checkpoint", "claude_code", *how.get("args", []), **how.get("env", {}))
+                for text in ("555-0142", "@example.com", "Whitfield", "whitfield", '"privacy"'):
+                    self.assertNotIn(text, out)
 
     def test_the_flag_beats_the_environment(self):
         self.assertNotIn("555-0142", self.out("checkpoint", "claude_code", "--privacy", "on", HCP_PRIVACY="off"))
@@ -72,20 +86,20 @@ class Privacy(NamesCase):
     def test_a_consumer_with_privacy_on_cleans_an_envelope_made_with_it_off(self):
         path = self.tmp / "off.json"
         self.out("checkpoint", "claude_code", "--privacy", "off", "--out", str(path))
-        cp = json.loads(self.out("checkpoint", str(path)))
+        cp = json.loads(self.out("checkpoint", str(path), "--privacy", "on"))
         self.assertNotIn("privacy", cp)
         self.assertNotIn("555-0142", json.dumps(cp))
         self.assertEqual(json.loads(self.out("checkpoint", str(path), "--privacy", "off"))["privacy"], "off")
 
     def test_an_envelope_made_with_privacy_on_is_never_relabelled(self):
         path = self.tmp / "on.json"
-        self.out("checkpoint", "claude_code", "--out", str(path))
-        self.assertNotIn("privacy", json.loads(self.out("checkpoint", str(path), "--privacy", "off")))
+        self.out("checkpoint", "claude_code", "--privacy", "on", "--out", str(path))
+        self.assertNotIn("privacy", json.loads(self.out("checkpoint", str(path))))
 
 
 class Secrets(unittest.TestCase):
     def test_every_planted_secret_goes_with_privacy_off(self):
-        self.addCleanup(privacy, True)
+        self.addCleanup(privacy, False)
         privacy(False)
         for rule, text, planted in LEAKS:
             if rule not in PERSONAL:
@@ -93,10 +107,13 @@ class Secrets(unittest.TestCase):
                     self.assertNotIn(planted, Scrubber()(text))
 
     def test_an_address_after_a_label_is_not_a_password(self):
-        self.addCleanup(privacy, True)
+        self.addCleanup(privacy, False)
         privacy(False)
         for text in ("mailto:dana@example.com", "email:dana@example.com", "Email: dana@example.com", "notes.md:12:dana@example.com",
-                     "origin:git@github.com:me/app.git", "npm:react@18.2.0", "cc:dana@example.com"):
+                     "origin:git@github.com:me/app.git", "npm:react@18.2.0", "cc:dana@example.com",
+                     "12:dana@example.com", "http://localhost:3000/users/dana@example.com", "localhost:3000/users/dana@example.com",
+                     "GET /users/dana@example.com", "the password reset goes to dana@example.com", "password: ask dana@example.com",
+                     "https://dana@bitbucket.org/team/app", "tokens: call 303-555-0142"):
             with self.subTest(text=text):
                 self.assertEqual(Scrubber()(text), text)
 

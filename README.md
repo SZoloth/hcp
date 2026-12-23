@@ -125,6 +125,7 @@ A `-` under QUOTA means unknown. `ok` on such a row says the context window has 
   ],
   "next_action": "Next I'll check the token expiry comparison in x.py.",
   "redactions_applied": 8,
+  "privacy": "off",
   "provenance": {
     "dropped": 14
   }
@@ -151,8 +152,9 @@ last_assistant_state            37
 open_blockers                   90
 next_action                     31
 redactions_applied              14
+privacy                         11
 provenance                      19
-total 436 / 500 tokens
+total 444 / 500 tokens
 ```
 <!-- END INSPECT -->
 
@@ -203,31 +205,31 @@ Pressure is acted on only for live sessions, meaning sessions written within `--
 
 Exit code 2 means a wrong call, and stderr names the fix. Exit code 3 means a store could not be read (a locked or corrupt database is named, never shown as "no session"), a checkpoint could not fit, or `.hcp` is a symlink, which `hcp` refuses to write through. `hcp watch` is optional: nothing else needs it running. If you leave `hcp watch --interval 5` in a spare terminal, `.hcp/HANDOFF.md` is already written when a limit hits, and any harness can read it without `hcp` installed.
 
-### Names and phone numbers
+### Hiding names, phone numbers and emails
 
-`hcp` can keep the names of customers, colleagues or projects out of everything it prints and writes. List them in a file, one per line (`#` starts a comment line), or as JSON: `{"terms": ["Dana Whitfield"]}`.
+API keys, passwords, tokens and home paths are always removed. Personal details stay in unless you ask, because the next agent may need them. Turn `privacy` on to hide email addresses and phone numbers too:
+
+```sh
+hcp handoff claude_code --to codex --privacy on
+export HCP_PRIVACY=on    # or set it once; --privacy off overrides it for one run
+```
+
+To hide the names of customers, colleagues or projects as well, list them in a file, one per line (`#` starts a comment line), or as JSON: `{"terms": ["Dana Whitfield"]}`. Giving a list turns `privacy` on:
 
 ```sh
 hcp handoff claude_code --to codex --names ~/.config/hcp/names.txt
 export HCP_NAMES=~/.config/hcp/names.txt    # or set it once, instead of passing the flag
 ```
 
-`status`, `checkpoint`, `handoff` and `watch` take the list. Each name becomes `[REDACTED:name]` in any letter case and however its words are joined: `Dana Whitfield` also covers `dana.whitfield`, `DanaWhitfield` and `src/dana_whitfield_refund.py`. A file whose path held a name is therefore listed under a path that does not exist. Only the names as you list them are covered, so add `Dana` on its own line if the first name alone should go too. If the list is missing, empty or broken, `hcp` exits 2 and prints no session text. Pass the list when you first build a checkpoint: one built without it may already hold a name cut short, and `hcp` cannot recognize half a name.
+`status`, `checkpoint`, `handoff` and `watch` take both settings.
 
-Phone numbers go without any setup and become `[REDACTED:phone]`: North American numbers written in groups (`303-555-0142`, `(303) 555-0142`), and international ones that start with `+`. Ten digits in a row stay, because in a session they are usually a timestamp or an id, unless they follow `+1` or a label such as `phone:`.
+- **Names** become `[REDACTED:name]` in any letter case and however their words are joined: `Dana Whitfield` also covers `dana.whitfield`, `DanaWhitfield` and `src/dana_whitfield_refund.py`. A file whose path held a name is therefore listed under a path that does not exist. Only the names as you list them are covered, so add `Dana` on its own line if the first name alone should go too. If the list is missing, empty or broken, `hcp` exits 2 and prints no session text.
+- **Phone numbers** become `[REDACTED:phone]`: North American numbers written in groups (`303-555-0142`, `(303) 555-0142`), and international ones that start with `+`. Ten digits in a row stay, because in a session they are usually a timestamp or an id, unless they follow `+1` or a label such as `phone:`.
+- **Email addresses** become `[REDACTED:email]`.
 
-Both need 0.6.0 or later.
+Set `privacy` and the list when you first build a checkpoint: one built without them may already hold a name cut short, and `hcp` cannot recognize half a name. A checkpoint made with `privacy` off carries `"privacy": "off"`, so whoever receives it knows it may name people. `--privacy off` sets aside the list in `HCP_NAMES`, and `off` together with `--names` is a wrong call (exit 2).
 
-### Turning the privacy setting off
-
-Hiding names, phone numbers and email addresses is optional. Turn it off when the next agent needs them:
-
-```sh
-hcp handoff claude_code --to codex --privacy off
-export HCP_PRIVACY=off    # or set it once; --privacy on overrides it for one run
-```
-
-API keys, passwords, tokens and home paths are always removed, whatever this is set to. A checkpoint made with it off carries `"privacy": "off"`, so whoever receives it knows it may name people. `off` also sets aside the list in `HCP_NAMES`; `--names` together with `off` is a wrong call (exit 2). The setting is part of the protocol ([SPEC.md](SPEC.md), section 4.3) and needs 0.7.0 or later.
+The setting is part of the protocol ([SPEC.md](SPEC.md), section 4.3) and needs 0.7.0 or later. In 0.6.0, emails and phone numbers were always hidden: set `HCP_PRIVACY=on` to keep that.
 
 ## How it works
 
@@ -245,7 +247,7 @@ API keys, passwords, tokens and home paths are always removed, whatever this is 
 ```
 
 - **Layer 1, adapters.** Each adapter finds sessions for a directory and reads one bounded slice from the end of the transcript, never the whole file. Lines over 1 MiB, such as pasted attachments, are skipped without parsing. The scan stops at the sixth-newest thing you typed, because older detail is stale. A second bounded read of the head (64 KiB, or 512 KiB when a harness preamble fills that) finds the ask that started the session, so a long or sparse session keeps its goal.
-- **Layer 2, envelope.** The slice and `git status` become `hcp.checkpoint.v1`. Every string passes through a deterministic scrubber that removes API keys, tokens, JWTs, private keys, URL credentials, emails, and phone numbers, and rewrites home paths to `~`. It also removes the names you list (see [Names and phone numbers](#names-and-phone-numbers)). A fixed, ordered list of shrink steps then fits the envelope to the budget, so the same session always gives the same bytes. Empty fields are omitted, so the budget goes to content.
+- **Layer 2, envelope.** The slice and `git status` become `hcp.checkpoint.v1`. Every string passes through a deterministic scrubber that removes API keys, tokens, JWTs, private keys, and URL credentials, and rewrites home paths to `~`. With `privacy` on, it also removes emails, phone numbers, and the names you list (see [Hiding names, phone numbers and emails](#hiding-names-phone-numbers-and-emails)). A fixed, ordered list of shrink steps then fits the envelope to the budget, so the same session always gives the same bytes. Empty fields are omitted, so the budget goes to content.
 - **Layer 3, handoff.** The envelope becomes a prompt and an argv for the target harness.
 
 `open_blockers` holds what the next agent must check before retrying, which is the part of a session you cannot recover from `git diff`. It lists commands that failed and were not later fixed, plus the dead ends (`dead end: tried X, reverted because Y`), suspected causes (`suspect: …`), and pending checks (`to check: …`) that the session stated in its own words. Fixed patterns extract them with zero tokens, and they skip questions, conditionals, quoted docs, and code comments. Rate-limit, overload, and dropped-stream errors are left out, because they block the old harness's model API, not the work.

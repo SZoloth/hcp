@@ -14,7 +14,7 @@ from hcp.adapters import _common
 from hcp.model import CRITICAL_PCT, WARN_PCT, safe_id
 from hcp.scrub import Scrubber, privacy, protect
 
-MIN_TOKENS = 220   # build() fits a 36-character session id from 200 tokens; 20 more for a longer harness name or counts
+MIN_TOKENS = 220   # build() fits a 36-character session id from 208 tokens; 12 more for a longer harness name or counts
 MAX_STDIN = 1 << 20
 MAX_ERRORS_SHOWN = 20
 MAX_JSON_ERRORS = 100
@@ -33,7 +33,7 @@ hcp schema                         JSON Schema
 
 Stores: claude_code, codex, gemini, opencode, cursor, antigravity, devin, aider, cline, roo, pi.
 Also --to: grok, amp, goose, copilot, droid, windsurf, any.
-Flags: --cwd, --warn-pct 75, --active-hours 24, --names FILE, --privacy off. Env: HCP_CONTEXT_WINDOW, HCP_NAMES, HCP_PRIVACY.
+Flags: --cwd, --warn-pct 75, --active-hours 24, --names FILE, --privacy on. Env: HCP_CONTEXT_WINDOW, HCP_NAMES, HCP_PRIVACY.
 Exit: 0 ok, 1 pressure or invalid checkpoint, 2 bad usage, 3 store failed.
 """
 
@@ -115,7 +115,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     def personal(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--privacy", choices=("on", "off"),
-                        help="off leaves emails, phone numbers and listed names in; secrets always go (default: HCP_PRIVACY, else on)")
+                        help="on hides emails, phone numbers and listed names; secrets always go (default: HCP_PRIVACY, else on with a names list, else off)")
         sp.add_argument("--names", metavar="FILE",
                         help='names to redact, one per line or JSON {"terms": []} (default: the file in HCP_NAMES)')
 
@@ -206,7 +206,8 @@ def _load_privacy(a: argparse.Namespace) -> None:
     protect(())
     if "names" not in vars(a):   # a command that prints no session text
         return
-    setting = a.privacy or os.environ.get("HCP_PRIVACY", "") or "on"
+    listed = a.names is not None or bool(os.environ.get("HCP_NAMES", ""))
+    setting = a.privacy or os.environ.get("HCP_PRIVACY", "") or ("on" if listed else "off")   # a list is a request to hide it
     if setting not in ("on", "off"):
         raise UsageError("HCP_PRIVACY: must be on or off")
     if setting == "off":
