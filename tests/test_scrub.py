@@ -369,6 +369,14 @@ class Names(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(Scrubber()(text), want)
 
+    def test_curly_apostrophes_and_unicode_hyphens_match_the_plain_ones(self):
+        for listed, written in (("Sean O'Brien", "Sean O\u2019Brien"), ("Sean O\u2019Brien", "Sean O'Brien"),
+                                ("Smith-Jones", "Smith\u2011Jones"), ("Smith\u2010Jones", "smith-jones"),
+                                ("'t Hooft", "\u2018t Hooft")):
+            with self.subTest(listed=listed, written=written):
+                protect([listed])
+                self.assertEqual(Scrubber()("ask %s today" % written), "ask [REDACTED:name] today")
+
     def test_overlapping_names_leave_nothing_behind(self):
         s = Scrubber()
         self.assertEqual(s("Ana Quillby Doe left"), "[REDACTED:name] left")
