@@ -25,6 +25,8 @@ _STARTS = re.compile(r"(?:(?<![^\W_])|(?<=\\[nrt]))\S|[^\w\s]|[%s]" % _UNSPACED)
 _END = r"(?![^\W_])"
 _END_OR_DIGIT = r"(?![^\W\d_])"   # dana_whitfield2.py. Not for a short name, which could be part of a hex id
 _LONG = 5
+# Editors and models type curly apostrophes and Unicode hyphens. One character for one, so positions in the text hold.
+_PLAIN = str.maketrans(dict.fromkeys("\u2018\u2019\u02bc", "'") | dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015", "-"))
 
 Span = Tuple[int, int]
 
@@ -81,7 +83,7 @@ class Finder:
         groups: Dict[str, dict] = {}
         for name in names:
             for form in ("NFC", "NFD"):   # an accent can be one character or two
-                spelled = unicodedata.normalize(form, name)
+                spelled = unicodedata.normalize(form, name).translate(_PLAIN)
                 words = [w for w in re.split(r"[\s._-]+", spelled) if w] or [spelled]
                 last, size = words[-1][-1], sum(map(len, words))
                 end = "" if not last.isalnum() or re.match("[%s]" % _UNSPACED, last) else \
@@ -95,6 +97,7 @@ class Finder:
 
     def spans(self, text: str) -> List[Span]:
         """Where names stand, overlapping ones merged. Text inside a redaction marker is never a name."""
+        text = text.translate(_PLAIN)
         markers = [m.span() for m in _MARKER.finditer(text)]
         at = 0
         out: List[Span] = []
