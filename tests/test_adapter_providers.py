@@ -298,6 +298,28 @@ class Antigravity(Box):
                                 ag_fx.result(2, "RUN_COMMAND", body))
                 self.assertEqual([e.ok for e in self.load("antigravity").events if e.kind == "command"], [ok])
 
+    def test_the_records_of_a_current_build(self):
+        """Every result is GENERIC, edits name their file in `Path`, and `exit_code` stands beside a text that may be cut."""
+        long = "The tool's output was truncated due to being too long."
+        steps = [("write_file", {"Path": self.cwd + "/new.py", "Content": "x"}, {}), ("edit_file", {"Path": self.cwd + "/app.py", "Edits": []}, {}),
+                 ("edit_file", {"Path": self.cwd + "/refused.py"}, {"status": "CANCELED"}),
+                 ("run_command", {"CommandLine": "a"}, {"exit_code": 0}), ("run_command", {"CommandLine": "b"}, {"exit_code": 2}),
+                 ("run_command", {"CommandLine": "c"}, {"status": "RUNNING"})]
+        recs = [ag_fx.ask(0, "x")]
+        for i, (name, args, extra) in enumerate(steps):
+            recs += [ag_fx.plan(2 * i + 1, "", (name, args)), ag_fx.result(2 * i + 2, "GENERIC", long, **extra)]
+        self.write_recs(*recs)
+        s = self.load("antigravity")     # found by the paths the tools used
+        self.assertEqual(of(s, "edit"), [self.cwd + "/new.py", self.cwd + "/app.py"])
+        self.assertEqual([(e.text, e.ok) for e in s.events if e.kind == "command"], [("a", True), ("b", False), ("c", None)])
+
+    def test_an_indexed_conversation_is_found_however_old_it_is(self):
+        self.write("antigravity", mtime=1000)
+        for i in range(3):
+            ag_fx.write_records(self.home, "new%d" % i, [ag_fx.ask(0, "x")])
+        with mock.patch.object(antigravity, "MAX_CONVERSATIONS", 1):
+            self.assertEqual(self.ref("antigravity").session_id, SID)
+
     def test_a_result_that_cannot_be_matched_leaves_the_outcome_unknown(self):
         run = ("run_command", {"CommandLine": "make"})
         failed = ag_fx.result(2, "RUN_COMMAND", "Command exited with code 2")
@@ -351,6 +373,21 @@ class Devin(Box):
         db.commit()
         db.close()
         self.assertEqual(of(self.load("devin"), "user"), [st.GOAL, "ABANDONED ask"])
+
+    def test_the_asks_before_a_compaction_are_kept(self):
+        """A compaction starts a new tree: the system messages again, a summary, and none of the user's messages."""
+        system = {"role": "system", "content": "You are Devin."}
+        first = [system, dv_fx.user(st.GOAL), dv_fx.reply("a"), dv_fx.user(st.SECOND), dv_fx.reply("b")]
+        self.write("devin", msgs=first)
+        db = self.db()
+        db.execute("DELETE FROM prompt_history")
+        leaf = dv_fx.write_chain(db, SID, [system, {"role": "system", "content": "SUMMARY"}, dv_fx.reply(st.LAST)], first=50)
+        db.execute("UPDATE sessions SET main_chain_id = ?", (leaf,))
+        dv_fx.write_chain(db, SID, [dv_fx.user("LATER branch")], first=90, parent=50)
+        db.commit()
+        db.close()
+        s = self.load("devin")
+        self.assertEqual((of(s, "user"), s.goal, of(s, "assistant")), ([st.GOAL, st.SECOND], st.GOAL, [st.LAST]))
 
     def test_a_cycle_and_a_missing_leaf_end(self):
         self.write("devin")
@@ -779,7 +816,7 @@ class Capabilities(Box):
         self.assertEqual(tiers["read+paste"], ["roo"])
         self.assertEqual(tiers["launch-only"], ["grok", "amp", "goose", "copilot", "droid"])
         self.assertEqual(tiers["paste-only"], ["windsurf", "any"])
-        self.assertEqual([n for n, r in rows.items() if r["reader"] == "live-tested"], ["claude_code", "codex", "gemini", "opencode"])
+        self.assertEqual([n for n, r in rows.items() if r["reader"] == "live-tested"], ["claude_code", "codex", "gemini", "opencode", "antigravity", "devin", "pi"])
 
     def test_no_alias_shadows_a_name_or_another_alias(self):
         names = list(adapters.ALIASES) + list(capabilities.ALIASES) + list(handoff.TARGETS)

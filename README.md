@@ -24,7 +24,7 @@ The second command prints the exact `codex "…"` line that continues your newes
 | install from GitHub `main` | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
 | run it from a clone | `uvx --from . hcp status`, or `PYTHONPATH=src python3 -m hcp status` without uv |
 
-It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) documents the draft checkpoint interchange format (v0.5); today `hcp` is a single-author CLI adapter implementing that draft, with no second independent implementation yet. This page describes `hcp` 0.7.0. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
+It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) documents the draft checkpoint interchange format (v0.5); today `hcp` is a single-author CLI adapter implementing that draft, with no second independent implementation yet. This page describes `hcp` 0.7.1. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
 
 "Harness" here means a coding agent with its own session store.
 
@@ -38,12 +38,12 @@ It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) docume
 | `gemini`, `gemini-cli`, `gemini_cli` | Gemini CLI | Read + Launch | live sessions | `gemini -i <prompt>` |
 | `opencode` | OpenCode | Read + Launch | live sessions | `opencode --prompt <prompt>` |
 | `cursor` | Cursor | Read + Launch | fixtures only | `cursor-agent <prompt>` |
-| `antigravity`, `agy`, `antigravity-cli` | Antigravity CLI | Read + Launch | fixtures only | `agy -i <prompt>` |
-| `devin`, `devin-cli` | Devin CLI | Read + Launch | fixtures only | `devin -- <prompt>` |
+| `antigravity`, `agy`, `antigravity-cli` | Antigravity CLI | Read + Launch | live sessions | `agy -i <prompt>` |
+| `devin`, `devin-cli` | Devin CLI | Read + Launch | live sessions | `devin -- <prompt>` |
 | `aider` | Aider | Read + Launch | fixtures only | `aider --message <prompt>` (answers once and exits) |
 | `cline` | Cline | Read + Launch | fixtures only | `cline -i <prompt>` |
 | `roo`, `roo-code`, `roocode` | Roo Code | Read + Paste | fixtures only | none: paste the prompt |
-| `pi` | Pi | Read + Launch | fixtures only | `pi <prompt>` |
+| `pi` | Pi | Read + Launch | live sessions | `pi <prompt>` |
 | `grok`, `grok-build` | Grok Build | Launch only | no reader | `grok <prompt>` |
 | `amp` | Amp | Launch only | no reader | `amp -x <prompt>` (answers once and exits) |
 | `goose` | Goose | Launch only | no reader | `goose run -s -t <prompt>` |
@@ -54,7 +54,7 @@ It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) docume
 <!-- END CAPABILITIES -->
 
 - **Read** means `hcp` finds the harness's sessions in its own store, so it can be the SOURCE of a handoff. `hcp status` shows these sessions, and `--json` adds `capability` to each row.
-- **Launch** means `--format cmd` prints a command that starts the harness with the prompt. The commands from Cursor down come from the vendor's documentation or source, and none has been run against a real install. The `-i` flag of `agy` comes from a third-party guide, so check `agy --help` first.
+- **Launch** means `--format cmd` prints a command that starts the harness with the prompt. The Devin and Pi commands have been run on a real install, and `agy -i` has been checked against `agy --help` (1.6.3). The other commands from Cursor down come from the vendor's documentation or source and have not been run.
 - **Paste** means `hcp` knows no such command. It prints the prompt, and `--clipboard` copies it. `--to clipboard` does the same as `--to any --clipboard`.
 - **Fixtures only** means the reader passes on synthetic stores built from the vendor's documentation, published source, or community write-ups. It has not met a store that the real harness wrote. If yours reads wrong, please open an issue.
 
@@ -295,7 +295,9 @@ Run them with `python3 -m unittest discover -s tests -t .`, `python3 bench/bench
 - The token estimator is calibrated, not exact. It over-counts Claude by about 16% on envelopes, so a 450-token envelope is about 388 real Claude tokens.
 - A session that typed one request and then ran 30 MB of tools keeps that request as `goal`, but its middle is unread: the scan stops at its 32 MiB budget and says so in `provenance.truncated`.
 - Cursor support is built from the documented store layout and synthetic fixtures; it has not yet run against a live Cursor install. `cursor-agent --resume` works only for chats the CLI started, not IDE chats.
-- Antigravity, Devin, Aider, Cline, Roo Code and Pi have been read from synthetic fixtures only. The continuity eval does not cover them.
+- Aider, Cline and Roo Code have been read from synthetic fixtures only. The continuity eval does not cover them, nor Antigravity, Devin and Pi.
+- Devin does not record the size of its context window. `hcp` knows it for SWE-2 Flash, Claude, GPT-5 and Gemini models, and shows no percentage for the others. Set `HCP_CONTEXT_WINDOW` to supply one.
+- When Devin compacts a long session, it may leave out what you asked before. `hcp` then takes the asks from the older messages it keeps.
 - Antigravity transcripts have no project field. When neither index knows the conversation, `hcp` infers the project from the directory its commands ran in or the paths its tools used, and lists it only under `--all` when that finds nothing.
 - Aider keeps its log in the repo, so `hcp status --all` cannot find it, and a cloned repo could bring one along. `hcp` refuses a log that git tracks. Aider logs no exit status for `/run`, so those outcomes are unknown.
 - Newer Devin builds may store sessions as `sessions/<id>/log.jsonl`. `hcp` does not read that layout; it says so and exits 3.

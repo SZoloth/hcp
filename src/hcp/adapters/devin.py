@@ -1,8 +1,9 @@
 """Devin CLI adapter: <root>/sessions.db (sqlite, read-only).
 
 `message_nodes` is a tree: a fork or a revert leaves the abandoned turns in place as sibling branches. Only the chain
-that ends at the session's `main_chain_id` is the conversation, so a load walks parent ids from there. Every query
-is row-limited, and rows larger than tail.MAX_LINE are skipped.
+that ends at the session's `main_chain_id` is the conversation, so a load walks parent ids from there. A compaction
+starts a new tree that repeats the system messages and may hold none of the user's, so the asks before it come from
+the nodes written earlier. Every query is row-limited, and rows larger than tail.MAX_LINE are skipped.
 
 Newer builds may keep sessions as cli/sessions/<id>/log.jsonl. hcp does not read that layout, and says so.
 """
@@ -13,7 +14,7 @@ import os
 import re
 from contextlib import closing
 from datetime import datetime, timezone
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, Iterator, List, NamedTuple, Optional
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, as_int, contained, error_line, iso_ms, json_obj, known_window, open_ro, problem,
@@ -29,7 +30,8 @@ EDIT_TOOLS = ("edit", "write", "multi_edit", "apply_patch", "create_file", "str_
 PATH_KEYS = ("file_path", "path", "filePath")
 MAX_SESSIONS = 1000        # newest sessions considered by discovery
 MAX_CHAIN = 5000           # node ids walked to find the first ask; ids only, never their content
-MAX_MESSAGES = 200
+MAX_MESSAGES = 1000
+MAX_OLDER = 5000           # nodes searched for the asks before a compaction
 SIGNAL_MESSAGES = 40
 HEAD_MESSAGES = 10
 MAX_ROW = tail.MAX_LINE
@@ -143,8 +145,8 @@ class Node(NamedTuple):
 class _Store:
     """The live chain of one session."""
 
-    def __init__(self, db, sid: str):
-        self.db, self.sid, self.bytes = db, sid, 0
+    def __init__(self, db, sid: str, budget: int = tail.DEFAULT_BUDGET):
+        self.db, self.sid, self.budget, self.bytes = db, sid, budget, 0
         self.seen = set()    # message ids already returned by `nodes`
         row = db.execute("SELECT main_chain_id FROM sessions WHERE id = ?", (sid,)).fetchone() \
             if "main_chain_id" in _columns(db, "sessions") else None
@@ -195,6 +197,42 @@ class _Store:
                 self.bytes += len(raw) if isinstance(raw, (str, bytes)) else 0
                 out[cid] = json_obj(raw)
         return out
+
+    def older_asks(self, ids: list, keep: int) -> List[str]:
+        """The last `keep` things typed before the compaction that began this chain, newest first."""
+        start = ids[-1]
+        for node, message in zip(ids[::-1], self._each(ids[::-1])):    # the system messages the new tree repeats
+            if message.get("role") != "system":
+                break
+            start = node
+        if real_int(start) is None:
+            return []
+        return self._typed("node_id < ? AND node_id >= ?", [start, start - MAX_OLDER], "DESC", keep)
+
+    def _each(self, ids: list) -> Iterator[dict]:
+        for node in ids:
+            row = self.db.execute("SELECT chat_message FROM message_nodes WHERE session_id = ? AND node_id = ? AND "
+                                  "length(CAST(chat_message AS BLOB)) <= ? LIMIT 1", (self.sid, node, MAX_ROW)).fetchone()
+            yield json_obj(row[0]) if row else {}
+
+    def _typed(self, where: str, args: list, order: str, keep: int, rows_max: int = MAX_OLDER) -> List[str]:
+        out = []     # type: List[str]
+        rows = self.db.execute("SELECT chat_message FROM message_nodes WHERE session_id = ? AND %s AND length(CAST(chat_message AS BLOB)) <= ? "
+                               "ORDER BY node_id %s LIMIT ?" % (where, order), [self.sid] + args + [MAX_ROW, rows_max])
+        for (raw,) in rows:
+            if self.bytes >= self.budget:
+                break
+            self.bytes += len(raw) if isinstance(raw, (str, bytes)) else 0
+            text = _user(json_obj(raw)) if isinstance(raw, (str, bytes)) and "is_user_input" in str(raw) else ""
+            if text and text not in out:      # every new tree writes the last asks again
+                out.append(text)
+                if len(out) >= keep:
+                    break
+        return out
+
+    def first_ask(self) -> str:
+        """The first thing typed into this session, whichever tree holds it."""
+        return next(iter(self._typed("node_id >= 0", [], "ASC", 1, HEAD_MESSAGES)), "")
 
     def first_prompt(self) -> str:
         """The oldest line typed into this session, for a chain that starts after a compaction."""
@@ -294,7 +332,7 @@ class _Scan:
 
 
 def _run(ref: Ref, db, budget: int, want: Optional[dict]) -> Session:
-    store = _Store(db, ref.session_id)
+    store = _Store(db, ref.session_id, budget)
     signals_only = want == {}
     keep = SIGNAL_MESSAGES if signals_only else MAX_MESSAGES
     ids = store.chain(keep + 1 if signals_only else MAX_CHAIN)
@@ -312,12 +350,16 @@ def _run(ref: Ref, db, budget: int, want: Optional[dict]) -> Session:
                 continue
             if scan.done:
                 break
+    asks = scan.col.want.get("user", 0)
+    if asks and 0 < len(ids) <= read and not any(e.kind == "user" for e in scan.col.events()):
+        for text in store.older_asks(ids, asks):
+            scan.col.add(Event("user", text))
     goal = ""
     if scan.col.want.get("user") and ids:
         store.seen.clear()
         if len(ids) < MAX_CHAIN:
             goal = next((t for i in ids[::-1][:HEAD_MESSAGES] for t in (_user(n.message) for n in store.nodes([i])) if t), "")
-        goal = goal or store.first_prompt()
+        goal = goal or store.first_ask() or store.first_prompt()
     if not scan.model:
         row = db.execute("SELECT model FROM sessions WHERE id = ?", (ref.session_id,)).fetchone() if "model" in _columns(db, "sessions") else None
         scan.model = row[0] if row and isinstance(row[0], str) else ""

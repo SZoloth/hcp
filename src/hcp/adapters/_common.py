@@ -266,15 +266,17 @@ def context_window_override() -> Optional[int]:
     return n if n > 0 else None
 
 
-# Context windows by model family. Claude 4.6 and later (opus, sonnet, haiku, all 5.x) have a native 1M
+# Context windows by model family. Claude 4.6 and later (opus, sonnet, haiku, fable, mythos, all 5.x) have a native 1M
 # window; earlier Claude has 200k. The version is parsed, not substring-matched, so "claude-3-5-sonnet" and
 # "claude-sonnet-4-20250514" (a date, not a minor version) stay at 200k.
-WINDOWS = (("gemini", 1_048_576), ("gpt-5", 400_000))
+# The first key found in the name wins, so a longer name stands before the one it starts with.
+WINDOWS = (("gemini", 1_048_576), ("gpt-5.4-mini", 400_000), ("gpt-5.4-nano", 400_000), ("gpt-5.4", 1_050_000), ("gpt-5", 400_000),
+           ("swe-2-flash", 262_144))   # Devin lists no window for its other SWE-2 models
 # A harness may also drop the vendor ("opus-5.6") or mark the long window itself ("claude-opus-4-5[1m]").
 CLAUDE_WINDOW, LARGE_CLAUDE_WINDOW = 200_000, 1_000_000
 LARGE_CLAUDE = (4, 6)
-_CLAUDE_AFTER = re.compile(r"(?<![a-z])(?:opus|sonnet|haiku)[-_. ]?(\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?")
-_CLAUDE_BEFORE = re.compile(r"claude[-_. ](\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?[-_. ](?:opus|sonnet|haiku)")
+_CLAUDE_AFTER = re.compile(r"(?<![a-z])(?:opus|sonnet|haiku|fable|mythos)[-_. ]?(\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?")
+_CLAUDE_BEFORE = re.compile(r"claude[-_. ](\d{1,2})(?!\d)(?:[-._](\d{1,2})(?!\d))?[-_. ](?:opus|sonnet|haiku|fable|mythos)")
 
 
 def model_window(model: str) -> Optional[int]:
