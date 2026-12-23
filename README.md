@@ -24,7 +24,7 @@ The second command prints the exact `codex "…"` line that continues your newes
 | install from GitHub `main` | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
 | run it from a clone | `uvx --from . hcp status`, or `PYTHONPATH=src python3 -m hcp status` without uv |
 
-It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) defines the protocol (v0.5). This page describes `hcp` 0.7.0. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
+It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) documents the draft checkpoint interchange format (v0.5); today `hcp` is a single-author CLI adapter implementing that draft, with no second independent implementation yet. This page describes `hcp` 0.7.0. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
 
 "Harness" here means a coding agent with its own session store.
 
@@ -95,7 +95,7 @@ Quota is the weak column, because most harnesses do not write it down:
 | Gemini CLI, OpenCode, Cursor, Antigravity, Aider, Cline, Roo Code, Pi | not recorded | yes, when the store holds the provider's error message |
 | Devin CLI | not recorded | no: `hcp` knows no record of it in the store |
 
-A `-` under QUOTA means unknown. `ok` on such a row says the context window has room and says nothing about your plan. So `hcp` can warn you before a limit on Codex, and on the others only before the context fills up.
+A `-` under QUOTA means unknown. `ok` on such a row says the context window has room and says nothing about your plan. So `hcp` can warn you before a limit on Codex, and on the others only before the context fills up. Claude Code receives Anthropic's `anthropic-ratelimit-unified-*` utilization headers in memory and does not write them to its session log, so automatic pre-limit warning on Claude Code requires vendor-native emission rather than post-hoc log reading.
 
 `hcp checkpoint` turns the newest session into a scrubbed envelope. This one is the real output for the test sandbox's Claude Code session, which hit its session limit at 82% context:
 
@@ -289,8 +289,9 @@ Run them with `python3 -m unittest discover -s tests -t .`, `python3 bench/bench
 ## Limits
 
 - Extraction is heuristic. `hcp` picks fields from records by rule. A dead end the session never stated plainly, in a failing command or in its own words, is not listed. The patterns are English only.
-- Expect the holdout score on your own sessions, not the tuned one. On those 20 cases the goal always carried over and the next step did in 15 of 19, but only 4 of 26 dead ends and 5 of 15 open questions did. Rules match how dead ends are phrased, and people phrase them in too many ways. A list under a heading such as "Dead ends" or "Not verified" is picked up whatever its wording. All eval cases are synthetic.
-- A producer that knows its own dead ends does better than one that infers them. A harness can export `hcp.checkpoint.v1` itself, and `hcp handoff FILE.json --to …` takes it from there. No harness does this today.
+- Expect the holdout score on your own sessions, not the tuned one. On those 20 synthetic cases the goal always carried over and the next step did in 15 of 19, but only 4 of 26 dead ends and 5 of 15 open questions did. Rules match how dead ends are phrased, and people phrase them in too many ways. A list under a heading such as "Dead ends" or "Not verified" is picked up whatever its wording.
+- Real-session comparison against native compaction: on 3 pre-registered real Claude Code sessions cut right before compaction, `hcp` v0.6.0 stayed compact (449 tokens vs ~19–21k-char native compaction summaries, 0 LLM tokens to build) with 0 false dead ends, and surfaced 0 dead ends that native compaction missed (with stale `next_action` on 2 of 3). A prototype that added raw failed shell commands with `tool_call_id` references asserted 7 false dead ends across the 3 sessions from exploratory `ls`/`grep`/hook errors and was not merged.
+- A producer that knows its own dead ends does better than one that infers them. A harness can export `hcp.checkpoint.v1` itself, and `hcp handoff FILE.json --to …` takes it from there without attaching the log-scraper disclaimer. No harness does this today.
 - The token estimator is calibrated, not exact. It over-counts Claude by about 16% on envelopes, so a 450-token envelope is about 388 real Claude tokens.
 - A session that typed one request and then ran 30 MB of tools keeps that request as `goal`, but its middle is unread: the scan stops at its 32 MiB budget and says so in `provenance.truncated`.
 - Cursor support is built from the documented store layout and synthetic fixtures; it has not yet run against a live Cursor install. `cursor-agent --resume` works only for chats the CLI started, not IDE chats.

@@ -1,6 +1,6 @@
 # Harness Continuity Protocol (HCP) v0.5
 
-Status: draft for review. Protocol version `0.5`. Envelope schema id `hcp.checkpoint.v1`.
+Status: single-author draft interchange format and reference store-reader CLI. Spec draft `0.5`. Envelope schema id `hcp.checkpoint.v1`. No second independent implementation exists yet.
 
 HCP lets a coding session continue in a different harness, or in a fresh session of the same harness, after a quota limit, a full context window, or a deliberate switch. It has two hard constraints:
 
@@ -112,7 +112,7 @@ A producer derives one **level** per session from these signals:
 | `ok` | that value is below 75 |
 | `unknown` | the store reports neither value |
 
-A missing `quota_used_pct` means that quota is unknown, not that there is room. A producer that shows `ok` without it MUST let the reader see that the level covers context only. Of the eleven stores read today, only Codex records quota before the limit is hit. Claude Code records the limit once it is reached, and the others hold at most the provider's error text.
+A missing `quota_used_pct` means that quota is unknown, not that there is room. A producer that shows `ok` without it MUST let the reader see that the level covers context only. Of the eleven stores read today, only Codex writes pre-limit plan quota to its session log. Claude Code receives `anthropic-ratelimit-unified-5h-utilization` and `anthropic-ratelimit-unified-7d-utilization` headers in memory and does not write them to disk; it records a limit only after the wall is hit. Automatic pre-limit quota warnings on Claude Code therefore require vendor-native emission, because a post-hoc store reader cannot observe headers that never reach disk without adding a hook or a proxy. The other nine stores hold at most the provider's error text after a limit.
 
 The thresholds are producer options. The defaults are 75 and 90.
 
@@ -291,7 +291,7 @@ An envelope carries text that an attacker may have written: a web page an agent 
 
 1. A producer MUST keep the envelope's text from changing the shape of what it is embedded in (sections 4.3, 4.5 and 5).
 2. A consumer MUST present the text to a model as data, and MUST NOT run a command only because an envelope holds it. `next_action` is what the last session meant to do, to be checked against the repo.
-3. A consumer that takes an envelope from elsewhere MUST validate it, drop fields it does not know, and scrub it again. Another producer may not have scrubbed it. When its own `privacy` is `on`, it cleans an envelope marked `off` and MUST then remove the `privacy` field. It MUST NOT add the field to an envelope that came without it.
+3. A consumer that takes an envelope from elsewhere MUST validate it, ignore fields it does not know on read and render, and scrub it again. Another producer may not have scrubbed it. A sanitizing passthrough that re-emits an external envelope (such as `hcp checkpoint FILE.json`) MUST drop unknown fields before re-emitting so unexamined keys cannot pass through unscrubbed. When its own `privacy` is `on`, it cleans an envelope marked `off` and MUST then remove the `privacy` field. It MUST NOT add the field to an envelope that came without it.
 
 Fencing lowers the risk and does not remove it: a model can still follow a sentence that it was told is data.
 
@@ -306,7 +306,7 @@ A conforming producer, exporter or store reader:
 
 A conforming consumer:
 
-- ignores fields it does not know, so later minor versions stay readable. The JSON Schema allows unknown fields for the same reason; only the fields it names are checked
+- ignores fields it does not know when validating and rendering, so later minor versions stay readable. The JSON Schema allows unknown fields for the same reason; only the fields it names are checked (a sanitizing passthrough drops unknown fields before re-emitting per section 7)
 - treats each entry of `open_blockers` as something to check before retrying it
 - checks `repo_root`, `branch`, and `head_sha` against the working tree before acting
 

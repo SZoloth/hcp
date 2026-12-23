@@ -361,11 +361,15 @@ def _exported(path: str, max_tokens: int) -> dict:
         raise InvalidCheckpoint("%s does not fit %d tokens (%s)" % (path, max_tokens, e))
 
 
+def _is_exported(source: Optional[str]) -> bool:
+    return bool(source and (source == "-" or source.lower().endswith(".json")))
+
+
 def _checkpoint(a: argparse.Namespace, source: Optional[str], cwd: str, transcript: Optional[str] = None) -> dict:
     from hcp import envelope
     from hcp.adapters import generic
     max_tokens = a.max_tokens
-    if source and (source == "-" or source.lower().endswith(".json")):
+    if _is_exported(source):
         return _exported(source, max_tokens)
     if transcript:
         if not os.path.isfile(transcript):
@@ -388,7 +392,8 @@ def cmd_checkpoint(a: argparse.Namespace) -> int:
     if a.transcript and a.source:
         raise UsageError("give SOURCE or --transcript, not both")
     cp = _checkpoint(a, a.source, _cwd(a), a.transcript)
-    text = core.dump_json(cp) if a.format == "json" else envelope.render_md(cp).rstrip("\n") + "\n"
+    text = (core.dump_json(cp) if a.format == "json"
+            else envelope.render_md(cp, exported=_is_exported(a.source)).rstrip("\n") + "\n")
     if a.out:
         core.write_atomic(a.out, text)
         _out(_scrub("wrote %s (%d tokens)\n" % (a.out, tokens.count_json(cp))))
@@ -446,8 +451,9 @@ def cmd_handoff(a: argparse.Namespace) -> int:
     cwd = _cwd(a)
     if a.from_session:
         _check_source(a.source, a.from_session, cwd)
-    cp = _checkpoint(a, a.from_session or a.source, cwd)
-    text = handoff.prompt(cp)
+    src = a.from_session or a.source
+    cp = _checkpoint(a, src, cwd)
+    text = handoff.prompt(cp, exported=_is_exported(src))
     argv = handoff.launch(target, text)
     if a.format == "prompt":
         out = text + "\n"
