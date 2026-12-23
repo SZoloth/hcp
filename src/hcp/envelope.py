@@ -577,6 +577,12 @@ def _keep(key: str, n: int, newest: bool = True) -> Step:
     return step
 
 
+def _files_before_asks(n: int) -> Step:
+    """Drop the files when the next step would cut the asks to `n`: git can give back a file, never an ask."""
+    drop = _keep("files_touched", 0)
+    return lambda cp: len(cp["recent_intents"]) > n and drop(cp)
+
+
 def _keep_commands(n: int, spare_failures: bool) -> Step:
     def step(cp: dict) -> bool:
         items = cp["recent_commands_or_errors"]
@@ -614,16 +620,18 @@ STEPS: Tuple[Tuple[str, Step], ...] = (
     ("files to 1", _keep("files_touched", 1)),
     ("commands to 2, failures last", _keep_commands(2, True)),
     ("detail strings to 60", _cut(60, DETAIL)),
+    ("files to 0, to save the third ask", _files_before_asks(2)),
     ("intents to 2", _keep("recent_intents", 2)),
     ("commands to 1", _keep_commands(1, True)),
-    ("files to 0", _keep("files_touched", 0)),
     ("context strings to 100", _cut(100, CONTEXT)),
     ("core strings to 160", _cut(160, CORE)),
+    ("files to 0, to save the second ask", _files_before_asks(1)),
     ("intents to 1", _keep("recent_intents", 1)),
     ("commands to 0", _keep_commands(0, False)),
     ("blockers to 5", _keep("open_blockers", 5, False)),
     ("core strings to 130", _cut(130, CORE)),
     ("context strings to 80", _cut(80, CONTEXT)),
+    ("files to 0", _keep("files_touched", 0)),   # git status stops showing a file once it is committed. Any later costs eval F1
     ("intents to 0", _keep("recent_intents", 0)),
     ("blockers to 4", _keep("open_blockers", 4, False)),
     ("resets_at", _clear("pressure", "resets_at", None)),

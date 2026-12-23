@@ -169,6 +169,25 @@ class Fit(Base):
                 self.assertEqual(cp["session_id"], UUID)
                 self.assertLessEqual(tokens.count_json(cp), budget)
 
+    def test_the_newest_edited_file_outlives_the_commands(self):
+        for budget in range(300, 451, 10):
+            with self.subTest(budget=budget):
+                cp = envelope.build(rich(sid=UUID), self.plain, max_tokens=budget)
+                if "recent_commands_or_errors" in cp:
+                    self.assertTrue(cp["files_touched"][-1].endswith("tests/test_client.py"))
+
+    def test_an_ask_outlives_every_edited_file(self):
+        asks = [U("please also handle request number %d in the sync client" % i) for i in range(3)]
+        edits = [E("/Users/alice/proj/src/sync/module_%d.py" % i) for i in range(3)]
+        cut = 0
+        for budget in range(250, 451, 10):
+            with self.subTest(budget=budget):
+                cp = envelope.build(session(edits + asks + [A("Working on it. " * 20)], sid=UUID), self.plain, max_tokens=budget)
+                if 0 < len(cp.get("recent_intents", [])) < 3:
+                    cut += 1
+                    self.assertNotIn("files_touched", cp)
+        self.assertTrue(cut)
+
     def test_budget_below_the_skeleton_raises(self):
         for budget in (50, 120, 195):
             with self.subTest(budget=budget):

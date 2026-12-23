@@ -24,7 +24,7 @@ The second command prints the exact `codex "…"` line that continues your newes
 | install from GitHub `main` | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
 | run it from a clone | `uvx --from . hcp status`, or `PYTHONPATH=src python3 -m hcp status` without uv |
 
-It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) documents the draft checkpoint interchange format (v0.5); today `hcp` is a single-author CLI adapter implementing that draft, with no second independent implementation yet. This page describes `hcp` 0.7.1. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
+It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) documents the draft checkpoint interchange format (v0.5); today `hcp` is a single-author CLI adapter implementing that draft, with no second independent implementation yet. This page describes `hcp` 0.7.2. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
 
 "Harness" here means a coding agent with its own session store.
 
@@ -292,6 +292,7 @@ Run them with `python3 -m unittest discover -s tests -t .`, `python3 bench/bench
 - Expect the holdout score on your own sessions, not the tuned one. On those 20 synthetic cases the goal always carried over and the next step did in 15 of 19, but only 4 of 26 dead ends and 5 of 15 open questions did. Rules match how dead ends are phrased, and people phrase them in too many ways. A list under a heading such as "Dead ends" or "Not verified" is picked up whatever its wording.
 - Real-session comparison against native compaction: on 3 pre-registered real Claude Code sessions cut right before compaction, `hcp` v0.6.0 stayed compact (449 tokens vs ~19–21k-char native compaction summaries, 0 LLM tokens to build) with 0 false dead ends, and surfaced 0 dead ends that native compaction missed (with stale `next_action` on 2 of 3). A prototype that added raw failed shell commands with `tool_call_id` references asserted 7 false dead ends across the 3 sessions from exploratory `ls`/`grep`/hook errors and was not merged.
 - A producer that knows its own dead ends does better than one that infers them. A harness can export `hcp.checkpoint.v1` itself, and `hcp handoff FILE.json --to …` takes it from there without attaching the log-scraper disclaimer. No harness does this today.
+- A long session leaves little room for `files_touched`. In 128 real sessions with edits on one Mac, 32 checkpoints at 450 tokens named at least one edited file. `git status` and `git log` show the rest.
 - The token estimator is calibrated, not exact. It over-counts Claude by about 16% on envelopes, so a 450-token envelope is about 388 real Claude tokens.
 - A session that typed one request and then ran 30 MB of tools keeps that request as `goal`, but its middle is unread: the scan stops at its 32 MiB budget and says so in `provenance.truncated`.
 - Cursor support is built from the documented store layout and synthetic fixtures; it has not yet run against a live Cursor install. `cursor-agent --resume` works only for chats the CLI started, not IDE chats.
