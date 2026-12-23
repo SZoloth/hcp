@@ -1,5 +1,12 @@
 # hcp: Harness Continuity Protocol
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SZoloth/hcp/main/docs/card/hcp-dark-phone.png">
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/SZoloth/hcp/main/docs/card/hcp-light-phone.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SZoloth/hcp/main/docs/card/hcp-dark.png">
+  <img alt="hcp carries your work from one agent to the next. It reads the last session, packs it into 500 tokens at most, and prints a prompt for the next agent. Reads 11 agents, makes no model calls, MIT license." src="https://raw.githubusercontent.com/SZoloth/hcp/main/docs/card/hcp-light.png">
+</picture>
+
 Your coding agent hit its limit mid-task. `hcp` reads that session from the harness's own files and gives the next harness a checkpoint of at most 500 tokens: what you asked for, where the agent stopped, what failed, what it said it abandoned or suspected, and the git state. Building it spends zero LLM tokens and needs no hook or wrapper, so it works on a session that has already ended. The next harness pays about 600 tokens once, to read the prompt.
 
 Run it in the repo you were working in, with nothing to install:
@@ -17,7 +24,7 @@ The second command prints the exact `codex "…"` line that continues your newes
 | install from GitHub `main` | `pipx install git+https://github.com/SZoloth/hcp` or `uv tool install git+https://github.com/SZoloth/hcp` |
 | run it from a clone | `uvx --from . hcp status`, or `PYTHONPATH=src python3 -m hcp status` without uv |
 
-It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) defines the protocol (v0.4). This page describes `hcp` 0.5.0. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
+It runs on Python 3.9+ with the standard library only. [SPEC.md](SPEC.md) defines the protocol (v0.4). This page describes `hcp` 0.6.0. Check yours with `hcp --version`: 0.4.0 reads only the first five harnesses in the table below, and hands work only to those plus Grok Build, Devin, Antigravity and `any`.
 
 "Harness" here means a coding agent with its own session store.
 
@@ -209,7 +216,7 @@ export HCP_NAMES=~/.config/hcp/names.txt    # or set it once, instead of passing
 
 Phone numbers go without any setup and become `[REDACTED:phone]`: North American numbers written in groups (`303-555-0142`, `(303) 555-0142`), and international ones that start with `+`. Ten digits in a row stay, because in a session they are usually a timestamp or an id, unless they follow `+1` or a label such as `phone:`.
 
-These two arrived after 0.5.0, so until the next release they need an install from `main`.
+Both need 0.6.0 or later.
 
 ## How it works
 
