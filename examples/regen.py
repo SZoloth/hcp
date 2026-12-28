@@ -16,13 +16,14 @@ import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "src")]
 
 from hcp import capabilities, schema, tokens  # noqa: E402
-from tests.fixtures import sandbox_env, seed  # noqa: E402
+from tests.fixtures import _seed_repo, demo, sandbox_env, seed  # noqa: E402
 
 
 def hcp(args, env, cwd) -> str:
@@ -47,6 +48,14 @@ def main() -> int:
         write("HANDOFF.md", hcp(["checkpoint", "claude_code", "--format", "md"], env, repo))
         write("handoff-codex.txt", hcp(["handoff", "claude_code", "--to", "codex", "--format", "cmd"], env, repo))
         big = json.loads(hcp(["checkpoint", "claude_code", "--max-tokens", "500"], env, repo))
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(os.path.realpath(tmp)) / "home"
+        repo = home / "code" / "shop"
+        repo.mkdir(parents=True)
+        _seed_repo(repo, home)
+        demo.write_session(home, str(repo))
+        env = dict(os.environ, **sandbox_env(tmp), PYTHONPATH=os.path.join(ROOT, "src"))
+        prompt = hcp(["handoff", "claude_code", "--to", "codex"], env, str(repo))
     i = 0
     while tokens.count_json(big) <= schema.MAX_TOKENS + 200:
         i += 1
@@ -61,6 +70,7 @@ def main() -> int:
     write("invalid.json", json.dumps(bad, indent=2, ensure_ascii=False) + "\n")
     read = lambda name: open(os.path.join(HERE, name), encoding="utf-8").read()  # noqa: E731
     readme(CAPABILITIES=(None, capability_table()),
+           DEMO=("text", prompt),
            STATUS=("text", "$ hcp status\n" + read("status.txt")),
            CHECKPOINT=("json", read("checkpoint.json")),
            INSPECT=("text", "$ hcp inspect checkpoint.json\n" + inspect),

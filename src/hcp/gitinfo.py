@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple, Union
 TIMEOUT_S = 2.0
 MAX_DIRTY = 20
 SHA_LEN = 12
+UNREAD = "not read: git status took too long, so changed files are not listed"
 # Turn off what a repo's config could run during a snapshot: the pager, fsmonitor, and external diff
 # drivers. A clean filter defined in .git/config can still run when status re-hashes a file; reading a
 # repo whose .git/config an attacker wrote is out of scope, as it is for git itself.
@@ -146,7 +147,12 @@ def snapshot(cwd: str) -> Snapshot:
     if not root or status is None or (ran is not None and ran[0] != 0):
         return snap
     snap["repo_root"] = root
-    if ran is None:   # a repo too slow to read in time still has a root
+    if ran is None:   # too slow to list its files in time: the commit and branch are cheap, and the reader must know what is missing
+        head = _finish(_start(cwd, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"], env), time.monotonic() + TIMEOUT_S / 2)
+        names = head[1].split("\n") if head and head[0] == 0 else []
+        if len(names) > 1:
+            snap["head_sha"], snap["branch"] = names[0][:SHA_LEN], "" if names[1] == "HEAD" else names[1]
+        snap["diff_stat"] = UNREAD
         return snap
     branch, sha, dirty = _parse(ran[1])
     snap["branch"], snap["head_sha"], snap["dirty_files"] = branch, sha, dirty[:MAX_DIRTY]

@@ -10,12 +10,13 @@ import subprocess
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from hcp import adapters, cli, core, schema, tokens, validate
 from hcp.model import Event, Ref, Session, Signals
-from hcp.adapters import claude_code, codex  # noqa: F401  (adapters load on first use; the mocks need the attributes)
-from tests.fixtures import claude_code, cli_env, codex, run_cli, seed
+from hcp.adapters import _common, claude_code, codex, cursor  # noqa: F401  (adapters load on first use; the mocks need the attributes)
+from tests.fixtures import claude_code, cli_env, codex, gemini, run_cli, seed
 
 SECRETS = ("sk-ant-", "ghp_", "AKIA", "/Users/alice", "eyJhbGci")
 
@@ -133,6 +134,59 @@ class Status(SandboxCase):
             self.skipTest("git is not installed")
         rows = json.loads(self.hcp("status", "--json", cwd=sub).stdout)["sessions"]
         self.assertEqual(len(rows), 4)
+
+    def test_the_repo_root_sees_a_session_started_in_a_subfolder(self):
+        if not os.path.isdir(os.path.join(self.repo, ".git")):
+            self.skipTest("git is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            home, env = Path(os.path.realpath(tmp)) / "home", cli_env(tmp)
+            repo, web, vendored = home / "app", home / "app" / "web", home / "app" / "vendored"
+            for d in (repo / ".git", web, vendored / ".git"):
+                d.mkdir(parents=True)
+            claude_code.write_session(home, str(vendored), session_id="vendored-1")   # a repo of its own
+            self.assertEqual(json.loads(run_cli(["status", "--json"], env=env, cwd=repo).stdout), {"sessions": []})
+            gone = claude_code.write_session(home, str(repo / "removed-worktree"), session_id="removed-1")
+            self.assertEqual(json.loads(run_cli(["status", "--json"], env=env, cwd=repo).stdout), {"sessions": []})
+            gone.unlink()
+            claude_code.write_session(home, str(web), session_id="nested-1")
+            r = run_cli(["handoff", "claude_code", "--to", "codex"], env=env, cwd=repo)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("nested-1", text(r.stdout))
+
+    def test_a_broken_store_seen_only_while_looking_in_subfolders_does_not_fail_the_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, env = Path(os.path.realpath(tmp)) / "home", cli_env(tmp)
+            (home / "app" / ".git").mkdir(parents=True)
+
+            def discover(cwd=None, limit=20):
+                if cwd is None:
+                    _common.problem("cursor", ValueError("another project's database is damaged"))
+                return []
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, env), mock.patch.object(adapters.cursor, "discover", discover), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["checkpoint", "auto", "--cwd", str(home / "app")])
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertNotIn("damaged", err.getvalue())
+
+    def test_a_home_folder_under_git_is_not_one_big_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, env = Path(os.path.realpath(tmp)) / "home", cli_env(tmp)
+            (home / ".git").mkdir(parents=True)
+            (home / "elsewhere").mkdir()
+            claude_code.write_session(home, str(home / "elsewhere"), session_id="elsewhere-1")
+            self.assertEqual(json.loads(run_cli(["status", "--json"], env=env, cwd=home).stdout), {"sessions": []})
+
+    def test_a_damaged_gemini_session_is_exit_3_not_an_empty_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, env = Path(os.path.realpath(tmp)) / "home", cli_env(tmp)
+            repo = home / "app"
+            repo.mkdir(parents=True)
+            path = gemini.write_session(home, str(repo), session_id="66666666-6666-4666-8666-666666666666", fmt="json")
+            path.write_bytes(path.read_bytes()[:400])
+            r = run_cli(["handoff", "gemini", "--to", "codex"], env=env, cwd=repo)
+            self.assertEqual((r.returncode, r.stdout), (3, b""), r.stderr)
+            self.assertIn("cannot read session", text(r.stderr))
 
     def test_other_project_has_nothing_unless_all(self):
         with tempfile.TemporaryDirectory() as other:

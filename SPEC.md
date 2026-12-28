@@ -75,7 +75,7 @@ An adapter MUST locate sessions without any setup in the harness. It MUST resolv
 
 An adapter SHOULD refuse a transcript that is a symlink or resolves outside its store. It MUST do so when the store sits inside the project, because a cloned repo can carry a planted one; it MUST also refuse such a file when version control tracks it.
 
-A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. A session SHOULD be found from either spelling of a symlinked directory. The reference adapters try the spelling given and its real path. `codex`, `opencode` and `cursor` also resolve the directories the store recorded. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them. What a sub-agent tried is therefore absent unless its parent repeated it.
+A located session is a `Ref`: `harness`, `session_id`, `path`, `cwd`, and `mtime`. A session SHOULD be found from either spelling of a symlinked directory. The reference adapters try the spelling given and its real path. When a repo's root has no session of its own, `hcp` looks for one started in another folder of the same repo; a nested repo or worktree counts as another project. `codex`, `opencode` and `cursor` also resolve the directories the store recorded. Discovery MUST NOT parse transcripts beyond a bounded head read. It SHOULD skip sub-agent and headless sessions when the store marks them. What a sub-agent tried is therefore absent unless its parent repeated it.
 
 ### 3.2 Reading
 
@@ -153,7 +153,7 @@ Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo
 | `branch` | string | current branch |
 | `head_sha` | string | HEAD SHA, first 8 characters |
 | `dirty_files` | string[] | `git status --porcelain` lines |
-| `diff_stat` | string | `git diff --shortstat HEAD` |
+| `diff_stat` | string | `git diff --shortstat HEAD`, or a line that says git was too slow to list the changed files |
 | `pressure` | object | `level`, and when known `context_pct`, `quota_used_pct`, `note` (the harness's rate-limit message), and `resets_at` (section 3.3). `level` is `rate_limited` exactly when the source harness is blocked by a limit. |
 | `goal` | string | the session's first human ask (section 3.2), added in protocol 0.2 |
 | `recent_intents` | string[] | `user` events, oldest first, without the one that equals `goal` |
@@ -187,7 +187,7 @@ A producer MUST scrub every string in the envelope before it emits or writes it.
 - `Bearer`, `Basic` and other authorization values, and JWTs, including a JWT cut before its signature
 - PEM private key blocks
 - passwords quoted in prose (`the password "…"`), and credentials inside URLs (`scheme://user:password@host`, and `user:password@host` without the scheme) and on command lines (`curl -u user:password`, `--password value`)
-- `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents
+- `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents. A name that only ends in `KEY` (`FAL_KEY`) needs an opaque value of 16 characters or more, and a public or lookup key (`PUBLIC_KEY`, `CACHE_KEY`) stays
 
 It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements the scrubber made, counted before fitting. Fitting MUST NOT cut through a `[REDACTED:<kind>]` marker. A scrubbed string MUST scrub to itself.
 
@@ -273,7 +273,7 @@ Each target has one capability, from whether an adapter reads its sessions and w
 | `windsurf` | `paste-only` | none | none, as above |
 | `any` | `paste-only` | none | none |
 
-The launch lines from `cursor` down come from vendor documentation or source, except `agy -i`, which comes from a third-party guide. None of them has been run against a real install. Cline's `-i` matters: a bare `cline <prompt>` runs once and approves its own tool calls.
+The `devin` and `pi` launch lines have been run on a real install, and `agy -i` matches `agy --help` (1.6.3). The other lines from `cursor` down come from vendor documentation or source and have not been run. Cline's `-i` matters: a bare `cline <prompt>` runs once and approves its own tool calls.
 
 `hcp handoff --format json` carries `capability` and `launch_mode` (`interactive`, `one_shot` or `paste`), then `argv` for a target with a launch command or `prompt` for one without. `hcp status --json` carries `capability` on each row.
 

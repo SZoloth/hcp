@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from hcp import adapters, core, envelope, schema
 from hcp.adapters import _common
@@ -35,7 +35,9 @@ def tick(cwd: str, warn_pct: float, critical_pct: float, max_tokens: int = schem
     Only sessions written within `active_hours` count. The newest of those under pressure is written out.
     """
     real = os.path.realpath(cwd)
-    refs = core.sessions(cwd)   # the spelling as given, so a session stored under a symlink is found
+    crashed: List[str] = []
+    refs = core.sessions(cwd, errors=crashed)   # the spelling as given, so a session stored under a symlink is found
+    _common.PROBLEMS.extend(e for e in crashed if e not in _common.PROBLEMS)
     rows = core.status_rows(refs, warn_pct, critical_pct, active_hours, now)
     worst = core.worst_level(rows)
     pick = core.most_pressured(rows)
@@ -64,13 +66,20 @@ def run(cwd: str, warn_pct: float, critical_pct: float, once: bool, interval: fl
         return 1 if pressure else 0
     deadline = None if duration is None else clock() + duration
     last = None
+    unread: List[str] = []
     try:
         while True:
+            _common.PROBLEMS.clear()
             worst, wrote = tick(cwd, warn_pct, critical_pct, active_hours=active_hours)
             state = worst
             if state != last or wrote:
                 emit("%s %s%s" % (time.strftime("%H:%M:%S"), worst, " (handoff written to %s)" % OUT_DIR if wrote else ""))
                 last = state
+            for p in _common.PROBLEMS:   # said once per change: a watcher that cannot see a store must not look calm
+                if p not in unread:
+                    emit("%s cannot read a store: %s" % (time.strftime("%H:%M:%S"), p))
+            unread = list(_common.PROBLEMS)
+            _common.PROBLEMS.clear()
             left = interval if deadline is None else min(interval, deadline - clock())
             if left <= 0:
                 return 0

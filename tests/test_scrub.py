@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import time
 import unicodedata
 import unittest
 
@@ -130,6 +131,23 @@ LEAKS += [
      for prefix in ("sk-or-v1-", "gsk_", "xai-", "SG.", "dop_v1_", "pypi-", "shpat_", "lin_api_", "vcp_", "ntn_", "figd_", "dapi",
                     "sbp_", "hvs.", "pplx-", "dp.pt.", "tskey-auth-", "dckr_pat_", "whsec_", "AGE-SECRET-KEY-1")]
 
+# Found by the 0.7.2 review: every one of these came through unchanged. Prefixes stand apart from the values, so no scanner takes them for keys.
+_MIX, _HEX48, _UUID = OPAQUE * 2, (HEX * 3)[:48], "1a2b3c4d-1111-2222-3333-abcdefabcde7"
+LEAKS += [("api_key", "use " + prefix + value + " now", value) for prefix, value in (
+    ("sb_secret_", _MIX), ("cfut_", _MIX), ("cfat_", _MIX), ("sntrys_", _MIX), ("sntryu_", HEX * 2), ("PMAK-", HEX), ("NRAK-", OPAQUE.upper() + "XY7"),
+    ("HRKU-", _MIX), ("pscale_tkn_", _MIX), ("pscale_pw_", _MIX), ("gldt-", OPAQUE), ("glrt-", OPAQUE), ("lsv2_pt_", HEX), ("tvly-dev-", OPAQUE),
+    ("napi_", _MIX), ("rnd_", OPAQUE), ("nfp_", _MIX), ("pcsk_", _MIX), ("rubygems_", _HEX48), ("e2b_", HEX), ("jina_", _MIX), ("phx_", _MIX),
+    ("GOCSPX-", OPAQUE), ("ATATT3", _MIX), ("sk-None-", _MIX), ("sk_", _HEX48), ("key_", HEX * 2), ("fc-", HEX), ("key-", HEX),
+    ("re_Ab3dEf6h_", OPAQUE), ("secret_", _MIX), ("cio", (_MIX)[:32]), ("pa-", _MIX), ("EAAA", _MIX), ("1//0g", _MIX), ("fm2_", _MIX),
+    ("abc8Q~", (_MIX)[:34]), ("glc_eyJ", _MIX), ("ops_eyJ", _MIX), ("sk.eyJ1Ijoi", OPAQUE + "." + OPAQUE), ("prod:happy-dog-123|", _MIX))]
+LEAKS += [("api_key", HEX + "-us21", HEX), ("api_key", "pat" + "Ab3dEf6hIj9kLm." + HEX * 2, HEX), ("api_key", "pat-na1-" + _UUID, _UUID),
+          ("slack_token", "xoxd-" + _MIX, _MIX)]
+LEAKS += [("secret", text, planted) for text, planted in (
+    ("FAL_KEY=" + _UUID + ":" + HEX, HEX), ("RAILS_MASTER_KEY=" + HEX, HEX), ("export ENCRYPTION_KEY='" + OPAQUE + "'", OPAQUE),
+    ("AccountName=acme;AccountKey=" + OPAQUE + "==;EndpointSuffix=core.windows.net", OPAQUE), ('{"encryptionKey": "' + OPAQUE + '"}', OPAQUE),
+    ("master_key: " + HEX, HEX), ("GHOST_KEY=" + HEX, HEX), ("CLOUDFLARE_API_KEY " + HEX, HEX), ("the auth token is " + HEX, HEX),
+    ("auth: { user: 'bot', pass: 'x7Kp29qLmZ' }", "x7Kp29qLmZ"), ('{"password": "swordfish"}', "swordfish"))]
+
 LEAKS += [("phone", "ring " + number + ", then wait", number) for number in (
     "303-555-0142", "(303) 555-0142", "(303)555-0142", "(303)5550142", "303.555.0142", "303 555 0142", "303-5550142",
     "1-303-555-0142", "+1 303 555 0142", "+1 (303) 555-0142", "+13035550142", "1-8005550142", "303\u2011555\u20110142",
@@ -185,6 +203,14 @@ CLEAN = [
     "PWD=/srv/app make and pwd = getcwd and pass = 1200 fail = 1000",
     "redis://cache:6379/0 and mongodb://db:27017/app and http://[::1]:8080/x",
     "basic understanding, Basic YWJjZGVmZ2hpamts, bearer: authentication-mechanism",
+    # the start of a vendor key, in names that are not keys
+    "re_compile_pattern_v2_groups and secret_santa_2026_list and key_from_user_id_1024 and sk_buff_alloc_v2 and rnd_seed_42",
+    "napi_threadsafe_function_v8 and pul-request-template and phs_model_config_v2 and jina_embeddings_v3_base_multilingual",
+    "rnd_state_checkpoint_v2_final and api_org_settings_page_v2_index and sm_pat_ and SG_1 and pul-9 and glft-notes",
+    "PUBLIC_KEY=" + OPAQUE + " and CACHE_KEY=linux-x64-node22-abc123 and S3_KEY=uploads/2026/12/report7.pdf and PRIMARY_KEY=order_id_2026_v2_abc",
+    "refresh token rotate_refresh_token_v2 and auth token src/middleware/auth_v2 and access token validate-access-token-2026",
+    "API_KEY is not set, set FAL_KEY=$FAL_KEY and STRIPE_KEY=<your-key-goes-here-123> and the auth token expired",
+    '{"password": "string"} and "password": "Password" and pass: \'yes\' and pass: 12 and "pass": "tests"',
     "MIIT and MII and --token $GH_TOKEN and --api-key=<key> and docker login -u me",
     # numbers that are not phone numbers
     "+22-12-2026 09:30 deploy and +31.12.2026 23:59 and 2026-02-01 214530-0500 and 093000-0800",
@@ -529,6 +555,20 @@ class ProseSecrets(unittest.TestCase):
                 out = Scrubber()(text)
                 self.assertNotIn(secret, out)
                 self.assertEqual(Scrubber()(out), out)
+
+    def test_long_near_misses_stay_fast(self):
+        for text in ("A_" * 60000, "a" * 120000 + "key", "master" * 20000, "prod:" + "a-" * 60000, "a-" * 60000, "x_key " * 20000, "EAAA" * 30000, "abc8Q~" * 20000,
+                     '"password": "' * 10000, "API_KEY " * 15000):
+            with self.subTest(text=text[:12]):
+                start = time.perf_counter()
+                Scrubber()(text)
+                self.assertLess(time.perf_counter() - start, 5)
+
+    def test_a_run_of_separators_after_a_token_label_stays_fast(self):
+        start = time.perf_counter()
+        for sep in "_-/":
+            Scrubber()("auth token a1" + sep * 26 + "=")   # doubles with each separator when the check can split a run in many ways
+        self.assertLess(time.perf_counter() - start, 2)
 
     def test_plain_words_and_names_stay(self):
         for text in ('the password "field" is empty', "the token `refresh_token` expires", "a secret 'sauce'"):

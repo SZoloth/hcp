@@ -31,6 +31,8 @@ class Rule(NamedTuple):
 
 
 _WORDS = frozenset(("true", "false", "null", "none", "nil", "undefined", "yes", "no", "on", "off"))
+_PASSWORD_WORDS = frozenset(("string", "str", "text", "password", "passwd", "required", "optional", "hidden", "secret", "invalid", "missing",
+                             "incorrect", "changeme", "example", "input", "boolean", "varchar", "redacted"))
 _ENV_START = "$<{[(%"
 
 
@@ -65,6 +67,10 @@ def _opaque_value(m: "re.Match[str]") -> bool:
     return len(val) >= 12 and _opaque(val) and not _placeholder(val)
 
 
+def _opaque_pass(m: "re.Match[str]") -> bool:
+    return _opaque(m.group("val")) and not _placeholder(m.group("val"))
+
+
 def _credentials_header(m: "re.Match[str]") -> bool:
     val = m.group("val")
     return any(c.isdigit() for c in val) or len(val) >= 20 and val.isalnum()
@@ -88,6 +94,24 @@ def _quoted_assignment(m: "re.Match[str]") -> bool:
     """A quoted value with spaces: after `=` always, after `:` only with a digit, so `"password": "is required"` stays."""
     val = m.group("val").strip("\"'\\")
     return not _placeholder(val) and (m.group("sep") == "=" or any(c.isdigit() for c in val))
+
+
+def _random_value(m: "re.Match[str]") -> bool:
+    """Opaque, and not a function name or a path: "refresh token rotate_refresh_token_v2", "auth token src/auth/v2_tokens"."""
+    parts = re.split(r"[_/-]", m.group("val"))
+    return _opaque_value(m) and not (len(parts) > 1 and all(re.fullmatch(r"[A-Za-z]*\d{0,4}", p) for p in parts))
+
+
+def _named_key(m: "re.Match[str]") -> bool:
+    """`FAL_KEY=<value>`: a long opaque value, unless the name says the key is public or only finds something."""
+    val = m.group("val")
+    return len(val) >= 16 and _opaque(val) and re.search(
+        r"(?:^|_)(?:public|pub|publishable|cache|primary|foreign|partition|sort|idempotency|object|s3|row|group)_?key$", m.group("name"), re.I) is None
+
+
+def _json_password(m: "re.Match[str]") -> bool:
+    """`"password": "swordfish"`, but not a type, a form label or a translation of the word."""
+    return m.group("val").lower() not in _PASSWORD_WORDS and not _placeholder(m.group("val"))
 
 
 def _dsn_password(m: "re.Match[str]") -> bool:
@@ -185,7 +209,17 @@ _KEYWORD = r"(?:api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|secret|t
 # Vendor prefixes that are followed by nothing but a secret. The value must hold a digit, so a slug that
 # happens to start the same way ("pypi-publish-workflow-for-releases") stays.
 _VENDOR = (r"sk-or-v1-|gsk_|xai-|pplx-|do[oprt]_v1_|pypi-|shp(?:at|ca|pa|ss)_|lin_(?:api|oauth)_|vc[pkai]_|ntn_|figd_|dapi|sbp_|"
-           r"hv[sbr]\.|r8_|dp\.(?:pt|st|ct|sa)\.|tskey-[a-z]+-|dckr_[a-z]?[po]at_|whsec_|AGE-SECRET-KEY-1|SG\.|glsa_|sq0[a-z]{3}-")
+           r"hv[sbr]\.|r8_|dp\.(?:pt|st|ct|sa)\.|tskey-[a-z]+-|dckr_[a-z]?[po]at_|whsec_|AGE-SECRET-KEY-1|SG\.|glsa_|sq0[a-z]{3}-|"
+           r"sb_secret_|cf[uak]t_|sntry[su]_|PMAK-|NRAK-|HRKU-|pscale_(?:tkn|pw|oauth)_|gl(?:cbt|dt|ffct|ft|imt|agent|oas|ptt|rt|soat)-|"
+           r"lsv2_[a-z]{2}_|tvly-|pcsk_|rubygems_|GOCSPX-|rdme_|pul-|pnu_|xkeysib-|shippo_(?:live|test)_|"
+           r"EZ[AT]K|duffel_(?:live|test)_|dt0c01\.|AKCp|LTAI|CLOJARS_|sm_[aps]at_|sk-None-|AT[AC]TT3|EAACEdEose0cBA|EAA[MC]|"
+           r"GR1348941|fo1_")
+# Formats whose prefix is too common to stand alone ("key_", "re_", "secret_"), so the rest of the shape has to match.
+_SHAPES = (r"(?:napi|rnd|nfp|e2b|jina|ph[xs]|sgp|api_org)_[A-Za-z0-9]{24,}|tfp_[\w-]{40,}|sk_[0-9a-f]{32,}|key_[0-9a-f]{40,}|(?:fc|key)-[0-9a-f]{32}|re_[A-Za-z0-9]{8}_[A-Za-z0-9]{16,}|secret_[A-Za-z0-9]{32,}|"
+           r"cio[A-Za-z0-9]{32}|pa-[\w-]{40,}|BSA[\w-]{27,28}|EAAA[\w-]{40,}|1//0[\w-]{40,}|[0-9a-f]{32}-us\d{1,2}|"
+           r"pat[A-Za-z0-9]{14}\.[0-9a-f]{40,}|pat-(?:na|eu)\d-[0-9a-f-]{30,}|[\w~.]{3}\dQ~[\w~.-]{31,34}|[A-Za-z0-9]{14}\.atlasv1\.[\w=-]{40,}|"
+           r"sk\.eyJ[\w-]{10,}\.[\w-]{10,}|(?:fm2_|fm1[ar]_|ABSK|ops_eyJ|glc_eyJ|sntrys_eyJ)[A-Za-z0-9+/=_-]{20,}|"
+           r"(?:prod|dev|preview):[a-z0-9-]+\|[A-Za-z0-9+/=]{30,}|\d/\d{10,}/\d{10,}:[0-9a-f]{32}")
 
 _GAP = r"(?:[-.\u2010-\u2015]|[^\S\n])"   # between the groups of a phone number
 
@@ -210,11 +244,12 @@ RULES: List[Rule] = [
     _rule("aws_secret",
           r"(?P<keep>aws[_ -]?secret[_ -]?(?:access[_ -]?)?key\\?[\"']?(?:\s*[:=]\s*|\s+)\\?[\"']?)" + _NOT_REDACTED
           + r"(?=[A-Za-z0-9/+=]*(?-i:[0-9A-Z/+]))[A-Za-z0-9/+=]{20,}", re.I),
-    _rule("slack_token", r"(?<![A-Za-z0-9])(?:xox[abpors]|xapp)-[A-Za-z0-9-]{10,}" + _TOKEN_TAIL),
+    _rule("slack_token", r"(?<![A-Za-z0-9])(?:xox[abdeoprs]|xapp)-[A-Za-z0-9-]{10,}" + _TOKEN_TAIL),
     _rule("slack_webhook", r"https?://hooks\.slack\.com/(?:services|triggers|workflows)/[A-Za-z0-9/_-]{8,}"),
     _rule("webhook", r"https?://(?:\w+\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{16,}"),
     _rule("bot_token", r"(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,}"),
     _rule("api_key", r"(?<![A-Za-z0-9])(?:" + _VENDOR + r")(?=[A-Za-z_.-]*[0-9])[A-Za-z0-9_.-]{20,}" + _TOKEN_TAIL),
+    _rule("api_key", r"(?<![A-Za-z0-9])(?:" + _SHAPES + r")(?![A-Za-z0-9])", 0, lambda m: any(c.isdigit() for c in m.group(0))),
     _rule("api_key", r"(?<![A-Za-z0-9])SK[0-9a-f]{32}(?![0-9a-f])"),
     _rule("basic_auth", r"(?P<keep>\bbasic\s+)(?P<val>[A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])", re.I, _basic_pair),
     _rule("basic_auth", r"(?P<keep>\bauthorization\\?[\"']?\s*[:=]\s*\\?[\"']?basic\s+)(?P<val>[A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])",
@@ -237,7 +272,7 @@ RULES: List[Rule] = [
     _rule("url_password", r"(?P<keep>\bhttps?://)(?P<val>[A-Za-z0-9_-]{12,})(?=@)", 0, _opaque_value),
     # The password may hold "@": the userinfo ends at the last "@" before the host. The password ends at "@", or, when a cut made before scrubbing removed the "@", at the cut ("…" or the
     # end of the text). A cut tail must be 8+ characters and not all digits, so "host:8080" stays a port.
-    _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@\[]*:)" + _NOT_REDACTED
+    _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s:/@\[]*:)" + _NOT_REDACTED
           + r"(?:[^\s/?#]+(?=@)|(?![0-9]+(?:…|$))[^\s/?#@…]{8,}(?=…|$))"),
     _rule("cli_password", r"(?P<keep>\bcurl\b" + _SAME_COMMAND + r"\s(?:-[A-Za-z]*u\s*|--(?:proxy-)?user(?:\s+|=)))" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _credential_pair),
@@ -255,6 +290,15 @@ RULES: List[Rule] = [
     _rule("secret", r"(?P<keep>(?<![A-Za-z0-9$-])(?:pwd|pass)\s*=\s*)" + _NOT_REDACTED + r"(?P<val>[^\s;\"']{4,})", re.I, _dsn_password),
     _rule("secret", r"(?P<keep>" + _KEYWORD + r"\\?[\"']?\s*(?P<sep>[:=])\s*)(?P<val>\\?\"[^\"\\\n]*\s[^\"\\\n]*\\?\"|'[^'\n]*\s[^'\n]*')",
           re.I, _quoted_assignment),
+    _rule("secret", r"(?P<keep>(?<![A-Za-z0-9$-])(?:pwd|pass)\\?[\"']?\s*:\s*\\?[\"'])" + _NOT_REDACTED + r"(?P<val>[^\s\"'\\]{6,})", re.I, _opaque_pass),
+    _rule("secret", r"(?P<keep>[\"']passw(?:or)?d\\?[\"']\s*:\s*\\?[\"'])" + _NOT_REDACTED + r"(?P<val>[^\s\"'\\]{4,})(?=\\?[\"'])", re.I, _json_password),
+    # FAL_KEY=…, RAILS_MASTER_KEY: …, AccountKey=…, "encryptionKey": "…"
+    _rule("secret", r"(?P<keep>(?<![A-Za-z0-9_])(?P<name>[A-Z][A-Z0-9_]{0,60}_KEY|(?i:[a-z0-9_]{0,40}"
+          r"(?:account|master|encryption|signing|shared|service|subscription|webhook|session|license|role)_?key))\\?[\"']?\s*[:=]\s*\\?[\"']?)"
+          + _NOT_REDACTED + _ENV_REF_START + r"(?P<val>" + _VALUE + r"{16,})", 0, _named_key),
+    # the same without "=": "auth token 7bded3f0…", "CLOUDFLARE_API_KEY b928f7f2…"
+    _rule("secret", r"(?P<keep>(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9_]{0,60}_(?:KEY|TOKEN|SECRET)|(?i:(?:api|auth|access|secret|refresh)[ _-](?:key|token)))"
+          r"\s+(?:is\s+|was\s+)?[\"'`]?)" + _NOT_REDACTED + r"(?P<val>[A-Za-z0-9_+/=-]{20,})", 0, _random_value),
     # prose: the password "Tr0ub4dor&3"
     _rule("secret", r"(?P<keep>\b(?:password|passphrase|passcode|passwd|secret|token|api key)\s+(?:is\s+|was\s+|of\s+)?)" + _NOT_REDACTED
           + r"(?P<val>\"[^\"\s]{4,}\"|'[^'\s]{4,}'|`[^`\s]{4,}`)", re.I, _quoted_secret),
