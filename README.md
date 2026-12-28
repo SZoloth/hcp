@@ -50,7 +50,7 @@ Verify git state first (git status, git log -3) and compare it with the handoff 
 ```
 <!-- END DEMO -->
 
-Claude Code did nothing to prepare for this. `hcp` found the session in the files Claude Code keeps on your disk, so it works after the limit has hit. It picks the lines out by fixed rules, with no model call and no network call. Rules miss things: on 20 test sessions they were not written for, they kept the goal every time but found only 4 of 26 dead ends ([Limits](#limits)).
+Claude Code did nothing to prepare for this. `hcp` found the session in the files Claude Code keeps on your disk, so it works after the limit has hit. It picks the lines out by fixed rules, with no model call and no network call. Rules miss things: on 20 invented sessions they were not written for, they kept the goal every time but found only 4 of 26 dead ends ([Limits](#limits)).
 
 The record is at most 500 tokens, and about 600 with the instructions around it. The next agent pays for those once.
 
