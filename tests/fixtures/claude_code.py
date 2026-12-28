@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -110,6 +111,23 @@ def _noise(rec: _Rec, total: int) -> List[dict]:
             out.append(rec.result("toolu_unmatched_%d" % i, _filler(n)))
         i += 1
     return out
+
+
+def write_usage(home: Path, five_hour=None, seven_day=None, age_s: float = 60, account: str = "acct-1",
+                signed_in: str = "acct-1", resets_in_s: float = 7200) -> Path:
+    """Claude Code's settings file with its saved plan usage (seen in 2.1.354), when CLAUDE_CONFIG_DIR is set."""
+    now = time.time()
+    ends = datetime.fromtimestamp(now + resets_in_s, timezone.utc).isoformat()
+    window = lambda pct: None if pct is None else {"utilization": pct, "resets_at": ends, "limit_dollars": None}  # noqa: E731
+    path = Path(home) / ".claude" / ".claude.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "numStartups": 3, "tipsHistory": {"note": 'a \\"cachedUsageUtilization\\": {} inside a string'},
+        "oauthAccount": {"accountUuid": signed_in, "emailAddress": "alice@example.com"},
+        "cachedUsageUtilization": {"fetchedAtMs": int((now - age_s) * 1000), "accountUuid": account,
+                                   "utilization": {"five_hour": window(five_hour), "seven_day": window(seven_day)}},
+        "projects": {}}, indent=2))
+    return path
 
 
 def write_session(home: Path, cwd: str, *, session_id: str, context_pct: float = 40.0,

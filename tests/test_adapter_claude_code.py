@@ -47,6 +47,54 @@ class Base(unittest.TestCase):
         return [e for e in sess.events if e.kind == kind]
 
 
+class PlanQuota(Base):
+    def quota(self, **usage):
+        fx.write_usage(self.home, **usage)
+        return self.load(self.write(context_pct=20.0)).signals
+
+    def test_the_fuller_window_sets_quota_and_level_before_any_limit(self):
+        sig = self.quota(five_hour=91, seven_day=40)
+        self.assertEqual((sig.quota_used_pct, sig.level(), sig.rate_limited), (91.0, "critical", False))
+        self.assertRegex(sig.resets_at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(self.quota(five_hour=None, seven_day=84).quota_used_pct, 84.0)
+
+    def test_a_reading_that_no_longer_holds_is_unknown(self):
+        for why, usage in (("read hours ago", {"age_s": 3 * 3600}), ("window started over", {"resets_in_s": -60}),
+                           ("another account", {"signed_in": "acct-2"}), ("signed out", {"signed_in": ""}), ("from the future", {"age_s": -3 * 3600})):
+            with self.subTest(why):
+                sig = self.quota(five_hour=91, **usage)
+                self.assertEqual((sig.quota_used_pct, sig.resets_at, sig.level()), (None, None, "ok"))
+
+    def test_an_unexpected_shape_is_unknown(self):
+        path = fx.write_usage(self.home, five_hour=91)
+        good = json.loads(path.read_text())
+        now_ms = good["cachedUsageUtilization"]["fetchedAtMs"]
+        for value in (None, [], "x", {}, {"fetchedAtMs": now_ms}, {"fetchedAtMs": now_ms, "utilization": [1]},
+                      {"fetchedAtMs": now_ms, "utilization": {"five_hour": {"utilization": "91"}}},
+                      {"fetchedAtMs": now_ms, "utilization": {"five_hour": {"utilization": True}, "seven_day": {"utilization": 9100}}}):
+            with self.subTest(value=value):
+                if isinstance(value, dict):   # past the owner check, so the shape itself is what is refused
+                    value = dict(value, accountUuid=good["oauthAccount"]["accountUuid"])
+                path.write_text(json.dumps(dict(good, cachedUsageUtilization=value)))
+                self.assertIsNone(self.load(self.write()).signals.quota_used_pct)
+        path.write_bytes(b'{"cachedUsageUtilization": {"fetchedAtMs": 17\xff')
+        self.assertIsNone(self.load(self.write()).signals.quota_used_pct)
+
+    def test_a_limit_already_hit_keeps_its_own_message(self):
+        fx.write_usage(self.home, five_hour=100)
+        sig = self.load(self.write(rate_limited=True)).signals
+        self.assertEqual((sig.level(), sig.quota_used_pct, sig.resets_at), ("rate_limited", 100.0, None))
+
+    def test_overage_counts_as_full(self):
+        self.assertEqual(self.quota(five_hour=101, seven_day=40).quota_used_pct, 100.0)
+
+    def test_without_a_config_dir_the_file_is_in_the_home_folder(self):
+        path = fx.write_usage(self.home, five_hour=91)
+        path.rename(self.home / ".claude.json")
+        del os.environ["CLAUDE_CONFIG_DIR"]
+        self.assertEqual(self.load(self.write()).signals.quota_used_pct, 91.0)
+
+
 class DiscoverTests(Base):
     def test_missing_and_empty_store(self):
         self.assertEqual(cc.discover(CWD), [])

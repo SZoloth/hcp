@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from typing import List, Optional
 
 # A pressure level, from calm to blocked. Order matters: consumers compare indexes.
@@ -44,6 +45,7 @@ class Signals:
     rate_limited: bool = False
     rate_limit_note: str = ""            # the harness's own words, e.g. "weekly limit · resets 11pm"
     rate_limited_at: Optional[str] = None   # ISO 8601 time of the record that says so, when it has one
+    quota_current: bool = False   # the quota was read apart from the session and holds now, whatever limit the session last met
     resets_at: Optional[str] = None      # ISO 8601 UTC when the store gives a machine-readable reset
     quota_used_pct: Optional[float] = None  # plan quota used (e.g. a 5-hour or weekly window), 0-100
 
@@ -157,6 +159,23 @@ def env_path(*names: str) -> Optional[str]:
         if v:
             return v
     return None
+
+
+_SUBSECOND = re.compile(r"\.\d+(?=Z|[+-]\d\d:?\d\d$)")
+
+
+def epoch(iso: Optional[str]) -> Optional[float]:
+    """Seconds since the epoch for an ISO 8601 timestamp (UTC when it names no zone), or None."""
+    if not iso:
+        return None
+    text = _SUBSECOND.sub("", iso.strip())
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def home() -> str:

@@ -45,6 +45,16 @@ class Tick(unittest.TestCase):
         self.assertEqual((self.out / ".gitignore").read_text(), "*\n")
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), [".gitignore", "HANDOFF.md", "latest.json"])
 
+    def test_claude_code_quota_writes_the_handoff_before_the_limit(self):
+        home, repo = Path(self.box["home"]), self.box["repo"]
+        claude_code.write_session(home, repo, session_id=self.box["ids"]["claude_code"], context_pct=20.0)
+        claude_code.write_usage(home, five_hour=60)
+        self.assertEqual(watch.tick(repo, 75, 90), ("ok", False))
+        claude_code.write_usage(home, five_hour=80)
+        self.assertEqual(watch.tick(repo, 75, 90), ("warn", True))
+        cp = json.loads((self.out / "latest.json").read_text(encoding="utf-8"))
+        self.assertEqual((cp["source_harness"], cp["pressure"]["quota_used_pct"]), ("claude_code", 80.0))
+
     def test_tick_is_idempotent(self):
         watch.tick(self.box["repo"], 75, 90)
         before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.out.iterdir()}

@@ -17,7 +17,7 @@ from unittest import mock
 
 from hcp import cli, core, envelope, handoff, tokens, validate
 from hcp.adapters._common import error_line
-from hcp.model import Event, Ref, Session, Signals
+from hcp.model import Event, Ref, Session, Signals, epoch
 from tests.fixtures import cli_env, claude_code as cc, cursor, run_cli, seed
 
 SID = "11111111-1111-4111-8111-111111111111"
@@ -412,7 +412,7 @@ class Quota(Sandbox):
 
     def test_a_record_after_the_reset_does_not_bring_the_limit_back(self):
         sig = Signals(rate_limited=True, rate_limit_note="resets 5pm (UTC)", rate_limited_at="2026-01-05T16:00:00Z")
-        exited = core._epoch("2026-01-05T17:05:00Z")
+        exited = epoch("2026-01-05T17:05:00Z")
         self.assertFalse(core.live_signals(sig, exited, exited + 3300).rate_limited)
         from hcp.adapters import claude_code
         rec = cc._Rec(self.repo, SID)
@@ -421,6 +421,17 @@ class Quota(Sandbox):
         path.write_bytes(cc.line(rec.user("Fix it")) + cc.line(limited))
         read = claude_code.load(Ref("claude_code", SID, str(path), self.repo, 0.0)).signals
         self.assertEqual((read.rate_limited, read.rate_limited_at), (True, limited["timestamp"]))
+
+    def test_quota_read_apart_from_the_session_outlives_an_expired_limit(self):
+        t = 1_767_607_200.0   # 2026-01-05T10:00:00Z
+        for current, left in ((True, 95.0), (False, None)):
+            sig = Signals(rate_limited=True, rate_limit_note="resets 5pm (UTC)", quota_used_pct=95.0, quota_current=current)
+            after = core.live_signals(sig, t, t + 8 * 3600)
+            self.assertEqual((after.rate_limited, after.quota_used_pct), (False, left))
+            self.assertIsNone(core.live_signals(sig, t, t + 8 * 86400).quota_used_pct)
+        old = Signals(quota_used_pct=95.0, quota_current=True, resets_at="2026-01-20T00:00:00Z")
+        idle = core.live_signals(old, t, t + 8 * 86400)
+        self.assertEqual((idle.quota_used_pct, idle.resets_at), (None, None))
 
     def test_a_message_without_a_readable_reset_keeps_the_limit(self):
         t = time.time()
