@@ -292,7 +292,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
         sig.context_window = context_window_override() or window or DEFAULT_WINDOW
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
-    out.truncated = stats.truncated and not early
+    out.truncated = stats.unread(early)
     if col.want.get("user"):
         out.goal = head_goal(ref.path, _head_user, b'"user"')
     return out
@@ -305,7 +305,7 @@ def _head_user(o: dict) -> str:
         return ""
     content = p.get("content") if isinstance(p.get("content"), list) else []
     parts = [c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str)]
-    return fold(" ".join(t for t in map(user_text, parts) if t), 280)
+    return " ".join(t for t in map(user_text, parts) if t)
 
 
 def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], complete_texts: set) -> None:
@@ -314,9 +314,7 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
         content = p.get("content") if isinstance(p.get("content"), list) else []
         parts = [c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str)]
         if p.get("role") == "user":
-            text = fold(" ".join(t for t in map(user_text, parts) if t), 280)
-            if text:
-                col.add(Event("user", text))
+            col.add(Event("user", " ".join(t for t in map(user_text, parts) if t)))
         elif p.get("role") == "assistant":
             event = assistant_event("\n".join(parts))
             if event.text and event.text not in complete_texts:

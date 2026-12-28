@@ -28,7 +28,7 @@ def write_handoff_files(cp: dict, folder: str) -> bool:
     return wrote
 
 
-def tick(cwd: str, warn_pct: float, critical_pct: float, max_tokens: int = schema.DEFAULT_TOKENS,
+def tick(cwd: str, warn_pct: float, critical_pct: float, max_tokens: int = schema.MAX_TOKENS,
          active_hours: float = core.ACTIVE_HOURS, now: Optional[float] = None) -> Tuple[str, bool]:
     """One poll. Returns (worst level among live sessions, whether any file changed on disk).
 

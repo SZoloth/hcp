@@ -67,7 +67,7 @@ def load_file(path: str, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict]
         events=col.events(),
         last_active=last_active,
         bytes_scanned=stats.bytes_read,
-        truncated=not broke and not stats.exhausted,
+        truncated=stats.unread(broke),
         goal=head_goal(path, _head_user) if col.want.get("user") else "",
     )
 

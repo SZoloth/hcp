@@ -187,7 +187,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
         # A scan that stopped before the root takes the file's first ask, which every branch but an edited first one shares.
         goal = scan.first_ask if at_root else head_goal(ref.path, _head_user)
     return Session(ref=ref, signals=scan.sig, events=scan.col.events(), model=scan.model, last_active=scan.last_active,
-                   bytes_scanned=stats.bytes_read, truncated=not broke and not stats.exhausted and stats.bytes_read > 0,
+                   bytes_scanned=stats.bytes_read, truncated=stats.unread(broke) and stats.bytes_read > 0,
                    goal=goal)
 
 

@@ -390,7 +390,7 @@ def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
             broke = True
             break
     goal = head_goal(ref.path, _head_user) if scan.col.want.get("user") else ""
-    return _finish(ref, scan, stats.bytes_read, not broke and not stats.exhausted, goal)
+    return _finish(ref, scan, stats.bytes_read, stats.unread(broke), goal)
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

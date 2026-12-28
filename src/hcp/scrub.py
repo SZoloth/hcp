@@ -201,7 +201,14 @@ def _rule(name: str, pattern: str, flags: int = 0, accept=None) -> Rule:
 
 _DOMAIN = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])"
 _ARG = r"(?:\\?\"[^\"\\\n]*\\?\"|'[^'\n]*'|[^\s\"'\\]+)"   # one shell word, quoted or not
-_SAME_COMMAND = r"(?:[^\n|;&]*?|(?:[^\n|;&\"']|\"[^\"\n]*\"|'[^'\n]*')*?)"   # a quoted "|" or "&" does not end it
+
+
+def _command(name: str) -> str:
+    """`name` and what follows it in the same shell command; a quoted "|" or "&" does not end it. The match runs from the
+    last `name` before a flag, so a text that repeats `name` is read once and not once for each."""
+    word = r"\b(?:" + name + r")\b"
+    return word + r"(?:(?:(?!" + word + r")[^\n|;&])*?|(?:(?!" + word + r")(?:[^\n|;&\"']|\"[^\"\n]*\"|'[^'\n]*'))*?)"
+
 
 _PEM_NAME = r" ?[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}"
 _B64 = r"[A-Za-z0-9+/=]"
@@ -224,10 +231,10 @@ _SHAPES = (r"(?:napi|rnd|nfp|e2b|jina|ph[xs]|sgp|api_org)_[A-Za-z0-9]{24,}|tfp_[
 _GAP = r"(?:[-.\u2010-\u2015]|[^\S\n])"   # between the groups of a phone number
 
 RULES: List[Rule] = [
-    _rule("private_key", r"-{4,5} ?BEGIN" + _PEM_NAME + r".*?-{4,5} ?END" + _PEM_NAME, re.S),
-    _rule("private_key", r"-{4,5} ?BEGIN" + _PEM_NAME + r".*", re.S),
-    # The end of a key whose BEGIN line was cut off, a bare DER body, and a PuTTY key.
-    _rule("private_key", r"(?:(?<!" + _B64 + r")" + _B64 + r"{16,}\s+)+(?:" + _B64 + r"{1,80}\s+)?-{4,5} ?END" + _PEM_NAME),
+    # To its END line, or to the end of the text when that line is missing.
+    _rule("private_key", r"-{4,5} ?BEGIN" + _PEM_NAME + r"(?:.*?-{4,5} ?END" + _PEM_NAME + r"|.*)", re.S),
+    # The end of a key whose BEGIN line was cut off (read from its first line only), a bare DER body, and a PuTTY key.
+    _rule("private_key", r"(?<!" + _B64 + r"{16}\s)(?:(?<!" + _B64 + r")" + _B64 + r"{16,}\s+)+(?:" + _B64 + r"{1,80}\s+)?-{4,5} ?END" + _PEM_NAME),
     _rule("private_key", r"(?<!" + _B64 + r")MII" + _B64 + r"{60,}"),
     _rule("private_key", r"(?P<keep>\bPrivate-Lines: \d+\s+)(?:(?<!" + _B64 + r")" + _B64 + r"{16,}\s*)+"),
     _rule("anthropic_key", r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{8,}" + _TOKEN_TAIL),
@@ -274,15 +281,15 @@ RULES: List[Rule] = [
     # end of the text). A cut tail must be 8+ characters and not all digits, so "host:8080" stays a port.
     _rule("url_password", r"(?P<keep>\b[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s:/@\[]*:)" + _NOT_REDACTED
           + r"(?:[^\s/?#]+(?=@)|(?![0-9]+(?:…|$))[^\s/?#@…]{8,}(?=…|$))"),
-    _rule("cli_password", r"(?P<keep>\bcurl\b" + _SAME_COMMAND + r"\s(?:-[A-Za-z]*u\s*|--(?:proxy-)?user(?:\s+|=)))" + _NOT_REDACTED
+    _rule("cli_password", r"(?P<keep>" + _command("curl") + r"\s(?:-[A-Za-z]*u\s*|--(?:proxy-)?user(?:\s+|=)))" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _credential_pair),
     _rule("cli_password", r"(?P<keep>(?<![\w-])--(?:password|passwd|pwd)(?:=|[ \t]+))" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _argument_secret),
-    _rule("cli_password", r"(?P<keep>\b(?:mysql(?:admin|dump|check|import|show|slap)?|mariadb(?:-[a-z]+)?)\b" + _SAME_COMMAND + r"\s-p)"
+    _rule("cli_password", r"(?P<keep>" + _command(r"mysql(?:admin|dump|check|import|show|slap)?|mariadb(?:-[a-z]+)?") + r"\s-p)"
           + _NOT_REDACTED + r"(?!-)(?P<val>" + _ARG + ")", 0, _port_mapping),
-    _rule("cli_password", r"(?P<keep>\b(?:sshpass\s+-p|redis-cli\b" + _SAME_COMMAND + r"\s(?:-a|--pass))\s*)" + _NOT_REDACTED
+    _rule("cli_password", r"(?P<keep>(?:\bsshpass\s+-p|" + _command("redis-cli") + r"\s(?:-a|--pass))\s*)" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _argument_secret),
-    _rule("cli_password", r"(?P<keep>\bdocker\s+login\b" + _SAME_COMMAND + r"\s-p\s*)" + _NOT_REDACTED + r"(?P<val>" + _ARG + ")",
+    _rule("cli_password", r"(?P<keep>" + _command(r"docker\s+login") + r"\s-p\s*)" + _NOT_REDACTED + r"(?P<val>" + _ARG + ")",
           0, _argument_secret),
     _rule("cli_password", r"(?P<keep>(?<![\w-])--?(?:[\w-]+-)?(?:token|api-?key|secret|secret-key|access-key)(?:=|[ \t]+))" + _NOT_REDACTED
           + r"(?P<val>" + _ARG + ")", 0, _opaque_value),
@@ -307,7 +314,7 @@ RULES: List[Rule] = [
     _rule("secret", r"(?P<keep>\b(?:password|passphrase|passcode|passwd|pass|pwd|secret|token|api key)\s*(?:[:=]|\bis\b|\bwas\b)\s*)" + _NOT_REDACTED
           + r"(?P<val>[^\s\"',;<>]+@" + _DOMAIN + r"|\+?\(?\d{3}\)?[-. ]?\d{3}[-. ]\d{4}(?!\d))", re.I),
     # sqlplus scott/tiger@db.example.com
-    _rule("cli_password", r"(?P<keep>\b(?:sqlplus|sqlcl|sqlldr|expdp|impdp|rman)\b" + _SAME_COMMAND + r"\s[\"']?[\w$#.-]+/)" + _NOT_REDACTED
+    _rule("cli_password", r"(?P<keep>" + _command("sqlplus|sqlcl|sqlldr|expdp|impdp|rman") + r"\s[\"']?[\w$#.-]+/)" + _NOT_REDACTED
           + r"(?P<val>[^\s/\"']+)(?=@)", re.I, _argument_secret),
     # admin:pass@db.example.com, with no scheme. Its tail looks like an email address, but it is a secret, so it must go
     # when `privacy` is off too. The password may hold "@" and "/", so it ends at the last "@" before a host. Not
@@ -317,9 +324,10 @@ RULES: List[Rule] = [
     _rule("email", r"(?<![\w.%+-])(?!git@)[\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])(?!:[A-Za-z0-9_~./-])"),
     _rule(
         "secret",
-        r"(?P<keep>(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*"
-        r"(?P<kw>api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|secret|token|passw(?:or)?d|credential)s?"
-        r"[A-Za-z0-9_.-]*\\?[\"']?\s*(?P<sep>[:=])\s*\\?[\"']?)"
+        # `name` is taken whole or not at all, so a long word is not tried at every length.
+        r"(?P<keep>(?<![A-Za-z0-9_.-])"
+        r"(?=[A-Za-z0-9_.-]*(?P<kw>api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?key|secret|token|passw(?:or)?d|credential))"
+        r"(?=(?P<name>[A-Za-z0-9_.-]+))(?P=name)\\?[\"']?\s*(?P<sep>[:=])\s*\\?[\"']?)"
         r"(?P<val>" + _NOT_REDACTED + _ENV_REF_START + r"(?![^\s\"',;&\\]*\()" + _VALUE + r"{3,})",
         re.I,
         _looks_secret,
@@ -369,10 +377,11 @@ def protect(names: Iterable[str]) -> None:
         _NAMES = None
 
 
-def whole(text: str, at: int) -> int:
-    """`at`, moved back to the start of the phone number or protected name it would cut in two.
+def whole(text: str, at: int, after: bool = False) -> int:
+    """`at`, moved out of the phone number or protected name it would cut in two: back to its start, or on to its
+    end when `after`.
 
-    Text is shortened before it is scrubbed, and half a name ("Dana Whit…") matches no rule.
+    Half a name ("Dana Whit…") matches no rule.
     """
     base = max(0, at - 200)
     near = text[base:at + 200]
@@ -380,7 +389,8 @@ def whole(text: str, at: int) -> int:
     for rule in RULES:
         if rule.name == "phone":
             spans += [m.span() for m in rule.pattern.finditer(near) if rule.accept is None or rule.accept(m)]
-    return min([at] + [base + start for start, end in spans if base + start < at < base + end])
+    cut = [(base + start, base + end) for start, end in spans if base + start < at < base + end]
+    return max([at] + [end for _, end in cut]) if after else min([at] + [start for start, _ in cut])
 
 
 def _redaction(rule: Rule, m: "re.Match[str]") -> str:

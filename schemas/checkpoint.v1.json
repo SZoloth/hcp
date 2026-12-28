@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/SZoloth/hcp/main/schemas/checkpoint.v1.json",
   "title": "hcp.checkpoint.v1",
-  "description": "Portable checkpoint of one coding-agent session: what it was doing, where it stopped, and how much pressure it was under. Built from native stores with zero LLM tokens; fits in 500 tokens. Optional fields are omitted when empty.",
+  "description": "Portable checkpoint of one coding-agent session: how its conversation ended, its git state, and how much pressure it was under. Built from native stores with zero LLM tokens; fits in 500 tokens. Optional fields are omitted when empty.",
   "type": "object",
   "additionalProperties": true,
   "required": [
@@ -91,10 +91,17 @@
         }
       }
     },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "the end of the conversation, word for word after scrubbing, oldest first: 'user: ...' or 'agent: ...'. The first may be cut at its start, marked with '\u2026 '"
+    },
     "goal": {
       "type": "string",
       "maxLength": 400,
-      "description": "the session's first human ask, read from the head of the store"
+      "description": "the session's first human ask"
     },
     "recent_intents": {
       "type": "array",
@@ -168,7 +175,7 @@
       "properties": {
         "truncated": {
           "type": "boolean",
-          "description": "the scan stopped before the start of the transcript"
+          "description": "part of the transcript was not read"
         },
         "dropped": {
           "type": "integer",

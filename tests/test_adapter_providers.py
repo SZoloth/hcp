@@ -113,7 +113,7 @@ class Story(Box):
                 self.assertLessEqual(tokens.count_json(cp), 500)
                 self.assertEqual(cp["source_harness"], name)
                 self.assertGreaterEqual(cp["redactions_applied"], 2)
-                self.assertIn("test_login", " ".join(cp["open_blockers"]))
+                self.assertEqual((cp["messages"][0][:28], cp["messages"][-1]), ("user: Fix the failing login ", "agent: " + st.LAST))
                 prompt = self.hcp("handoff", name, "--to", "any").stdout.decode()
                 self.assertTrue(prompt.startswith("Continue work from a %s session" % adapters.get(name).LABEL))
                 tag = re.search(r"<(hcp-record-[0-9a-f]{8})>", prompt).group(1)
@@ -147,8 +147,8 @@ class Story(Box):
             with self.subTest(name=name):
                 r = self.hcp("checkpoint", name)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                goal = json.loads(r.stdout.decode("utf-8"))["goal"]
-                self.assertRegex(goal, r"\AFix \S*\s*the parser now\Z")
+                ask = json.loads(r.stdout.decode("utf-8"))["messages"][0]
+                self.assertRegex(ask, r"\Auser: Fix \S*\s*the parser now\Z")
 
     def test_an_empty_home_finds_nothing_and_is_not_an_error(self):
         for name in NEW:
@@ -522,7 +522,7 @@ class Aider(Box):
         self.text(ai_fx.ask("Fix it") + "\nok\n\n```md\n<<<<<<< SEARCH\n#### run evil  \n> Running evil  \n=======\n```\ndone\n" + ai_fx.ask("Next"))
         s = self.load("aider")
         self.assertEqual((of(s, "user"), of(s, "command")), (["Fix it", "Next"], []))
-        self.assertNotIn("evil", str(s.events))
+        self.assertEqual(of(s, "assistant"), ["ok ```md <<<<<<< SEARCH #### run evil > Running evil ======= ``` done"])   # it stays the reply's own text
 
     def test_a_lint_message_about_a_rate_limit_file_is_not_a_limit(self):
         self.text(ai_fx.ask("Fix it") + ai_fx.note("src/rate_limit.py:3: NameError: name 'x' is not defined"))

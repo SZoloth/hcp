@@ -142,7 +142,7 @@ def _user_text(text: str) -> str:
     name = _CMD_NAME.search(t) if t.startswith("<command-") else None
     if name:
         args = _CMD_ARGS.search(t)
-        return fold((name.group(1).strip() + " " + args.group(1)).strip() if args else name.group(1).strip(), 280)
+        return fold(name.group(1) + " " + (args.group(1) if args else ""))
     return user_text(t)
 
 
@@ -278,7 +278,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     _quota(sig)
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
-    out.truncated = stats.truncated and not early
+    out.truncated = stats.unread(early)
     if col.want.get("user"):
         out.goal = head_goal(ref.path, _head_user, b'"user"')
     return out
@@ -295,7 +295,7 @@ def _head_user(o: dict) -> str:
     else:
         texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text"
                  and isinstance(b.get("text"), str)] if isinstance(content, list) else []
-    return fold(" ".join(c for c in (_user_text(t) for t in texts) if c), 280)
+    return " ".join(c for c in (_user_text(t) for t in texts) if c)
 
 
 def _user_events(col: Collector, content: object, results: Dict[str, Tuple[bool, str]]) -> None:
@@ -310,9 +310,7 @@ def _user_events(col: Collector, content: object, results: Dict[str, Tuple[bool,
                 results[b["tool_use_id"]] = (bool(b.get("is_error")), _text(b.get("content")))
             elif b.get("type") == "text" and isinstance(b.get("text"), str):
                 texts.append(b["text"])
-    cleaned = [c for c in (_user_text(t) for t in texts) if c]
-    if cleaned:
-        col.add(Event("user", fold(" ".join(cleaned), 280)))
+    col.add(Event("user", " ".join(c for c in (_user_text(t) for t in texts) if c)))
 
 
 def _assistant_events(col: Collector, blocks: list, results: Dict[str, Tuple[bool, str]]) -> None:

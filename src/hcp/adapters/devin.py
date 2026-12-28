@@ -34,7 +34,8 @@ MAX_MESSAGES = 1000
 MAX_OLDER = 5000           # nodes searched for the asks before a compaction
 SIGNAL_MESSAGES = 40
 HEAD_MESSAGES = 10
-MAX_ROW = tail.MAX_LINE
+MAX_ROW = tail.MAX_LINE    # one message: a pasted image can stand in it
+MAX_OUTCOME = 1 << 20
 BATCH = 8                  # messages fetched between two looks at the byte budget
 _EXIT = re.compile(r"(?:\A|\n)[^\w\n]{0,3}(?:exit code|exited with(?: exit)? code)[: ]{1,2}(-?\d{1,10})\W{0,4}\Z", re.I)   # the last line
 
@@ -193,7 +194,7 @@ class _Store:
             part = ids[start:start + 500]
             for cid, raw in self.db.execute(
                     "SELECT tool_call_id, tool_call_update_json FROM tool_call_state WHERE session_id = ? AND tool_call_id IN (%s) "
-                    "AND length(CAST(tool_call_update_json AS BLOB)) <= ? LIMIT ?" % ",".join("?" * len(part)), [self.sid] + part + [MAX_ROW, len(part)]):
+                    "AND length(CAST(tool_call_update_json AS BLOB)) <= ? LIMIT ?" % ",".join("?" * len(part)), [self.sid] + part + [MAX_OUTCOME, len(part)]):
                 self.bytes += len(raw) if isinstance(raw, (str, bytes)) else 0
                 out[cid] = json_obj(raw)
         return out

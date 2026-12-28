@@ -85,7 +85,8 @@ DEFAULT_WINDOW = 200_000
 
 # Bounds.
 TIMEOUT = 1.0
-MAX_ROW = tail.MAX_LINE                 # one bubble or index row
+MAX_ROW = tail.MAX_LINE                 # one bubble: a pasted image can stand in it
+MAX_SCAN_ROW = 1 << 20                  # one `composerData` row of the fallback scan
 MAX_INDEX_ROW = 8 << 20                 # a `composerData` row lists every bubble header: ~100 bytes each
 MAX_META = 1 << 16                      # workspace.json
 MAX_WORKSPACES = 2000
@@ -339,6 +340,8 @@ class _Db:
             data = _obj(raw)
             if data:
                 out[str(key)] = data
+            if self.bytes > tail.DEFAULT_BUDGET:   # rows full of images; the scan then says that it is truncated
+                break
         return out
 
     def key_range(self, prefix: str, cap: int, limit: int, newest: bool = False) -> List[Tuple[str, object]]:
@@ -524,7 +527,7 @@ def _ref(db: _Db, sid: str, composer: dict, cand: Optional[Candidate], path: str
 def _scan_unindexed(gdb: _Db, seen: set, path: str, fallback: float) -> List[Ref]:
     """Chats no workspace lists (no folder open), by a capped range scan of the composerData rows."""
     out = []
-    for key, raw in gdb.key_range(COMPOSER_KEY, MAX_ROW, MAX_SCAN):
+    for key, raw in gdb.key_range(COMPOSER_KEY, MAX_SCAN_ROW, MAX_SCAN):
         sid = key[len(COMPOSER_KEY):]
         composer = _obj(raw)
         if sid in seen or not safe_id(sid) or not composer:

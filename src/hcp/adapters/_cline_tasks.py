@@ -245,7 +245,7 @@ def _first_ask(message: object) -> str:
 def _asks(texts: List[str]) -> str:
     """The user's own words among a message's texts. The extension heads its own notes with a [TAG]."""
     out = [_typed(t) or ("" if t.startswith("[") else user_text(t.partition("<file_content")[0])) for t in texts]
-    return fold("\n".join(t for t in out if t), 280)
+    return " ".join(t for t in out if t)
 
 
 def _calls(message: dict) -> Tuple[str, List[Tuple[str, str, dict]]]:

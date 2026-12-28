@@ -43,7 +43,6 @@ MAX_NOTE = 1000     # characters read of one of Aider's messages
 class Block(NamedTuple):
     kind: str          # "user", "note" (Aider's own message) or "reply"
     lines: List[str]
-    prose: List[str]   # `lines` without the fenced code
 
 
 def _path(cwd: str) -> str:
@@ -84,19 +83,16 @@ def _blocks(newest_first: List[str]) -> List[Block]:
     fence = ""
     for line in reversed(newest_first):
         kind, text = ("reply", line) if fence else _kind(line)
-        in_code = bool(fence)
         m = _FENCE.match(line) if kind == "reply" else None
         if m and not fence:
-            fence, in_code = m.group(1), True
+            fence = m.group(1)
         elif m and m.group(1).startswith(fence) and not m.group(2).strip():
             fence = ""
         # A slash or shell command is one line, so what is typed after it is another prompt.
         command = kind == "user" and out and out[-1].kind == "user" and (text.startswith(("/", "!")) or _is_command(out[-1].lines[0]))
         if not out or out[-1].kind != kind or command:
-            out.append(Block(kind, [], []))
+            out.append(Block(kind, []))
         out[-1].lines.append(text)
-        if not in_code:
-            out[-1].prose.append(text)
     return out
 
 
@@ -181,7 +177,7 @@ class _Scan:
 
     def feed(self, b: Block) -> None:
         if b.kind == "reply":
-            text = "\n".join(b.prose).strip()
+            text = "\n".join(b.lines).strip()
             self.replied = self.replied or bool(text)
             self.col.add(assistant_event(text))
         elif b.kind == "user":
@@ -233,10 +229,10 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
         problem(NAME, e)
         return Session(ref=ref)
     scan = _Scan(want)
-    for b in reversed(blocks):
+    cut = not started and not stats.exhausted
+    for b in reversed(blocks[1:] if cut else blocks):   # the scan began inside the first one, so what its text was about is unknown
         scan.feed(b)
     scan.sig.context_window = known_window(scan.model)
-    cut = not started and not stats.exhausted
     goal = "" if cut else next((_ask(b) for b in blocks if b.kind == "user" and _ask(b)), "")
     return Session(ref=ref, signals=scan.sig, events=scan.col.events(), model=scan.model,
                    bytes_scanned=stats.bytes_read, truncated=cut, goal=goal if scan.col.want.get("user") else "")

@@ -249,12 +249,10 @@ class LoadTests(Base):
         self.assertIn("(UTC)", sess.signals.rate_limit_note)
         self.assertNotIn("America/", sess.signals.rate_limit_note)
 
-    def test_event_text_is_folded_and_capped(self):
+    def test_a_long_message_is_kept_whole_without_the_reminders_put_into_it(self):
         p = self.write()
-        fx.append(p, _rec("user", "x " * 400))
-        long_user = self.kinds(self.load(p), "user")[-1].text
-        self.assertLessEqual(len(long_user), 280)
-        self.assertTrue(long_user.endswith("…"))
+        fx.append(p, _rec("user", "x \n" * 400 + "<system-reminder>Today is\nMonday.</system-reminder>"))
+        self.assertEqual(self.kinds(self.load(p), "user")[-1].text, " ".join("x" * 400))
 
     def test_command_without_result_is_unknown_and_exit_only_detail(self):
         p = self.write()

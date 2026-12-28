@@ -351,7 +351,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
         full = os.path.join(os.path.dirname(ref.path), "transcript_full.jsonl")
         goal = (head_goal(full, _user) if contained(full, root()) else "") or head_goal(ref.path, _user)
     return Session(ref=ref, signals=scan.sig, events=scan.col.events(), model=scan.model, last_active=scan.last_active,
-                   bytes_scanned=stats.bytes_read, truncated=not broke and not stats.exhausted and stats.bytes_read > 0, goal=goal)
+                   bytes_scanned=stats.bytes_read, truncated=stats.unread(broke) and stats.bytes_read > 0, goal=goal)
 
 
 def launch(prompt: str) -> List[str]:

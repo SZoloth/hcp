@@ -348,7 +348,7 @@ class Generations(CursorCase):
 
     def test_chunks_that_all_fit_are_not_truncated(self):
         self.long_chunked_chat()
-        s = self.load(want={"user": 6, "assistant": 3})
+        s = self.load(want={"user": 6, "assistant": 300})
         self.assertEqual(len(self.kinds(s, "user")), 2)
         self.assertFalse(s.truncated)
         self.assertEqual(s.goal, "Port the importer to async")
@@ -751,13 +751,11 @@ class Load(CursorCase):
         fx.write_turns(self.home, CWD, SID, [{"user": "just a question"}], mtime=1_767_700_000)
         self.assertEqual(self.load().model, fx.MODEL)
 
-    def test_assistant_events_carry_the_unfolded_text(self):
+    def test_assistant_events_carry_the_whole_text(self):
         long = "Checked the importer. " + "It reads rows one at a time. " * 30 + "The last step is verifying the output."
         fx.write_turns(self.home, CWD, SID, [{"user": "go"}, {"assistant": long}], mtime=1_767_700_000)
         ev = self.kinds(self.load(), "assistant")[-1]
-        self.assertTrue(ev.text.endswith("…"))
-        self.assertLess(len(ev.text), 300)
-        self.assertEqual(ev.detail, long)
+        self.assertEqual(ev.text, long)
 
     def test_inline_chats_and_empty_key_lists_query_no_bubble_rows(self):
         self.write(layout="inline")

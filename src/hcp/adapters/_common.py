@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Callable, List, Optional, Tuple, Union
 
 from hcp import tail
-from hcp.model import env_path, fold, home
+from hcp.model import TURN, env_path, fold, home
 
 # What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
 HOSTILE = (TypeError, AttributeError, ValueError, KeyError, RecursionError)
@@ -164,12 +164,32 @@ def text_of(content: object) -> str:
     return "\n".join(t for t in out if t)
 
 
+def _drop_reminders(text: str) -> str:
+    """`text` without its <system-reminder> blocks. One that is never closed stays, and ends the search."""
+    out, at = [], 0
+    while True:
+        start = text.find("<system-reminder>", at)
+        end = text.find("</system-reminder>", start) if start >= 0 else -1
+        if end < 0:
+            return "".join(out) + text[at:]
+        out.append(text[at:start])
+        at = end + len("</system-reminder>")
+
+
 def user_text(text: str) -> str:
-    """What the human typed, folded to 280 characters; "" when `text` is empty or harness-injected."""
-    t = (text or "").strip()
+    """What the human typed, on one line; "" when `text` is empty or harness-injected. A prompt that hcp wrote gives the
+    messages of its record instead, each after TURN, and then what the human typed around it."""
+    t = _drop_reminders(text or "").strip()
     if not t or t.startswith(USER_NOISE):
         return ""
-    return fold(t, 280)
+    if "<hcp-record-" in t:
+        from hcp import handoff   # it imports the adapters
+        record = handoff.unwrap(t)
+        if record is not None:
+            before, messages, after = record
+            parts = [before] + messages + ["user: " + after]   # the last one also holds what a caller joins on
+            return TURN.join(parts) if before or messages or after else ""
+    return fold(t)
 
 
 # The line that names a failure, strongest first: a tool's own error or failure marker, then any line

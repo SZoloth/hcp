@@ -13,8 +13,12 @@ WARN_PCT = 75.0
 CRITICAL_PCT = 90.0
 
 # Newest events kept per kind (SPEC section 3.4).
-WANT = {"user": 6, "assistant": 24, "command": 12, "edit": 20, "error": 4}
-RECENT_REPLIES = 3   # replies that end the scan, and whose suspicions still count; older ones give dead ends only
+WANT = {"user": 80, "assistant": 80, "command": 12, "edit": 20, "error": 4}
+SAID = ("user", "assistant")   # the kinds that make up the conversation
+SCRUB_CHARS = 100_000          # a longer message is left out: it is scrubbed whole or not at all, and that takes up to a second here
+LEFT_OUT = "(a message of %d characters, too long to check for secrets, was left out)"
+TURN = "\x1e"                  # starts each "user: " or "agent: " part of a user turn that held an hcp record; fold() removes it from any other text
+TAIL_CHARS = 9000              # enough message text for the largest budget: one estimated token covers at most 4.3 characters
 
 # A session id that may reach an argv or a filename: no leading "-" or ".", no separators.
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
@@ -79,7 +83,8 @@ class Signals:
 class Event:
     """One item of a normalized session slice.
 
-    kind=user|assistant: text is what was said.
+    kind=user|assistant: text is what was said, on one line and otherwise word for word. A user turn that began with
+      hcp's own prompt holds the messages of its record, each after TURN.
     kind=command: text is the command line; ok is True/False when the outcome is known; detail is
       the first meaningful error line when it failed.
     kind=edit: text is the file path written.
@@ -104,52 +109,69 @@ class Session:
     goal: str = ""            # the session's first human ask, read from the head of the store
 
 
+def said(kind: str, text: str) -> List[Event]:
+    """The messages in the text of one turn, oldest first. Every string that the envelope may cut later comes through here,
+    so one that is too long to scrub whole is replaced before any of it can be carried without its context."""
+    first, *carried = text.split(TURN)
+    out = [Event(kind, first)]
+    for part in carried:
+        label, _, words = part.partition(": ")
+        out.append(Event("user" if label == "user" else "assistant", words))
+    return [e if len(e.text) <= SCRUB_CHARS else replace(e, text=LEFT_OUT % len(e.text)) for e in out if e.text]
+
+
 class Collector:
-    """Gathers events newest-first during a reverse scan and says when every kind is saturated."""
+    """Gathers events newest-first during a reverse scan and says when it has enough.
+
+    The messages it keeps are the end of the conversation without a gap: once there is TAIL_CHARS of text, or
+    a message had to be left out, no older one is taken from either speaker."""
 
     def __init__(self, want: Optional[dict] = None):
         self.want = dict(WANT if want is None else want)
         self._rev: List[Event] = []
         self._n = {k: 0 for k in self.want}
+        self._said = 0   # characters of message text kept
+        self._closed = False   # a message was left out
 
     def add(self, ev: Event) -> None:
-        if not ev.text or self._n.get(ev.kind, 0) >= self.want.get(ev.kind, 0):
+        if ev.kind in SAID:
+            for part in reversed(said(ev.kind, ev.text)):
+                self._keep(part)
+        else:
+            self._keep(ev)
+
+    def _keep(self, ev: Event) -> None:
+        if not ev.text or not self.wants(ev.kind):
+            self._closed = self._closed or bool(ev.text and ev.kind in SAID and self.want.get(ev.kind))
             return
         if _CONTROL.search(ev.text) or _CONTROL.search(ev.detail):
             ev = replace(ev, text=_CONTROL.sub("", ev.text), detail=_CONTROL.sub("", ev.detail))
             if not ev.text:
                 return
+        if ev.kind in SAID:
+            self._said += len(ev.text)
         self._n[ev.kind] += 1
         self._rev.append(ev)
 
     def wants(self, kind: str) -> bool:
         """Whether an event of `kind` would still be kept, so a caller can skip the work of building one."""
-        return self._n.get(kind, 0) < self.want.get(kind, 0)
+        return self._n.get(kind, 0) < self.want.get(kind, 0) and not (kind in SAID and self._tail_done())
+
+    def _tail_done(self) -> bool:
+        asked = [k for k in SAID if self.want.get(k)]
+        return self._closed or self._said >= TAIL_CHARS or bool(asked) and all(self._n[k] >= self.want[k] for k in asked)
 
     def full(self) -> bool:
-        """Every kind is saturated, or the conversation window is: once the oldest kept user ask and
-        the kept assistant turns are found, older commands and edits are stale and the scan can stop."""
-        done = {k: self._n[k] >= (min(v, RECENT_REPLIES) if k == "assistant" else v) for k, v in self.want.items()}
-        return all(done.values()) or bool(done.get("user") and done.get("assistant", True))
+        """Every kind is saturated, or the conversation is: commands and edits older than it are stale."""
+        return self._tail_done() or all(self._n[k] >= v for k, v in self.want.items())
 
     def events(self) -> List[Event]:
         return list(reversed(self._rev))
 
 
-ASSISTANT_CHARS = 280   # an assistant event's text, as shown in the envelope
-PROSE_CHARS = 4000      # an assistant event's own text, kept in `detail` for prose extraction
-_PROSE_HEAD = 1600      # of which this much from the start: a long reply states its next step at the end
-
-
 def assistant_event(text: object) -> Event:
-    """An assistant event: `text` folded to ASSISTANT_CHARS, and in `detail`, when folding changed it, the
-    unfolded text with its line breaks (its start and end when it is longer than PROSE_CHARS)."""
-    raw = str(text or "").strip()
-    shown = fold(raw, ASSISTANT_CHARS)
-    if len(raw) > PROSE_CHARS:   # drop the line each cut lands in, so no half sentence is read as a whole one
-        head, tail = raw[:_PROSE_HEAD], raw[_PROSE_HEAD - PROSE_CHARS:]
-        raw = (head.rpartition("\n")[0] or head) + "\n\n" + (tail.partition("\n")[2] or tail)
-    return Event("assistant", shown, detail=raw if shown != raw else "")
+    """What the model said in one turn."""
+    return Event("assistant", fold(text))
 
 
 def env_path(*names: str) -> Optional[str]:

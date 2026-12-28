@@ -365,12 +365,22 @@ class Load(OpenCodeCase):
         self.assertTrue(s.truncated)
         self.assertLessEqual(len(self.kinds(s, "user")), opencode.MAX_MESSAGES)
 
-    def test_oversized_rows_are_skipped(self):
-        self.write(pad_bytes=3_000_000)
-        s = self.load()
-        self.assertEqual(len(self.kinds(s, "user")), 3)
-        self.assertEqual(len(self.kinds(s, "command")), 3)
-        self.assertLess(s.bytes_scanned, 100_000)
+    def test_a_large_tool_result_is_skipped_and_a_large_text_part_is_read(self):
+        for schema in ("v1", "v2"):
+            with self.subTest(schema=schema):
+                self.setUp()
+                self.write(schema=schema)
+                con = self.db()
+                part = {"v1": "part", "v2": "session_part"}[schema]
+                rows = con.execute("SELECT rowid, data FROM %s" % part).fetchall()
+                (tool, _), (text, _) = ([(i, d) for i, d in rows if want in d][-1] for want in ('"bash"', "All tests pass now."))
+                con.execute("UPDATE %s SET data = json_set(data, '$.pad', ?) WHERE rowid = ?" % part, ("x" * 3_000_000, tool))
+                con.execute("UPDATE %s SET data = json_set(data, '$.pad', ?) WHERE rowid = ?" % part, ("x" * 2_000_000, text))
+                con.commit()
+                con.close()
+                s = self.load()
+                self.assertEqual(self.kinds(s, "assistant")[-1].text, "All tests pass now.")
+                self.assertTrue(2_000_000 < s.bytes_scanned < 2_100_000, s.bytes_scanned)
 
     def test_padding_under_the_cap_still_loads(self):
         self.write(pad_bytes=400_000)

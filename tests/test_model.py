@@ -1,6 +1,6 @@
 import unittest
 
-from hcp.model import PROSE_CHARS, SAFE_ID, Collector, Event, Signals, assistant_event, fold, safe_id
+from hcp.model import LEFT_OUT, SAFE_ID, SCRUB_CHARS, TAIL_CHARS, Collector, Event, Signals, assistant_event, fold, safe_id
 
 
 class CollectorWindow(unittest.TestCase):
@@ -16,6 +16,34 @@ class CollectorWindow(unittest.TestCase):
         self.assertFalse(c.full())
         c.add(Event("user", "u"))
         self.assertTrue(c.full())
+
+    def test_window_closes_when_a_message_is_left_out(self):
+        c = Collector({"user": 1, "assistant": 5, "command": 50})
+        c.add(Event("user", "newest"))
+        self.assertFalse(c.full())
+        c.add(Event("user", "older"))
+        self.assertTrue(c.full())
+
+    def test_the_kept_conversation_has_no_gap(self):
+        c = Collector({"user": 2, "assistant": 9, "command": 9})
+        for ev in (Event("user", "u3"), Event("assistant", "a2"), Event("user", "u2"), Event("user", "u1"), Event("command", "c"), Event("assistant", "a1")):
+            c.add(ev)
+        self.assertEqual([e.text for e in c.events()], ["c", "u2", "a2", "u3"])   # u1 did not fit, so a1 is not taken either
+
+    def test_window_closes_on_enough_text(self):
+        c = Collector()
+        c.add(Event("assistant", "a" * (TAIL_CHARS - 1)))
+        self.assertFalse(c.full())
+        c.add(Event("user", "b" * SCRUB_CHARS))
+        self.assertTrue(c.full())
+        c.add(Event("assistant", "too old"))
+        self.assertEqual(c.events()[0].text, "b" * SCRUB_CHARS)   # whole: only the scrubber may see it before a cut
+
+    def test_a_message_too_long_to_scrub_is_left_out_in_one_line(self):
+        c = Collector()
+        c.add(Event("user", "b" * (SCRUB_CHARS + 1)))
+        self.assertFalse(c.full())
+        self.assertEqual(c.events()[0].text, LEFT_OUT % (SCRUB_CHARS + 1))
 
     def test_signals_only_is_full_at_once(self):
         self.assertTrue(Collector({}).full())
@@ -95,14 +123,8 @@ class CollectorStripsControls(unittest.TestCase):
 
 
 class AssistantEvent(unittest.TestCase):
-    def test_a_long_reply_keeps_its_start_and_its_end(self):
-        raw = "First.\n" + "middle line\n" * 1000 + "Next I'll run the tests."
-        ev = assistant_event(raw)
-        self.assertTrue(ev.detail.startswith("First.\n") and ev.detail.endswith("Next I'll run the tests."))
-        self.assertLessEqual(len(ev.detail), PROSE_CHARS + 2)
-
-    def test_line_breaks_survive_in_detail_only(self):
-        self.assertEqual((assistant_event("a\nb").text, assistant_event("a\nb").detail, assistant_event("a b").detail), ("a b", "a\nb", ""))
+    def test_a_reply_is_kept_word_for_word_on_one_line(self):
+        self.assertEqual(assistant_event("First.\n\n- middle   line\n" * 100).text, " ".join(["First. - middle line"] * 100))
 
 
 if __name__ == "__main__":

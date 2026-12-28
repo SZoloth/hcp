@@ -20,7 +20,8 @@ Preconditions:
 
 - **Command.** Run `evidence.sh ho-cmd -- hcpx handoff claude_code --to codex --format cmd`. Exit `0`; stdout starts with `codex`.
 - **Cursor target.** Run `evidence.sh ho-cursor -- hcpx handoff opencode --to cursor --format cmd`. Exit `0`; stdout starts with `cursor-agent`.
-- **Prompt.** Run `evidence.sh ho-prompt -- hcpx handoff claude_code --to gemini`. Stdout carries the branch and next action; no planted secret.
+- **Prompt.** Run `evidence.sh ho-prompt -- hcpx handoff claude_code --to gemini`. Stdout carries the branch and the last messages; no planted secret.
+- **No session.** Run `evidence.sh ho-none -- hcpx handoff --to codex --cwd /`. Exit `1`; stdout is empty and stderr says that no session was found.
 - **Bad target.** Run `evidence.sh ho-bad -- hcpx handoff claude_code --to nope`. Exit `2`; stderr names the valid targets.
 
 ## Gotchas

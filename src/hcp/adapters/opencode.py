@@ -27,8 +27,11 @@ SIGNAL_MESSAGES = 40
 MAX_DIRECTORIES = 50   # recent session directories checked for a symlinked spelling of the one asked for
 HEAD_MESSAGES = 10     # oldest messages read for the session's first ask
 LEGACY_SCAN = 500
-MAX_ROW = tail.MAX_LINE
+MAX_ROW = tail.MAX_LINE   # a message or a text part
+MAX_PART = 1 << 20        # any other part: a tool result or a file
 ABORTED = "MessageAbortedError"
+# Whether a part holds text, for a schema without a type column.
+_TEXT_PART_SQL = "instr(replace(substr(CAST(data AS TEXT), 1, 500), ' ', ''), '\"type\":\"text\"') > 0"
 # model.SAFE_ID as SQL, so ids that fail it do not use up a query's LIMIT.
 _SAFE_ID_SQL = "(length(id) <= 128 AND id GLOB '[A-Za-z0-9]*' AND id NOT GLOB '*[^A-Za-z0-9._:-]*')"
 
@@ -183,24 +186,26 @@ class _SqlStore:
         order = s.message_order.replace(" DESC", " ASC") if oldest else s.message_order
         sql = "SELECT id, %s, time_created, data FROM %s WHERE session_id = ? AND length(data) <= ? " \
               "ORDER BY %s LIMIT ?" % (s.role_col or "NULL", s.message, order)
-        rows = self.db.conn.execute(sql, (sid, MAX_ROW, limit + 1)).fetchall()
-        out = []
-        for mid, role, created, raw in rows[:limit]:
+        out = []  # type: List[Msg]
+        for mid, role, created, raw in self.db.conn.execute(sql, (sid, MAX_ROW, limit + 1)):
+            if len(out) == limit or self.bytes > tail.DEFAULT_BUDGET:
+                return out, True
             self.bytes += _size(raw)
             data = _obj(raw)
             out.append(Msg(str(mid), role if isinstance(role, str) else str(data.get("role") or ""),
                            _num(created), data))
-        return out, len(rows) > limit
+        return out, False
 
     def parts(self, sid: str, ids: List[str]) -> Dict[str, List[dict]]:
         if not ids:
             return {}
         s = self.s
         sql = "SELECT message_id, %s, data FROM %s WHERE session_id = ? AND message_id IN (%s) " \
-              "AND length(data) <= ? ORDER BY %s" % (s.part_type_col or "NULL", s.part,
-                                                      ",".join("?" * len(ids)), s.part_order)
+              "AND length(data) <= CASE WHEN %s THEN ? ELSE ? END ORDER BY %s" % (
+                  s.part_type_col or "NULL", s.part, ",".join("?" * len(ids)),
+                  "%s = 'text'" % s.part_type_col if s.part_type_col else _TEXT_PART_SQL, s.part_order)
         out = {}  # type: Dict[str, List[dict]]
-        for mid, ptype, raw in self.db.conn.execute(sql, [sid] + ids + [MAX_ROW]):
+        for mid, ptype, raw in self.db.conn.execute(sql, [sid] + ids + [MAX_ROW, MAX_PART]):
             self.bytes += _size(raw)
             data = _obj(raw)
             if "type" not in data and isinstance(ptype, str):
@@ -218,7 +223,7 @@ class _FileStore:
 
     def _read(self, path: str) -> dict:
         try:
-            if os.path.getsize(path) > MAX_ROW:
+            if os.path.getsize(path) > MAX_ROW or self.bytes > tail.DEFAULT_BUDGET:
                 return {}
             with open(path, "rb") as f:
                 raw = f.read()

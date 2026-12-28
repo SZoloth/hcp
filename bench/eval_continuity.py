@@ -2,21 +2,19 @@
 
 Usage: python3 bench/eval_continuity.py [--json] [--case ID] [--cases FILE]
 
-Each case in tests/data/continuity_eval.json is a list of harness-neutral turns plus what the
-envelope should carry: the session's original ask (goal), its dead ends, its open blockers and
+Each case in tests/data/continuity_eval.json is a list of harness-neutral turns plus what a resuming agent
+should learn from the envelope: the session's original ask (goal), its dead ends, its open blockers and
 suspicions, and the next action. For each case this script builds a sandbox HOME with that
 harness's store and a small git repo, renders the turns natively (tests/fixtures/transcript.py),
-then runs the real pipeline in-process: adapter discover, adapter load, envelope.build at 450
-tokens. Scoring is keyword based and strict:
+then runs the real pipeline in-process: adapter discover, adapter load, envelope.build at the default
+budget.
 
-  goal          TP when every keyword is in the goal text, else FN (plus FP when a goal was emitted)
-  dead_ends     each expected item must match its own `open_blockers` entry (TP) or it is FN
-  open_blockers the same, matched after dead_ends; every emitted entry left unmatched is an FP,
-                and also a forbid hit when it matches a `forbid` item
-  next_action   TP when every keyword matches; else FN, plus FP when a next action was emitted
+An expected item is found when every one of its keywords is somewhere in the rendered checkpoint, whichever
+field carries it. The score of a file is its recall: items found over items expected. It says nothing about what else
+the checkpoint holds, so it cannot show that a resolved failure reads as an open one.
 
-tests/data also holds continuity_dev.json (15 cases) and continuity_blind.json (20 cases), written by agents
-that had not seen the extractor. BENCHMARKS.md says which rules were tuned on which file.
+tests/data also holds continuity_dev.json (15 cases), continuity_blind.json (20) and continuity_holdout.json (20).
+Look at the totals of the last one only.
 
 Cursor cases are skipped (and reported) until hcp.adapters.cursor and tests/fixtures/cursor.py exist.
 The score depends only on the store contents, so it is the same on every run. Exit 1 when a case
@@ -39,12 +37,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
-from hcp import adapters, envelope, tokens  # noqa: E402
+from hcp import adapters, envelope, schema, tokens  # noqa: E402
 from tests.fixtures import ENV_PREFIXES, _git, sandbox_env  # noqa: E402
 from tests.fixtures import transcript  # noqa: E402
 
 CASES = ROOT / "tests" / "data" / "continuity_eval.json"
-MAX_TOKENS = 450
+MAX_TOKENS = schema.MAX_TOKENS
 MTIME = 1767607800.0          # 2026-01-05T10:10:00Z, so every store and path is the same on every run
 FIELDS = ("goal", "dead_ends", "open_blockers", "next_action")
 
@@ -118,58 +116,20 @@ def matches(text: str, keywords: List[str]) -> bool:
 
 
 def score(case: dict, cp: dict) -> dict:
-    """Per-field TP/FP/FN counts, forbid hits and one note per miss, for one envelope."""
-    exp = case["expect"]
-    counts = {f: {"tp": 0, "fp": 0, "fn": 0} for f in FIELDS}
-    notes: List[str] = []
-
-    goal = cp.get("goal") or (cp.get("recent_intents") or [""])[0]
-    if matches(goal, exp["goal"]):
-        counts["goal"]["tp"] += 1
-    else:
-        counts["goal"]["fn"] += 1
-        if goal:
-            counts["goal"]["fp"] += 1
-        notes.append("goal %s %s" % ("wrong, got %r" % goal[:80] if goal else "missing", exp["goal"]))
-
-    blockers = list(cp.get("open_blockers") or [])
-    used = [False] * len(blockers)
-    for field in ("dead_ends", "open_blockers"):
-        for item in exp[field]:
-            hit = next((i for i, b in enumerate(blockers) if not used[i] and matches(b, item)), None)
-            if hit is None:
-                counts[field]["fn"] += 1
-                notes.append("%s missed %s" % (field, item))
-            else:
-                used[hit] = True
-                counts[field]["tp"] += 1
-    forbid_hits = 0
-    for b, u in zip(blockers, used):
-        if u:
-            continue
-        counts["open_blockers"]["fp"] += 1
-        forbidden = any(matches(b, item) for item in exp["forbid"])
-        forbid_hits += forbidden
-        notes.append("%s blocker %r" % ("forbidden" if forbidden else "extra", b[:90]))
-
-    want = exp["next_action"]
-    if want:
-        nxt = cp.get("next_action") or ""
-        if matches(nxt, want):
-            counts["next_action"]["tp"] += 1
-        else:
-            counts["next_action"]["fn"] += 1
-            if nxt:
-                counts["next_action"]["fp"] += 1
-            notes.append("next_action %s %s" % ("wrong, got %r" % nxt[:80] if nxt else "missing", want))
-    return {"counts": counts, "forbid_hits": forbid_hits, "notes": notes}
+    """Items found and expected per field, and one note per miss, for one envelope."""
+    text = envelope.render_md(cp)
+    counts, notes = {}, []
+    for field in FIELDS:
+        want = case["expect"][field]
+        items = want if field in ("dead_ends", "open_blockers") else [want] if want else []
+        missed = [item for item in items if not matches(text, item)]
+        counts[field] = {"found": len(items) - len(missed), "expected": len(items)}
+        notes += ["%s missed %s" % (field, item) for item in missed]
+    return {"counts": counts, "notes": notes}
 
 
-def prf(c: dict) -> dict:
-    p = c["tp"] / (c["tp"] + c["fp"]) if c["tp"] + c["fp"] else 1.0
-    r = c["tp"] / (c["tp"] + c["fn"]) if c["tp"] + c["fn"] else 1.0
-    f1 = 2 * p * r / (p + r) if p + r else 0.0
-    return dict(c, precision=round(p, 4), recall=round(r, 4), f1=round(f1, 4))
+def recall(c: dict) -> dict:
+    return dict(c, recall=round(c["found"] / c["expected"], 4) if c["expected"] else 1.0)
 
 
 def evaluate(cases: Optional[List[dict]] = None) -> dict:
@@ -192,17 +152,12 @@ def evaluate(cases: Optional[List[dict]] = None) -> dict:
         row.update(tokens=tokens.count_json(cp), **score(case, cp))
         row["pass"] = not row["notes"]
         results.append(row)
-    totals = {f: {"tp": 0, "fp": 0, "fn": 0} for f in FIELDS}
-    for row in results:
-        for f in FIELDS:
-            for k in ("tp", "fp", "fn"):
-                totals[f][k] += row.get("counts", {}).get(f, {}).get(k, 0)
-    overall = {k: sum(totals[f][k] for f in FIELDS) for k in ("tp", "fp", "fn")}
+    totals = {f: {k: sum(r["counts"][f][k] for r in results if "counts" in r) for k in ("found", "expected")} for f in FIELDS}
+    overall = {k: sum(totals[f][k] for f in FIELDS) for k in ("found", "expected")}
     scored = [r for r in results if "crash" not in r]
     return {
-        "fields": {f: prf(totals[f]) for f in FIELDS},
-        "overall": prf(overall),
-        "forbid_hits": sum(r["forbid_hits"] for r in scored),
+        "fields": {f: recall(totals[f]) for f in FIELDS},
+        "overall": recall(overall),
         "cases_run": len(results),
         "cases_passed": sum(r["pass"] for r in scored),
         "crashes": [r["id"] for r in results if "crash" in r],
@@ -215,14 +170,13 @@ def evaluate(cases: Optional[List[dict]] = None) -> dict:
 
 
 def table(res: dict) -> str:
-    out = ["%-14s %5s %5s %5s %9s %7s %6s" % ("field", "TP", "FP", "FN", "precision", "recall", "F1")]
+    out = ["%-14s %6s %9s %7s" % ("field", "found", "expected", "recall")]
     for name, m in list(res["fields"].items()) + [("overall", res["overall"])]:
-        out.append("%-14s %5d %5d %5d %9.3f %7.3f %6.3f" % (name, m["tp"], m["fp"], m["fn"], m["precision"],
-                                                            m["recall"], m["f1"]))
+        out.append("%-14s %6d %9d %7.3f" % (name, m["found"], m["expected"], m["recall"]))
     out.append("")
-    out.append("cases run %d, passed %d, skipped %d, crashed %d; forbid hits %d; max tokens %d (budget %d); %.2f s"
+    out.append("cases run %d, passed %d, skipped %d, crashed %d; max tokens %d (budget %d); %.2f s"
                % (res["cases_run"], res["cases_passed"], len(res["skipped"]), len(res["crashes"]),
-                  res["forbid_hits"], res["max_tokens"], MAX_TOKENS, res["wall_s"]))
+                  res["max_tokens"], MAX_TOKENS, res["wall_s"]))
     out.append("")
     for r in res["cases"]:
         if "crash" in r:

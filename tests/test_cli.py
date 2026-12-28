@@ -77,6 +77,23 @@ class HelpAndUsage(SandboxCase):
             self.assertNotIn("Traceback", err)
             self.assertEqual(r.stdout, b"", args)
 
+    def test_a_bare_call_says_what_hcp_does_and_shows_two_commands_that_work(self):
+        r = self.hcp()
+        lines = text(r.stderr).splitlines()
+        self.assertEqual((r.returncode, r.stdout), (2, b""))
+        self.assertTrue(lines[0].endswith("when the first one hits its limit."))
+        examples = [ln.split("  ")[1].split()[1:] for ln in lines if ln.startswith("  hcp ")]
+        self.assertEqual(examples, [["status"], ["handoff", "--to", "codex"]])
+        self.assertIn("HARNESS", text(self.hcp(*examples[0]).stdout))
+        self.assertEqual(self.hcp(*examples[1]).returncode, 0)
+
+    def test_a_budget_over_the_protocol_ceiling_needs_the_trial_switch(self):
+        for value, code in (("0", 2), ("yes", 2), ("1", 0)):
+            r = self.hcp("checkpoint", "--max-tokens", "2000", env=dict(self.env, HCP_TRIAL=value))
+            self.assertEqual(r.returncode, code, r.stderr)
+        self.assertEqual(self.hcp("checkpoint", "--max-tokens", "2001", env=dict(self.env, HCP_TRIAL="1")).returncode, 2)
+        self.assertNotIn("HCP_TRIAL", text(self.hcp("checkpoint", "--help").stdout))
+
     def test_unknown_target_names_the_valid_ones(self):
         err = text(self.hcp("handoff", "claude", "--to", "nope").stderr)
         for name in ("claude_code", "codex", "gemini", "opencode"):
@@ -195,8 +212,12 @@ class Status(SandboxCase):
             self.assertIn("no sessions found", text(r.stdout))
             self.assertEqual(json.loads(self.hcp("status", "--json", cwd=other).stdout), {"sessions": []})
             r = self.hcp("status", "--all", "--json", cwd=other)
-            self.assertEqual(len(json.loads(r.stdout)["sessions"]), 4)
+            rows = json.loads(r.stdout)["sessions"]
+            self.assertEqual([row["cwd"] for row in rows], ["~/code/app"] * 4)
             self.assertEqual(r.returncode, 1)
+            table = text(self.hcp("status", "--all", cwd=other).stdout).splitlines()
+            self.assertEqual([ln.split()[2] for ln in table[:5]], ["PROJECT"] + ["~/code/app"] * 4)
+        self.assertNotIn("PROJECT", text(self.hcp("status").stdout))
 
     def test_empty_home_is_exit_0(self):
         with tempfile.TemporaryDirectory() as empty:
@@ -216,14 +237,12 @@ class Checkpoint(SandboxCase):
     def test_auto_picks_the_newest_session_and_is_valid(self):
         cp = self.cp()
         self.assertEqual(validate.errors(cp), [])
-        self.assertLessEqual(tokens.count_json(cp), 450)
+        self.assertLessEqual(tokens.count_json(cp), 500)
         self.assertEqual(cp["source_harness"], "claude_code")
         self.assertEqual(cp["session_id"], self.box["ids"]["claude_code"])
         self.assertEqual(cp["pressure"]["level"], "rate_limited")
-        self.assertTrue(cp["recent_intents"])
+        self.assertTrue(cp["messages"])
         self.assertTrue(set(schema.REQUIRED) <= set(cp))
-        for key in ("last_assistant_state", "next_action", "open_blockers"):
-            self.assertIn(key, cp)   # the fields that survive a tight budget longest
 
     def test_each_harness_by_name_alias_and_id(self):
         for harness, sid in self.box["ids"].items():
@@ -344,7 +363,7 @@ class Checkpoint(SandboxCase):
                     f.write(json.dumps(rec) + "\n")
             cp = self.cp("--transcript", path)
             self.assertEqual(validate.errors(cp), [])
-            self.assertEqual(cp["goal"], "Add a retry to fetch()")   # the first ask, read from the head
+            self.assertEqual(cp["messages"], ["user: Add a retry to fetch()", "agent: Adding a retry loop now."])
 
 
 class SessionIds(SandboxCase):
@@ -410,6 +429,10 @@ class HandoffSource(SandboxCase):
             r = self.hcp("handoff", source, "--from-session", ids["claude_code"], "--to", "codex", "--format", "json")
             self.assertEqual(r.returncode, 0, (source, r.stderr))
             self.assertEqual(json.loads(r.stdout)["checkpoint"]["session_id"], ids["claude_code"])
+
+    def test_source_defaults_to_the_newest_session(self):
+        self.assertEqual(self.hcp("handoff", "--to", "codex").stdout, self.hcp("handoff", "auto", "--to", "codex").stdout)
+        self.assertIn(self.box["ids"]["claude_code"], text(self.hcp("handoff", "--to", "codex").stdout))
 
     def test_an_unknown_source_alone_is_a_finding(self):
         r = self.hcp("handoff", "bogus_harness", "--to", "codex")
