@@ -8,7 +8,7 @@ import shlex
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, context_window_override, error_line, head_goal, iso_ms, real_int,
+from hcp.adapters._common import (HOSTILE, context_window_override, error_line, head_goal, iso_ms, join_asks, real_int,
                                   unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
@@ -305,7 +305,7 @@ def _head_user(o: dict) -> str:
         return ""
     content = p.get("content") if isinstance(p.get("content"), list) else []
     parts = [c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str)]
-    return fold(" ".join(t for t in map(user_text, parts) if t), 280)
+    return join_asks(map(user_text, parts))
 
 
 def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], complete_texts: set) -> None:
@@ -314,7 +314,7 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
         content = p.get("content") if isinstance(p.get("content"), list) else []
         parts = [c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str)]
         if p.get("role") == "user":
-            text = fold(" ".join(t for t in map(user_text, parts) if t), 280)
+            text = join_asks(map(user_text, parts))
             if text:
                 col.add(Event("user", text))
         elif p.get("role") == "assistant":

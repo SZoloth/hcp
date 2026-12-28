@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, LARGE_CLAUDE_WINDOW, as_int, context_window_override, error_line,
-                                  first_line, head_goal, iso_ms, model_window, session_files, unquote_json, user_text)
+                                  first_line, head_goal, iso_ms, join_asks, model_window, session_files, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, epoch, fold, home, safe_id
 
 NAME = "claude_code"
@@ -295,7 +295,7 @@ def _head_user(o: dict) -> str:
     else:
         texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text"
                  and isinstance(b.get("text"), str)] if isinstance(content, list) else []
-    return fold(" ".join(c for c in (_user_text(t) for t in texts) if c), 280)
+    return join_asks(map(_user_text, texts))
 
 
 def _user_events(col: Collector, content: object, results: Dict[str, Tuple[bool, str]]) -> None:
@@ -310,9 +310,7 @@ def _user_events(col: Collector, content: object, results: Dict[str, Tuple[bool,
                 results[b["tool_use_id"]] = (bool(b.get("is_error")), _text(b.get("content")))
             elif b.get("type") == "text" and isinstance(b.get("text"), str):
                 texts.append(b["text"])
-    cleaned = [c for c in (_user_text(t) for t in texts) if c]
-    if cleaned:
-        col.add(Event("user", fold(" ".join(cleaned), 280)))
+    col.add(Event("user", join_asks(map(_user_text, texts))))
 
 
 def _assistant_events(col: Collector, blocks: list, results: Dict[str, Tuple[bool, str]]) -> None:
