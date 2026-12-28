@@ -7,6 +7,8 @@
   <img alt="A carrier pigeon. hcp carries your work from one agent to the next. Tool Facts. Reads 11 agents. Serving size: 1 handoff, hcp handoff auto --to codex. Adds 578 tokens to your agent on a sample run. Model calls, network calls, dependencies and files written: 0. Ingredients: Python. MIT license." src="https://raw.githubusercontent.com/SZoloth/hcp/main/docs/card/hcp-light.png">
 </picture>
 
+`hcp` is one of the [Primitives](https://primitives.szoloth.com), small, finished tools that make your agent more capable.
+
 Your coding agent hit its limit mid-task. `hcp` reads that session from the harness's own files and gives the next harness a checkpoint of at most 500 tokens: what you asked for, where the agent stopped, what failed, what it said it abandoned or suspected, and the git state. Building it spends zero LLM tokens and needs no hook or wrapper, so it works on a session that has already ended. The next harness pays about 600 tokens once, to read the prompt.
 
 Run it in the repo you were working in, with nothing to install:
