@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hcp import core, validate, watch
+from hcp import adapters, core, validate, watch
 from tests.fixtures import claude_code, cli_env, codex, run_cli, sandbox_env, seed
 
 
@@ -98,6 +98,13 @@ class Tick(unittest.TestCase):
             cp = json.loads((Path(box["repo"]) / ".hcp" / "latest.json").read_text(encoding="utf-8"))
             self.assertEqual(cp["pressure"]["level"], "critical")
             self.assertNotIn("note", cp["pressure"])
+
+    def test_the_loop_says_once_that_a_store_cannot_be_read(self):
+        said = []
+        ticks = iter(range(100))
+        with mock.patch.object(adapters.codex, "discover", side_effect=RuntimeError("boom")):
+            watch.run(self.box["repo"], 75, 90, False, 1, 3, said.append, sleep=lambda s: None, clock=lambda: next(ticks))
+        self.assertEqual([x.split(" ", 1)[1] for x in said if "cannot read" in x], ["cannot read a store: codex: RuntimeError: boom"])
 
     def test_calm_sessions_write_nothing(self):
         with tempfile.TemporaryDirectory() as d:

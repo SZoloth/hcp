@@ -67,6 +67,24 @@ class Snapshot(Base):
         self.assertEqual(snap["dirty_files"], [])
         self.assertEqual(snap["diff_stat"], "")
 
+    def test_a_slow_status_keeps_the_commit_and_branch(self):
+        real = gitinfo._finish
+
+        def slow_status(proc, deadline):
+            out = real(proc, deadline)
+            return None if proc is not None and "status" in proc.args else out
+        root = self.repo()
+        write(root, "a.txt")
+        git(root, "add", "a.txt")
+        git(root, "commit", "-q", "-m", "chore: init")
+        write(root, "changed.txt")
+        want = gitinfo.snapshot(root)
+        with mock.patch("hcp.gitinfo._finish", side_effect=slow_status):
+            snap = gitinfo.snapshot(root)
+        self.assertTrue(snap["head_sha"])
+        self.assertEqual((snap["head_sha"], snap["branch"]), (want["head_sha"], want["branch"]))
+        self.assertEqual((snap["dirty_files"], snap["diff_stat"]), ([], gitinfo.UNREAD))
+
     def test_dirty_repo_reports_status_lines_and_diff_stat(self):
         root = self.repo()
         write(root, "a.txt", "one\n")
@@ -316,7 +334,7 @@ class Degraded(Base):
                 mock.patch("hcp.gitinfo._toplevel", return_value=self.tmp), \
                 mock.patch("hcp.gitinfo.os.killpg") as killpg, mock.patch.object(gitinfo.os, "name", "posix"):
             snap = gitinfo.snapshot(self.tmp)
-        self.assertEqual(snap, dict(self.EMPTY, repo_root=self.tmp))   # a slow repo still has a root
+        self.assertEqual(snap, dict(self.EMPTY, repo_root=self.tmp, diff_stat=gitinfo.UNREAD))   # and says what is missing
         killpg.assert_called_with(4242, gitinfo.signal.SIGKILL)   # the whole group, so a wrapper's child dies too
 
     def test_a_directory_git_rejects_gives_nothing(self):

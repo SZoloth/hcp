@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override,
-                                  error_line, head_goal, session_files, text_of, user_text)
+                                  error_line, head_goal, problem, session_files, text_of, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "gemini"
@@ -397,7 +397,8 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     loader = _load_json if ref.path.endswith(".json") else _load_jsonl
     try:
         return loader(ref, budget, want)
-    except (OSError,) + HOSTILE:
+    except (OSError,) + HOSTILE as e:
+        problem(NAME, e)
         return _finish(ref, _Scan(want), 0, False)
 
 

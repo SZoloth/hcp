@@ -4,7 +4,7 @@
 
 **Verdict.** v0.3 kept its promise on hooks and tokens. It failed on three others: hostile session text could crash it or rewrite the prompt it produced, 64 of 93 planted secrets and home paths came through, and its README said about half of stated dead ends carry over when the rate on new cases was 3 of 26. v0.4 fixes the first two and corrects the third. It finds 4 of 26, so dead ends remain the weakest part of the product.
 
-v0.4 is not on PyPI. `uvx --from harness-continuity` still installs 0.3.0, with every P0 below, until a release is tagged.
+This is a record of v0.3 and v0.4 as they were on that day. Every release since 0.4.0 has the fixes below. The [README](../README.md) describes the current version.
 
 ## Findings
 
@@ -33,9 +33,9 @@ P0 breaks trust or safety on first use. P1 breaks a claim or a likely first comm
 
 `uvx --from harness-continuity hcp --version` and `status` work from PyPI. These did not go well:
 
-- **Harnesses that the post named were rejected (P1-4).** `hcp handoff claude_code --to grok` printed `unknown target 'grok'` and exited 2 (`src/hcp/cli.py:312`), as did `devin`, `antigravity`, `clipboard`, `prompt` and `any`. v0.4 has launch lines for the three from their vendors' documentation: `grok "<prompt>"`, `devin -- "<prompt>"` and `agy -i "<prompt>"`. `--to any` prints a prompt to paste. `hcp` cannot read sessions from those three, and says so.
+- **Harnesses that the post named were rejected (P1-4).** `hcp handoff claude_code --to grok` printed `unknown target 'grok'` and exited 2 (`src/hcp/cli.py:312`), as did `devin`, `antigravity`, `clipboard`, `prompt` and `any`. v0.4 has launch lines for the three from their vendors' documentation: `grok "<prompt>"`, `devin -- "<prompt>"` and `agy -i "<prompt>"`. `--to any` prints a prompt to paste. v0.4 could not read sessions from those three, and said so. Since 0.5.0 it reads Devin and Antigravity.
 - **An empty directory gave a hollow success (P1-7).** `hcp handoff auto --to codex` outside a repo printed "Continue work from a generic session (unknown)" and exited 0. It now exits 1. An empty `status` also lists which stores it looked in.
-- **`uvx hcp` runs someone else's package (P2).** The name `hcp` on PyPI is an unrelated project. The README now warns about it, and v0.4 adds a `harness-continuity` command, so `uvx harness-continuity status` will work once it is released.
+- **`uvx hcp` runs someone else's package (P2).** The name `hcp` on PyPI is an unrelated project. The README now warns about it, and v0.4 adds a `harness-continuity` command, so `uvx harness-continuity status` works.
 
 ## 2. Does the next agent learn what failed?
 

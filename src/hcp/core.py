@@ -7,11 +7,12 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from hcp import adapters
+from hcp.adapters import _common
 from hcp.adapters._common import repo_root
-from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, epoch, fold, safe_id
+from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, epoch, fold, home, safe_id
 from hcp.scrub import Scrubber
 
 PRESSURE_LEVELS = ("warn", "critical", "rate_limited")
@@ -21,6 +22,8 @@ PLAN_WINDOW_S = 7 * 86400   # the longest quota window: a session idle for longe
 
 PREFIX_MIN = 4        # shortest session-id prefix that names a session
 PREFIX_SCAN = 500     # sessions read per adapter when matching a prefix
+NESTED_SCAN = 50      # and when looking for one started in another folder of the repo
+NESTED_EVERY_S = 60
 
 
 class UnsafePath(Exception):
@@ -38,7 +41,8 @@ class AmbiguousSession(Exception):
 
 def sessions(cwd: Optional[str], harness: Optional[str] = None, limit: int = 20,
              errors: Optional[List[str]] = None) -> List[Ref]:
-    """Sessions whose cwd is `cwd` or its git repo root (any cwd when None), newest first.
+    """Sessions whose cwd is `cwd` or its git repo root (any cwd when None), newest first. When there are none,
+    those started in another folder of the same repo.
 
     A failing adapter is skipped; its message is appended to `errors` when given.
     """
@@ -48,10 +52,18 @@ def sessions(cwd: Optional[str], harness: Optional[str] = None, limit: int = 20,
     else:
         mods = list(adapters.ADAPTERS.values())
     wheres: List[Optional[str]] = [None]
+    root = ""
     if cwd is not None:
         # a harness may have stored the project under a symlink's own spelling or its target's
         root = repo_root(cwd)
         wheres = list(dict.fromkeys([os.path.abspath(cwd), os.path.realpath(cwd)] + ([root] if root else [])))
+    out = _discover(mods, wheres, limit, errors)
+    if not out and root and root != os.path.realpath(home()):   # a home folder kept in git is not one project
+        out = _elsewhere_in_repo(mods, root)
+    return out[:limit]
+
+
+def _discover(mods: list, wheres: List[Optional[str]], limit: int, errors: Optional[List[str]]) -> List[Ref]:
     seen = set()
     out: List[Ref] = []
     for mod in mods:
@@ -59,8 +71,9 @@ def sessions(cwd: Optional[str], harness: Optional[str] = None, limit: int = 20,
             try:
                 refs = mod.discover(where, limit)
             except Exception as e:  # an adapter bug must not hide the other harnesses
-                if errors is not None:
-                    errors.append("%s: %s: %s" % (mod.NAME, type(e).__name__, e))
+                said = "%s: %s: %s" % (mod.NAME, type(e).__name__, e)
+                if errors is not None and said not in errors:
+                    errors.append(said)
                 continue
             for ref in refs:
                 key = (ref.harness, ref.session_id)
@@ -68,7 +81,32 @@ def sessions(cwd: Optional[str], harness: Optional[str] = None, limit: int = 20,
                     seen.add(key)
                     out.append(ref)
     out.sort(key=lambda r: (-r.mtime, r.harness, r.session_id))
-    return out[:limit]
+    return out
+
+
+def _in_repo(cwd: str, root: str) -> bool:
+    """Whether a recorded folder still exists and belongs to the repo at `root`. A removed worktree inside it would look the same."""
+    try:
+        return os.path.isabs(cwd) and os.path.isdir(cwd) and repo_root(cwd) == root
+    except (OSError, ValueError):   # a corrupt record can hold a NUL
+        return False
+
+
+_elsewhere: Dict[tuple, Tuple[float, List[Ref]]] = {}
+
+
+def _elsewhere_in_repo(mods: list, root: str) -> List[Ref]:
+    """Sessions started in any folder of the repo at `root`, such as `web/` in a monorepo. A nested repo or worktree is
+    another project. It reads the newest sessions of every project, so `hcp watch` repeats it once a minute, not every poll."""
+    key = (root, tuple(m.NAME for m in mods))
+    at, found = _elsewhere.get(key, (0.0, []))
+    now = time.monotonic()
+    if key not in _elsewhere or now - at > NESTED_EVERY_S:
+        before = list(_common.PROBLEMS)
+        found = [r for r in _discover(mods, [None], NESTED_SCAN, None) if _in_repo(r.cwd, root)]
+        _common.PROBLEMS[:] = before   # a store of another project that cannot be read says nothing about this repo
+        _elsewhere[key] = (now, found)
+    return found
 
 
 def _by_prefix(prefix: str, cwd: str) -> List[Ref]:

@@ -1,11 +1,14 @@
 """examples/ are real CLI output on the fixture sandbox; they must keep matching the contract."""
 import json
+import os
 import re
 import shlex
+import tempfile
 import unittest
 from pathlib import Path
 
 from hcp import envelope, schema, tokens, validate
+from tests.fixtures import _seed_repo, cli_env, demo, run_cli
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 LEAKS = re.compile(r"/private|/var/folders|/tmp/|/Users/alice|/home/alice")
@@ -43,6 +46,19 @@ class Examples(unittest.TestCase):
         self.assertEqual((argv[0], len(argv)), ("codex", 2))
         handoff = (EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8").replace(envelope.NOTICE + "\n\n", "").strip()
         self.assertIn(handoff, argv[1])
+
+    def test_the_readme_opens_with_what_hcp_prints_for_the_demo_session(self):
+        readme = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
+        shown = re.search(r"<!-- BEGIN DEMO -->\n```text\n(.*?)```\n<!-- END DEMO -->", readme, re.S).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(os.path.realpath(tmp)) / "home"
+            repo = home / "code" / "shop"
+            repo.mkdir(parents=True)
+            has_git = _seed_repo(repo, home)
+            demo.write_session(home, str(repo))
+            out = run_cli(["handoff", "claude_code", "--to", "codex"], env=cli_env(tmp), cwd=repo).stdout.decode("utf-8")
+        if has_git:
+            self.assertEqual(shown, out)
 
     def test_no_sandbox_path_or_real_home_leaks(self):
         for path in EXAMPLES.iterdir():

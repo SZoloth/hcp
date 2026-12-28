@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, contained, error_line, head_goal, iso_ms, known_window,
-                                  same_dir, session_files, text_of, user_text)
+                                  problem, same_dir, session_files, text_of, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "pi"
@@ -179,8 +179,8 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             if scan.done or at_root:     # what stands before a branch's first entry belongs to other branches
                 broke = True
                 break
-    except OSError:
-        pass
+    except OSError as e:
+        problem(NAME, e)
     scan.sig.context_window = known_window(scan.model)
     goal = ""
     if scan.col.want.get("user") and stats.bytes_read:
