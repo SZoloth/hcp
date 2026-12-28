@@ -84,6 +84,7 @@ class Event:
       the first meaningful error line when it failed.
     kind=edit: text is the file path written.
     kind=error: text is the error message.
+    kind=note: text is a labelled line from an earlier handoff ("dead end: ..."). Only `relay` makes these.
     """
     kind: str
     text: str

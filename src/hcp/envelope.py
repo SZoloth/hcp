@@ -12,7 +12,7 @@ import os
 import re
 from typing import Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
-from hcp import SCHEMA_ID, gitinfo, prose, schema, tokens
+from hcp import SCHEMA_ID, gitinfo, prose, relay, schema, tokens
 from hcp.model import ASSISTANT_CHARS, CRITICAL_PCT, RECENT_REPLIES, WANT, WARN_PCT, Event, Session, fold, one_line, safe_id
 from hcp.scrub import Scrubber, privacy_on
 
@@ -101,7 +101,7 @@ def _commands(events: List[Event], skip: frozenset = frozenset()) -> List[dict]:
 # A bare 429 or 503 is a line number or a port as often as a status, so the numbers need status context.
 TRANSIENT = re.compile(r"(?:\b(?:HTTP|status|code|error)\W{0,3}|[\"']code[\"']\s*:\s*)(?:429|503|529)\b|"
                        r"\b(?:rate[\s_-]?limit(?:ed)?|quota|resource[\s_]?exhausted|overloaded|too many requests|"
-                       r"service unavailable|stream (?:error|disconnected)|API error)\b", re.I)
+                       r"service unavailable|you['’]ve hit your [\w -]{0,20}limit|stream (?:error|disconnected)|API error)\b", re.I)
 _RUNNERS = re.compile(r"^(?:python3?(?:\.\d+)? -m|npx|pnpm exec|bunx|uv run|poetry run|bundle exec|yarn)\s+")
 # Only a message argument is free text that does not change what runs (`git commit -m "..."`); the
 # quoted argument of `psql -c`, `python -c` or `grep` is the command itself.
@@ -214,7 +214,7 @@ def _failures(events: List[Event]) -> List[Tuple[int, str, str]]:
         elif e.kind == "error" and not TRANSIENT.search(e.text):
             errors.append(i)
     passed = [(i, _Run.of(key, False)) for key, i in last_ok.items()]
-    newest_ok = max(last_ok.values(), default=-1)
+    newest_ok = max((i for i in last_ok.values() if not relay.LOOKING.match(events[i].text)), default=-1)   # `git status` proves nothing
     out: List[Tuple[int, str, str]] = []
     for key, i in last_fail.items():
         if i < last_ok.get(key, -1):
@@ -257,13 +257,16 @@ def _prose_notes(events: List[Event]) -> List[Tuple[int, str]]:
     """(event index, line) for each dead end or open suspicion stated in the session's own words.
 
     A suspicion is dropped once a later sentence says it was confirmed, fixed or ruled out, and so is one that
-    is more than RECENT_REPLIES replies old: by then it was looked into or forgotten. A dead end stays. A note
+    is more than RECENT_REPLIES replies old: by then it was looked into or forgotten. One that an earlier handoff
+    brought along waits for such a sentence, however old. A dead end stays. A note
     repeated in a later turn is kept once, at its newest position.
     """
     found: List[Tuple[int, str, str]] = []   # every sentence, notes and plain ones, in order
     for i, e in enumerate(events):
         if e.kind in ("assistant", "user"):
             found += [(i, kind, text) for kind, text in prose.sentences(e.detail or e.text)]
+        elif e.kind == "note":   # from an earlier handoff, label and all
+            found += [(i, kind, e.text[len(label):]) for kind, label in NOTE_LABELS.items() if e.text.startswith(label)]
     replies = [i for i, e in enumerate(events) if e.kind == "assistant"]
     recent = replies[-RECENT_REPLIES] if len(replies) >= RECENT_REPLIES else 0
     out: List[Tuple[int, str]] = []
@@ -274,7 +277,7 @@ def _prose_notes(events: List[Event]) -> List[Tuple[int, str]]:
         if not kind or key in seen:
             continue
         seen.add(key)
-        if kind != prose.DEAD_END and (i < recent or any(prose.resolves(later, note) for _, _, later in found[n + 1:])):
+        if kind != prose.DEAD_END and (i < recent and events[i].kind != "note" or any(prose.resolves(later, note) for _, _, later in found[n + 1:])):
             continue
         out.append((i, NOTE_LABELS[kind] + _LABELED[kind].sub("", note)))
     return out
@@ -379,16 +382,15 @@ def _assemble(session: Optional[Session], cwd: str, warn_pct: float, critical_pc
     snap = gitinfo.snapshot(where)
     root = snap["repo_root"] or (os.path.abspath(where) if where else "")
     roots = _roots(root, where, session.ref.cwd if session else "")
-    events = [e for e in (session.events if session else []) if e.text]
+    goal, events, idle = relay.unfold(fold(session.goal) if session else "", [e for e in (session.events if session else []) if e.text], TRANSIENT)
     texts = lambda kind: [fold(e.text) for e in events if e.kind == kind]  # noqa: E731
     edits: Dict[str, None] = {}
     for path in texts("edit"):
         edits.pop(path, None)
         edits[path] = None
     blockers = _blockers(events)
-    next_action = _next_action(events, _dead_ends(events))
+    next_action = idle.next_action if idle and idle.next_action else _next_action(events, _dead_ends(events))
     intents = texts("user")
-    goal = fold(session.goal) if session else ""
     if goal:
         intents = [t for t in intents if t != goal]
     return {
@@ -405,7 +407,7 @@ def _assemble(session: Optional[Session], cwd: str, warn_pct: float, critical_pc
         "pressure": _pressure(session, warn_pct, critical_pct),
         "goal": goal,
         "recent_intents": intents,
-        "last_assistant_state": _last_state(events, blockers + [next_action]),
+        "last_assistant_state": idle.stopped if idle else _last_state(events, blockers + [next_action]),
         "files_touched": [_relative(p, roots) for p in edits],
         "recent_commands_or_errors": _commands(events, frozenset(_open_failures(events))),
         "open_blockers": blockers,
@@ -632,12 +634,12 @@ STEPS: Tuple[Tuple[str, Step], ...] = (
     ("core strings to 130", _cut(130, CORE)),
     ("context strings to 80", _cut(80, CONTEXT)),
     ("files to 0", _keep("files_touched", 0)),   # git status stops showing a file once it is committed. Any later costs eval F1
-    ("intents to 0", _keep("recent_intents", 0)),
     ("blockers to 4", _keep("open_blockers", 4, False)),
     ("resets_at", _clear("pressure", "resets_at", None)),
     ("last assistant state", _clear("", "last_assistant_state")),
     ("core strings to 110", _cut(110, CORE)),
     ("blockers to 3", _keep("open_blockers", 3, False)),
+    ("intents to 0", _keep("recent_intents", 0)),   # what the user said last: no file, reply or rerun gives it back
     ("strings to 90", _cut(90)),
     ("blockers to 2", _keep("open_blockers", 2, False)),
     ("strings to 60", _cut(60)),

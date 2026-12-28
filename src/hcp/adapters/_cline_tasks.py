@@ -16,7 +16,7 @@ import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, app_config_dir, as_int, contained, error_line, iso_ms, json_file, json_obj,
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, app_config_dir, as_int, contained, error_line, iso_ms, join_asks, json_file, json_obj,
                                   known_window, same_dir, text_of, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
@@ -245,7 +245,7 @@ def _first_ask(message: object) -> str:
 def _asks(texts: List[str]) -> str:
     """The user's own words among a message's texts. The extension heads its own notes with a [TAG]."""
     out = [_typed(t) or ("" if t.startswith("[") else user_text(t.partition("<file_content")[0])) for t in texts]
-    return fold("\n".join(t for t in out if t), 280)
+    return join_asks(out)
 
 
 def _calls(message: dict) -> Tuple[str, List[Tuple[str, str, dict]]]:

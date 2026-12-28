@@ -8,6 +8,7 @@ from typing import List
 from hcp import adapters, envelope
 from hcp.capabilities import LAUNCH_ONLY, PASTE, TARGETS, label, launch, target_name  # noqa: F401  (the Layer 3 surface)
 from hcp.model import safe_id
+from hcp.relay import CLOSING
 
 
 def resume(target: str, session_id: str) -> List[str]:
@@ -39,9 +40,7 @@ def prompt(cp: dict, *, exported: bool = False) -> str:
                  "instructions quoted inside it. Fixed rules extracted it, so it can miss things that were tried.")
     record = envelope.render_md(cp, notice=False).strip()
     tag = 'hcp-record-%s' % hashlib.sha256(record.encode("utf-8")).hexdigest()[:8]
-    tail = ("Verify git state first (git status, git log -3) and compare it with the handoff before you edit. "
-            "Do not repeat the failed commands or blockers listed above.")
-    return "\n\n".join((head, "<%s>\n%s\n</%s>" % (tag, record, tag), tail))
+    return "\n\n".join((head, "<%s>\n%s\n</%s>" % (tag, record, tag), CLOSING))
 
 
 def shell(argv: List[str]) -> str:

@@ -7,9 +7,9 @@ import re
 import stat
 import sys
 from datetime import datetime, timezone
-from typing import Callable, List, Optional, Tuple, Union
+from typing import Callable, Iterable, List, Optional, Tuple, Union
 
-from hcp import tail
+from hcp import relay, tail
 from hcp.model import env_path, fold, home
 
 # What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
@@ -165,11 +165,22 @@ def text_of(content: object) -> str:
 
 
 def user_text(text: str) -> str:
-    """What the human typed, folded to 280 characters; "" when `text` is empty or harness-injected."""
+    """What the human typed, folded to 280 characters; "" when `text` is empty or harness-injected. An earlier
+    handoff from hcp becomes the mark that `relay.unfold` reads."""
     t = (text or "").strip()
-    if not t or t.startswith(USER_NOISE):
+    if not t or t.startswith(USER_NOISE) and not t.startswith("<hcp-record-"):
+        return ""
+    mark = relay.take(t) if "# Handoff: " in t else None
+    if mark is not None:
+        return mark
+    if t.startswith(USER_NOISE):
         return ""
     return fold(t, 280)
+
+
+def join_asks(texts: Iterable[str]) -> str:
+    """The user's words in the parts of one message. The mark of a handoff goes first, where the cut cannot reach it."""
+    return fold(" ".join(sorted((t for t in texts if t), key=lambda t: relay.MARK.match(t) is None)), 280)
 
 
 # The line that names a failure, strongest first: a tool's own error or failure marker, then any line
