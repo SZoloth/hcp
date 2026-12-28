@@ -11,13 +11,12 @@ from typing import List, Optional
 
 from hcp import adapters
 from hcp.adapters._common import repo_root
-from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, fold, safe_id
+from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, epoch, fold, safe_id
 from hcp.scrub import Scrubber
 
 PRESSURE_LEVELS = ("warn", "critical", "rate_limited")
 ACTIVE_HOURS = 24.0
 PLAN_WINDOW_S = 7 * 86400   # the longest quota window: a session idle for longer is not rate limited now
-_FRACTION = re.compile(r"\.\d+(?=Z|[+-]\d\d:?\d\d$)")
 
 
 PREFIX_MIN = 4        # shortest session-id prefix that names a session
@@ -107,20 +106,6 @@ def resolve(source: Optional[str], cwd: str) -> Optional[Ref]:
     return None
 
 
-def _epoch(iso: Optional[str]) -> Optional[float]:
-    """Seconds since the epoch for an ISO 8601 timestamp (UTC when it names no zone), or None."""
-    if not iso:
-        return None
-    text = _FRACTION.sub("", iso.strip())
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    try:
-        when = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
-
-
 # "resets 5pm (UTC)", "will reset at 3:30pm (America/Denver)", "resets Dec 25 at 9am", "limit reached|1751234567"
 _RESET_CLOCK = re.compile(r"\bresets?\s+(?:at\s+|on\s+)?(?:(?P<month>[A-Z][a-z]{2})[a-z]*\.?\s+(?P<day>\d{1,2})(?:,|\s+at|,\s*at)?\s+)?"
                           r"(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?\s*(?P<half>[ap])\.?m\b\.?(?:\s*\((?P<zone>[\w/+-]+)\))?")
@@ -164,11 +149,14 @@ def _note_reset(note: str, written: float) -> Optional[float]:
 def live_signals(sig: Signals, mtime: float, now: float) -> Signals:
     """`sig` without a rate limit or quota that has run out: its reset time passed, or the session
     (last written at `mtime`) is older than the longest plan window."""
-    resets = _epoch(sig.resets_at)
+    resets = epoch(sig.resets_at)
     if resets is None and sig.rate_limited:
-        resets = _note_reset(sig.rate_limit_note, _epoch(sig.rate_limited_at) or mtime)
-    if (resets is not None and resets <= now) or now - mtime > PLAN_WINDOW_S:
-        return dataclasses.replace(sig, rate_limited=False, rate_limit_note="", quota_used_pct=None)
+        resets = _note_reset(sig.rate_limit_note, epoch(sig.rate_limited_at) or mtime)
+    idle = now - mtime > PLAN_WINDOW_S
+    if (resets is not None and resets <= now) or idle:
+        quota = sig.quota_used_pct if sig.quota_current and not idle else None
+        reset_at = None if sig.quota_current and idle else sig.resets_at   # a reset time means nothing without its quota
+        return dataclasses.replace(sig, rate_limited=False, rate_limit_note="", quota_used_pct=quota, resets_at=reset_at)
     return sig
 
 

@@ -91,11 +91,17 @@ Quota is the weak column, because most harnesses do not write it down:
 | Harness | Plan quota before the limit | After the limit is hit |
 |---|---|---|
 | Codex CLI | percent used and reset time | yes |
-| Claude Code | not recorded | yes, with the reset time as text |
+| Claude Code | percent used and reset time, when `~/.claude.json` holds a fresh reading (on `main`, not in 0.7.2) | yes, with the reset time as text |
 | Gemini CLI, OpenCode, Cursor, Antigravity, Aider, Cline, Roo Code, Pi | not recorded | yes, when the store holds the provider's error message |
 | Devin CLI | not recorded | no: `hcp` knows no record of it in the store |
 
-A `-` under QUOTA means unknown. `ok` on such a row says the context window has room and says nothing about your plan. So `hcp` can warn you before a limit on Codex, and on the others only before the context fills up. Claude Code receives Anthropic's `anthropic-ratelimit-unified-*` utilization headers in memory and does not write them to its session log, so automatic pre-limit warning on Claude Code requires vendor-native emission rather than post-hoc log reading.
+A `-` under QUOTA means unknown. `ok` on such a row says the context window has room and says nothing about your plan. So `hcp` can warn you before a limit on Codex and, on `main`, on Claude Code; on the others it can only warn you before the context fills up.
+
+The Claude Code reading is not in 0.7.2 yet. Claude Code keeps a copy of your plan usage in `~/.claude.json` (in `$CLAUDE_CONFIG_DIR` when that is set), and `hcp` reads the 5-hour and 7-day percentages from it. Three limits come with that:
+
+- The record is undocumented. We saw it in version 2.1.354, where it refreshed about every 5 minutes on one Mac with a normal login. Other people report that only opening `/usage` refreshes it. `hcp` ignores a reading over an hour old.
+- An account whose sessions sign in with `CLAUDE_CODE_OAUTH_TOKEN` had no record there, so its quota stays `-`. The percentage belongs to the login in that folder: if you also run sessions there with an API key or a token, `hcp` shows them the same number.
+- It covers the plan as a whole. A separate weekly limit on one model is not read.
 
 `hcp checkpoint` turns the newest session into a scrubbed envelope. This one is the real output for the test sandbox's Claude Code session, which hit its session limit at 82% context:
 

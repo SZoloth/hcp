@@ -1,14 +1,17 @@
 """Claude Code adapter: <root>/projects/<slug>/<session-uuid>.jsonl, one JSON record per line."""
 from __future__ import annotations
 
+import json
 import os
 import re
+import time
+from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, LARGE_CLAUDE_WINDOW, as_int, context_window_override, error_line,
-                                  first_line, head_goal, model_window, session_files, unquote_json, user_text)
-from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
+                                  first_line, head_goal, iso_ms, model_window, session_files, unquote_json, user_text)
+from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, epoch, fold, home, safe_id
 
 NAME = "claude_code"
 LABEL = "Claude Code"
@@ -16,6 +19,9 @@ ENV = ("CLAUDE_CONFIG_DIR",)
 
 DEFAULT_WINDOW = 200_000
 LARGE_WINDOW = LARGE_CLAUDE_WINDOW
+USAGE_FILE_LIMIT = 16 << 20
+USAGE_VALUE_LIMIT = 64 << 10
+USAGE_FRESH_S = 3600    # older than this, the saved usage says nothing about now
 CWD_SCAN = 256 << 10    # the second, wider head read for a transcript whose first records are large
 
 SHELL_TOOLS = ("Bash",)
@@ -140,6 +146,58 @@ def _user_text(text: str) -> str:
     return user_text(t)
 
 
+def _saved(data: bytes, key: bytes) -> dict:
+    """The object stored under `key` in Claude Code's settings file. Only that value is parsed: the rest of
+    the file is settings and account details that hcp has no use for."""
+    m = re.search(rb'"%s"\s*:\s*' % key, data)
+    if m is None:
+        return {}
+    try:
+        value, _ = json.JSONDecoder().raw_decode(data[m.end():m.end() + USAGE_VALUE_LIMIT].decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+@lru_cache(maxsize=1)
+def _read_usage(path: str, mtime_ns: int, size: int) -> dict:
+    """The plan usage Claude Code last saved, or {} unless it belongs to the account signed in now."""
+    if size > USAGE_FILE_LIMIT:
+        return {}
+    data = tail.head(path, USAGE_FILE_LIMIT)
+    usage = _saved(data, b"cachedUsageUtilization")
+    owner, current = usage.get("accountUuid"), _saved(data, b"oauthAccount").get("accountUuid")
+    return usage if owner and owner == current else {}
+
+
+def _quota(sig: Signals) -> None:
+    """Set the quota of the fuller plan window (5-hour or 7-day), from the copy of its own usage reading that
+    Claude Code keeps in `.claude.json`. The file is undocumented, so anything unexpected means unknown."""
+    path = os.path.join(env_path(*ENV) or home(), ".claude.json")
+    try:
+        st = os.stat(path)
+    except OSError:
+        return
+    usage, now = _read_usage(path, st.st_mtime_ns, st.st_size), time.time()
+    if abs(now - as_int(usage.get("fetchedAtMs")) / 1000) > USAGE_FRESH_S:
+        return
+    windows = usage.get("utilization")
+    for name in ("five_hour", "seven_day"):
+        w = windows.get(name) if isinstance(windows, dict) else None
+        pct = w.get("utilization") if isinstance(w, dict) else None
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not 0 <= pct <= 200:   # over 100 is overage
+            continue
+        resets = w.get("resets_at") if isinstance(w.get("resets_at"), str) else None
+        ends = epoch(resets)
+        if ends is not None and ends <= now:   # the window has started over since the reading
+            continue
+        pct = min(float(pct), 100.0)
+        if sig.quota_used_pct is None or pct >= sig.quota_used_pct:   # on a tie, the longer window is the later reset
+            sig.quota_used_pct, sig.quota_current = pct, True
+            if not sig.rate_limited:   # a limit already hit names its own reset, in its note
+                sig.resets_at = (iso_ms(ends * 1000) or None) if ends is not None else None
+
+
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:
     col = Collector(want)
     stats = tail.TailStats()
@@ -217,6 +275,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
             native = model_window(out.model) == LARGE_WINDOW
             window = LARGE_WINDOW if saw_1m or native or (sig.context_tokens or 0) > DEFAULT_WINDOW else DEFAULT_WINDOW
         sig.context_window = window
+    _quota(sig)
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
     out.truncated = stats.truncated and not early

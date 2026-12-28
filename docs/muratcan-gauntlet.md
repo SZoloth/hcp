@@ -108,7 +108,7 @@ So reading sessions afterwards, spending no model tokens and scrubbing secrets d
 ## Not fixed
 
 - **Dead ends in free prose.** See section 2. An exporter inside the harness is the likely fix.
-- **Warning before a limit on Claude Code, Gemini CLI, OpenCode and Cursor.** Their stores do not hold the number.
+- **Warning before a limit on Claude Code, Gemini CLI, OpenCode and Cursor.** Their stores do not hold the number. *(Later, 2026-12-28: Claude Code does keep a reading, in `.claude.json`. See the README's quota table.)*
 - **Cursor and the three new launch lines** have not been run against the real products.
 - **Sub-agents.** `hcp` skips their sessions, so what they tried is lost unless the parent repeated it.
 - **Several repos.** An envelope names one.

@@ -112,7 +112,7 @@ A producer derives one **level** per session from these signals:
 | `ok` | that value is below 75 |
 | `unknown` | the store reports neither value |
 
-A missing `quota_used_pct` means that quota is unknown, not that there is room. A producer that shows `ok` without it MUST let the reader see that the level covers context only. Of the eleven stores read today, only Codex writes pre-limit plan quota to its session log. Claude Code receives `anthropic-ratelimit-unified-5h-utilization` and `anthropic-ratelimit-unified-7d-utilization` headers in memory and does not write them to disk; it records a limit only after the wall is hit. Automatic pre-limit quota warnings on Claude Code therefore require vendor-native emission, because a post-hoc store reader cannot observe headers that never reach disk without adding a hook or a proxy. The other nine stores hold at most the provider's error text after a limit.
+A missing `quota_used_pct` means that quota is unknown, not that there is room. A producer that shows `ok` without it MUST let the reader see that the level covers context only. Of the eleven stores read today, two hold plan quota before the limit. Codex writes it to its session log. Claude Code keeps its last usage reading in `.claude.json` (`cachedUsageUtilization`: `fetchedAtMs`, `accountUuid`, and `utilization.five_hour` and `.seven_day` with `utilization` and `resets_at`). That record is undocumented and not always present. A consumer of it MUST treat a reading as unknown when it is more than an hour old, when its window has reset, or when it belongs to another account than the one signed in. The other nine stores hold at most the provider's error text after a limit.
 
 The thresholds are producer options. The defaults are 75 and 90.
 
