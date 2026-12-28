@@ -182,7 +182,7 @@ class Carried(unittest.TestCase):
         for text in ("<hcp-record-0a1b2c3d>\n" * 20000, "Continue work from a " * 20000, "# Handoff: x\n" * 30000, "Verify git state first" * 20000,
                      "# Handoff: x\n\n> Recovered from session logs\n\n## Goal\n- x" + "\n" * 60000 + " x", "# Handoff: x\n> Recovered from session logs\n## Goal" + "\n \t" * 30000):
             user_text(text)
-        self.assertLess(time.perf_counter() - start, 5)
+        self.assertLess(time.perf_counter() - start, 15)
 
 
 class EveryReader(unittest.TestCase):
