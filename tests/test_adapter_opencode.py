@@ -347,6 +347,39 @@ class Load(OpenCodeCase):
                 self.assertEqual(self.kinds(s, "command"), [])
                 self.assertEqual(s.signals.context_tokens, 80_000)
 
+    def test_the_first_ask_and_the_newest_messages_survive_a_spent_byte_budget(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                self.setUp()
+                self.write(schema=schema, pad_bytes=1_900_000)   # tool results of 200 kB each
+                whole = self.load()
+                with mock.patch.object(opencode.tail, "DEFAULT_BUDGET", 3_400_000):   # the fixture's three system messages take 3.3 MB
+                    s = opencode.load(opencode.by_id("ses_a"), 3_400_000)
+                self.assertTrue(s.goal.startswith("Fix the failing login tests."), s.goal)
+                self.assertEqual(self.kinds(s, "user")[-1].text, "Now run the tests again and show me the result")
+                self.assertTrue(s.truncated)
+                self.assertLess(s.bytes_scanned, whole.bytes_scanned)
+
+    def test_a_message_too_large_to_read_marks_the_session(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                self.setUp()
+                path = self.write(schema=schema)
+                self.assertFalse(self.load().truncated)
+                if schema == "legacy":
+                    part = sorted((fx.store_root(self.home) / "storage" / "part").rglob("*.json"))[0]
+                    part.write_text(json.dumps({"type": "text", "text": "x" * 5000}))
+                else:
+                    con = self.db()
+                    con.execute({"v1": "UPDATE part SET data = ? WHERE id = (SELECT MIN(id) FROM part)",
+                                 "v2": "UPDATE session_message SET data = ? WHERE seq = 0"}[schema], (json.dumps({"type": "text", "text": "x" * 5000}),))
+                    con.commit()
+                    con.close()
+                with mock.patch.object(opencode, "MAX_ROW", 4000):
+                    s = opencode.load(Ref("opencode", "ses_a", str(path), CWD, 0.0))
+                self.assertTrue(s.truncated)
+                self.assertEqual(len(self.kinds(s, "user")), 2)
+
     def test_messages_query_is_limited(self):
         self.write()
         con = self.db()

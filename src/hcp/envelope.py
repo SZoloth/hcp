@@ -236,8 +236,10 @@ def adopt(cp: dict, max_tokens: int = schema.MAX_TOKENS) -> dict:
     """A valid checkpoint another tool wrote, made safe to pass on: unknown fields dropped, scrubbed and fitted
     again. Whoever exported it may not have scrubbed it, and its text is as untrusted as a transcript's."""
     scrub = Scrubber(home=os.path.expanduser("~"))
-    messages = [m for m in map(_message, cp.get("messages", [])[-2 * WANT["user"]:]) if m.text]
+    listed = cp.get("messages", [])
+    messages = [m for m in map(_message, listed[-2 * WANT["user"]:]) if m.text]
     out = expand(_only_known({k: v for k, v in cp.items() if k != "messages"}, schema.SCHEMA))
+    out["provenance"]["dropped"] += max(0, len(listed) - 2 * WANT["user"])
     out["dirty_files"] = out["dirty_files"][:gitinfo.MAX_DIRTY]   # first, so a hostile file cannot make the scrubber read a megabyte
     for key, most in OLDER.items():
         if isinstance(out[key], list):

@@ -83,8 +83,8 @@ class Signals:
 class Event:
     """One item of a normalized session slice.
 
-    kind=user|assistant: text is what was said, on one line and otherwise word for word. A user turn that began with
-      hcp's own prompt holds the messages of its record, each after TURN.
+    kind=user|assistant: text is what was said, on one line and otherwise word for word. A user turn that held
+      a handoff from hcp holds the messages of its record, each after TURN.
     kind=command: text is the command line; ok is True/False when the outcome is known; detail is
       the first meaningful error line when it failed.
     kind=edit: text is the file path written.
@@ -105,7 +105,7 @@ class Session:
     branch: str = ""          # git branch the harness recorded, if any
     last_active: str = ""     # ISO 8601 timestamp of the newest record read, "" if unknown
     bytes_scanned: int = 0
-    truncated: bool = False   # the scan stopped on its byte budget before the start of the file
+    truncated: bool = False   # part was not read: the scan stopped on its byte budget, or a record was too large to read
     goal: str = ""            # the session's first human ask, read from the head of the store
 
 
@@ -113,10 +113,10 @@ def said(kind: str, text: str) -> List[Event]:
     """The messages in the text of one turn, oldest first. Every string that the envelope may cut later comes through here,
     so one that is too long to scrub whole is replaced before any of it can be carried without its context."""
     first, *carried = text.split(TURN)
-    out = [Event(kind, first)]
+    out = [Event(kind, first.strip() if carried else first)]   # a reader joins the parts of a turn with spaces
     for part in carried:
         label, _, words = part.partition(": ")
-        out.append(Event("user" if label == "user" else "assistant", words))
+        out.append(Event("user" if label == "user" else "assistant", words.strip()))
     return [e if len(e.text) <= SCRUB_CHARS else replace(e, text=LEFT_OUT % len(e.text)) for e in out if e.text]
 
 

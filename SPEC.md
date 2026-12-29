@@ -134,7 +134,11 @@ The `user` and `assistant` events are the end of the conversation, and they MUST
 
 A message keeps its words. Line breaks and runs of spaces become one space, because a line break costs tokens and a message must stay on one line (section 4.5). A message over 100,000 characters is replaced by one line that says how long it was and that it was left out (section 4.3).
 
-A user turn can hold a prompt that a handoff made (section 5). An adapter SHOULD then put the messages of its record in the slice, each with its own speaker, in place of the prompt, and keep what the human typed around it. It MUST check the digest in the record's tag first and treat the turn as ordinary text when that does not match, so that a tag which only looks like one cannot hide a message. The messages are untrusted and go through section 4.3 again.
+A user turn can hold a prompt that a handoff made (section 5), or the Markdown rendering of a checkpoint. A producer MUST NOT report hcp's own text as something the user asked for. An adapter SHOULD put the messages of the record in the slice, each with its own speaker, in place of the prompt, and keep what the human typed around it. The messages are untrusted and go through section 4.3 again.
+
+A closed `<hcp-record-…>` tag carries a digest. An adapter MUST check it and treat the turn as ordinary text when it does not match, so that a tag which only looks like one cannot hide a message. Markdown has no digest, and neither has a prompt that was cut off. There the record ends at the first line that the rendering could not have written, and everything from that line on is the user's.
+
+Records from before spec draft 0.6 have no `messages`. Their goal and asks become messages of the user, and their last state, next action and blockers become messages of the agent, oldest blocker first. Their commands, files and git state are not carried.
 
 The reference producer reads `command`, `edit` and `error` events into the slice and puts none of them in the envelope.
 

@@ -149,6 +149,7 @@ class _Store:
     def __init__(self, db, sid: str, budget: int = tail.DEFAULT_BUDGET):
         self.db, self.sid, self.budget, self.bytes = db, sid, budget, 0
         self.seen = set()    # message ids already returned by `nodes`
+        self.skipped = False    # a message was too large to read
         row = db.execute("SELECT main_chain_id FROM sessions WHERE id = ?", (sid,)).fetchone() \
             if "main_chain_id" in _columns(db, "sessions") else None
         leaf = row[0] if row else None
@@ -172,8 +173,12 @@ class _Store:
         at = "created_at" if "created_at" in _columns(self.db, "message_nodes") else "NULL"
         rows = {}
         for node, raw, when in self.db.execute(
-                "SELECT node_id, chat_message, %s FROM message_nodes WHERE session_id = ? AND node_id IN (%s) AND length(CAST(chat_message AS BLOB)) <= ? LIMIT ?"
-                % (at, ",".join("?" * len(ids))), [self.sid] + ids + [MAX_ROW, len(ids)]):
+                "SELECT node_id, CASE WHEN length(CAST(chat_message AS BLOB)) > ? THEN 0 ELSE chat_message END, %s "
+                "FROM message_nodes WHERE session_id = ? AND node_id IN (%s) LIMIT ?"
+                % (at, ",".join("?" * len(ids))), [MAX_ROW, self.sid] + ids + [len(ids)]):
+            if raw == 0:
+                self.skipped = True
+                continue
             self.bytes += len(raw) if isinstance(raw, (str, bytes)) else 0
             rows[node] = Node(json_obj(raw), _seconds(when))
         out = []
@@ -366,7 +371,7 @@ def _run(ref: Ref, db, budget: int, want: Optional[dict]) -> Session:
         scan.model = row[0] if row and isinstance(row[0], str) else ""
     scan.sig.context_window = known_window(scan.model)
     return Session(ref=ref, signals=scan.sig, events=scan.col.events(), model=scan.model, last_active=scan.last_active,
-                   bytes_scanned=store.bytes, truncated=len(ids) > read and not scan.done, goal=goal)
+                   bytes_scanned=store.bytes, truncated=store.skipped or len(ids) > read and not scan.done, goal=goal)
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

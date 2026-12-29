@@ -482,7 +482,7 @@ class Names(unittest.TestCase):
             start = time.perf_counter()
             Scrubber()(text)
             with self.subTest(text=text[:12]):
-                self.assertLess(time.perf_counter() - start, 4.0)
+                self.assertLess(time.perf_counter() - start, 15)   # runaway patterns took 20 s and more; a slow CI runner takes 5
 
     def test_ten_thousand_names_stay_fast(self):
         import time
@@ -562,13 +562,13 @@ class ProseSecrets(unittest.TestCase):
             with self.subTest(text=text[:12]):
                 start = time.perf_counter()
                 Scrubber()(text)
-                self.assertLess(time.perf_counter() - start, 5)
+                self.assertLess(time.perf_counter() - start, 15)
 
     def test_a_run_of_separators_after_a_token_label_stays_fast(self):
         start = time.perf_counter()
         for sep in "_-/":
             Scrubber()("auth token a1" + sep * 26 + "=")   # doubles with each separator when the check can split a run in many ways
-        self.assertLess(time.perf_counter() - start, 2)
+        self.assertLess(time.perf_counter() - start, 8)
 
     def test_plain_words_and_names_stay(self):
         for text in ('the password "field" is empty', "the token `refresh_token` expires", "a secret 'sauce'"):

@@ -177,19 +177,25 @@ def _drop_reminders(text: str) -> str:
 
 
 def user_text(text: str) -> str:
-    """What the human typed, on one line; "" when `text` is empty or harness-injected. A prompt that hcp wrote gives the
+    """What the human typed, on one line; "" when `text` is empty or harness-injected. A handoff that hcp wrote gives the
     messages of its record instead, each after TURN, and then what the human typed around it."""
     t = _drop_reminders(text or "").strip()
-    if not t or t.startswith(USER_NOISE):
+    if not t or t.startswith(USER_NOISE) and not t.startswith("<hcp-record-"):   # someone can copy a prompt from its tag on
         return ""
-    if "<hcp-record-" in t:
-        from hcp import handoff   # it imports the adapters
+    if "<hcp-record-" not in t and "# Handoff: " not in t:
+        return fold(t)
+    from hcp import handoff   # it imports the adapters
+    parts = []   # type: List[str]
+    for _ in range(handoff.MAX_TRIES):   # a turn can hold more than one
         record = handoff.unwrap(t)
-        if record is not None:
-            before, messages, after = record
-            parts = [before] + messages + ["user: " + after]   # the last one also holds what a caller joins on
-            return TURN.join(parts) if before or messages or after else ""
-    return fold(t)
+        if record is None:
+            break
+        before, messages, t = record
+        parts += (["user: " + before] if parts and before else [] if parts else [before]) + messages
+    if not parts:
+        return fold(t)
+    parts.append("user: " + fold(t))   # last, because it also holds what a caller joins on
+    return TURN.join(parts) if any(p not in ("", "user: ") for p in parts) else ""
 
 
 # The line that names a failure, strongest first: a tool's own error or failure marker, then any line

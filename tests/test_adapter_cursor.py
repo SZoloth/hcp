@@ -829,6 +829,31 @@ class Load(CursorCase):
         self.assertLess(s.bytes_scanned, 600_000 + (cursor.BATCH + 1) * fx.PAD_ROW)
         self.assertEqual(len(self.kinds(s, "user")), 2)
 
+    def test_the_byte_budget_drops_the_oldest_bubbles_and_never_the_newest(self):
+        turns = [{"user": "first ask"}, {"assistant": "ok"}] + [{"pad": fx.PAD_ROW}] * 6 + [{"user": "the newest ask"}]
+        fx.write_turns(self.home, CWD, SID, turns, mtime=1_767_700_000)
+        for budget in (1, fx.PAD_ROW // 2, 3 * fx.PAD_ROW):
+            with self.subTest(budget=budget), mock.patch.object(cursor.tail, "DEFAULT_BUDGET", budget):
+                s = cursor.load(cursor.by_id(SID), budget)
+                self.assertEqual([e.text for e in self.kinds(s, "user")], ["the newest ask"])
+                self.assertTrue(s.truncated)
+                self.assertEqual(s.goal, "first ask")
+
+    def test_discovery_lists_every_chat_whatever_their_rows_weigh(self):
+        sids = ["%s-%d" % (SID, i) for i in range(6)]
+        for i, sid in enumerate(sids):
+            fx.write_turns(self.home, CWD, sid, [{"user": "ask"}], mtime=1_767_700_000 + i)
+        with mock.patch.object(cursor.tail, "DEFAULT_BUDGET", 10):
+            self.assertEqual([r.session_id for r in cursor.discover(CWD)], sids[::-1])
+
+    def test_a_bubble_too_large_to_read_marks_the_session(self):
+        fx.write_turns(self.home, CWD, SID, [{"user": "old ask"}, {"user": "x" * 5000}, {"assistant": "ok"}], mtime=1_767_700_000)
+        self.assertFalse(self.load().truncated)
+        with mock.patch.object(cursor, "MAX_ROW", 4000):
+            s = self.load()
+        self.assertEqual([e.text for e in self.kinds(s, "user")], ["old ask"])
+        self.assertTrue(s.truncated)
+
     def test_padding_under_the_budget_still_loads(self):
         self.write(pad_bytes=2_000_000)
         s = self.load()

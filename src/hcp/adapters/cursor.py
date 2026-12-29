@@ -96,6 +96,7 @@ MAX_CHUNKS = 64                         # composerConvHeaders rows read per chat
 MAX_BUBBLES = 1000
 SIGNAL_BUBBLES = 40
 HEAD_BUBBLES = 10                       # oldest bubbles read for the chat's first ask
+HEAD_BUDGET = MAX_ROW                   # bytes of them
 BATCH = 8
 HEADER_BATCH = 4
 
@@ -320,6 +321,9 @@ class _Db:
         self.conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True, timeout=TIMEOUT)
         self.conn.text_factory = lambda b: b.decode("utf-8", errors="replace")
         self.bytes = 0
+        self.budget = tail.DEFAULT_BUDGET   # only `bubbles` stops on it: index rows are few, and a chat left out would go unsaid
+        self.unread: Optional[str] = None   # the first bubble that `bubbles` had no budget left for
+        self.skipped = False                # a bubble was too large to read
 
     def close(self) -> None:
         self.conn.close()
@@ -340,8 +344,6 @@ class _Db:
             data = _obj(raw)
             if data:
                 out[str(key)] = data
-            if self.bytes > tail.DEFAULT_BUDGET:   # rows full of images; the scan then says that it is truncated
-                break
         return out
 
     def key_range(self, prefix: str, cap: int, limit: int, newest: bool = False) -> List[Tuple[str, object]]:
@@ -382,10 +384,20 @@ class _Db:
         return {k[len(COMPOSER_KEY):]: v for k, v in rows.items()}
 
     def bubbles(self, sid: str, ids: List[str]) -> Dict[str, dict]:
-        if not ids:
-            return {}
-        prefix = BUBBLE_KEY % (sid, "")
-        return {k[len(prefix):]: v for k, v in self.kv([prefix + i for i in ids], MAX_ROW).items()}
+        """The bubbles of `ids`, read one at a time in that order. Once the budget is spent, `unread` names the first one left."""
+        out: Dict[str, dict] = {}
+        self.unread = None
+        for n, i in enumerate(ids):
+            if n and self.bytes >= self.budget:
+                self.unread = i
+                break
+            key = BUBBLE_KEY % (sid, i)
+            row = self.kv([key], MAX_ROW).get(key)
+            if row:
+                out[i] = row
+            elif self.conn.execute("SELECT 1 FROM %s WHERE key = ? AND length(value) > ? LIMIT 1" % KV_TABLE, (key, MAX_ROW)).fetchone():
+                self.skipped = True
+        return out
 
 
 def _cwd_variants(cwd: Optional[str]) -> Optional[List[str]]:
@@ -677,7 +689,9 @@ def _chat_context(composer: dict) -> Optional[int]:
 
 def _goal(db: _Db, sid: str, order: List[str], inline: Dict[str, dict]) -> str:
     """The first human ask of a chat, from its oldest bubbles. It is nearly always the first bubble, so
-    the reads start at one row and grow, and stop at HEAD_BUBBLES."""
+    the reads start at one row and grow, and stop at HEAD_BUBBLES. They have a budget of their own, because the scan
+    of the newest bubbles can have spent the first one."""
+    db.budget = db.bytes + HEAD_BUDGET
     stop, i, size = min(len(order), HEAD_BUBBLES), 0, 1
     while i < stop:
         chunk = order[i:min(i + size, stop)]
@@ -685,6 +699,8 @@ def _goal(db: _Db, sid: str, order: List[str], inline: Dict[str, dict]) -> str:
         size *= 2
         rows = _fetch(db, sid, chunk, inline)
         for bid in chunk:
+            if bid == db.unread:   # a later ask is not the first one
+                return ""
             b = rows.get(bid) or inline.get(bid)
             if not isinstance(b, dict) or b.get("type") != USER:
                 continue
@@ -701,6 +717,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
     scan = _Scan(want, composer)
     turns = _turns(db, ref.session_id, composer)
     order, inline = turns.order, turns.inline
+    db.budget = budget
     limit = MAX_BUBBLES if scan.col.want else SIGNAL_BUBBLES
     newest = order[::-1]
     broke = spent = False
@@ -711,6 +728,9 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
         size = min(size * 2, BATCH)
         rows = _fetch(db, ref.session_id, chunk, inline)
         for bid in chunk:
+            if bid == db.unread:   # nothing older either: the messages must have no gap
+                spent = True
+                break
             b = rows.get(bid) or inline.get(bid)
             if b is None:
                 continue
@@ -721,7 +741,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
             if scan.done:
                 broke = True
                 break
-        if broke:
+        if broke or spent:
             break
         if db.bytes >= budget:
             spent = True
@@ -741,7 +761,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
         model=model,
         last_active=scan.last_active or iso_ms(_updated_ms(composer)),
         bytes_scanned=db.bytes,
-        truncated=not broke and (spent or len(newest) > limit or turns.skipped),
+        truncated=db.skipped or not broke and (spent or len(newest) > limit or turns.skipped),
         goal=goal,
     )
 

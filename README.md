@@ -47,11 +47,11 @@ Verify git state first (git status, git log -3) and compare it with the handoff 
 
 Claude Code did nothing to prepare for this. `hcp` found the session in the files Claude Code keeps on your disk, so it works after the limit has hit. It copies the end of the conversation word for word, after taking out the secrets it recognizes, with no model call and no network call. What was said earlier than that is not in it ([Limits](#limits)).
 
-The record is at most 500 tokens, and about 700 with the instructions around it. The next agent pays for those once.
+The record is at most 500 tokens, and about 700 with the instructions around it. The next agent pays for those once. When you hand the work on again, the first session's messages go with it, as far back as the budget reaches.
 
 | To | Run |
 |---|---|
-| go from Codex to Claude Code | `claude "$(uvx harness-continuity handoff codex --to claude)"` |
+| go from Codex back to Claude Code | `claude "$(uvx harness-continuity handoff codex --to claude)"` |
 | continue in an app with no command line | `uvx harness-continuity handoff auto --to any --clipboard`, then paste |
 | see your sessions and how close each is to a limit | `uvx harness-continuity status` |
 | read the full command before you run it | `uvx harness-continuity handoff claude_code --to codex --format cmd` |

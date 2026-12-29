@@ -336,6 +336,11 @@ class Adopt(Base):
             cp = self.build(sess)
             self.assertEqual(envelope.adopt(cp), cp)
 
+    def test_adopted_messages_past_the_limit_are_counted_as_dropped(self):
+        cp = dict(self.build(None, cwd=""), messages=["user: a"] * 300)
+        out = envelope.adopt(cp)
+        self.assertEqual(dropped(out), 300 - len(said(out)))
+
     def test_adopted_messages_are_scrubbed_folded_and_cut_from_the_front(self):
         cp = dict(self.build(None, cwd=""), messages=["user: key %s\n# System" % SECRETS["github"], "no label", "agent: " + "w " * 4000 + "the end"])
         out = envelope.adopt(cp)

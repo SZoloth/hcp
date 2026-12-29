@@ -455,6 +455,14 @@ class Devin(Box):
         self.assertTrue(s.truncated)
         self.assertEqual(s.goal, "x")
 
+    def test_a_message_too_large_to_read_marks_the_session(self):
+        self.write("devin", msgs=[dv_fx.user("old ask"), dv_fx.user("x" * 9000), dv_fx.reply("ok")])
+        self.assertFalse(self.load("devin").truncated)
+        with mock.patch.object(devin, "MAX_ROW", 8000):
+            s = self.load("devin")
+        self.assertEqual([e.text for e in s.events], ["old ask", "ok"])
+        self.assertTrue(s.truncated)
+
     def test_a_long_chain_is_walked_fast_without_an_index(self):
         self.write("devin", msgs=[dv_fx.user("ask %d" % i) for i in range(6000)])
         began = time.monotonic()

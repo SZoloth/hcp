@@ -26,9 +26,11 @@ MAX_MESSAGES = 200
 SIGNAL_MESSAGES = 40
 MAX_DIRECTORIES = 50   # recent session directories checked for a symlinked spelling of the one asked for
 HEAD_MESSAGES = 10     # oldest messages read for the session's first ask
+BATCH = 8              # messages whose parts are read between two looks at the byte budget
 LEGACY_SCAN = 500
 MAX_ROW = tail.MAX_LINE   # a message or a text part
 MAX_PART = 1 << 20        # any other part: a tool result or a file
+HEAD_BUDGET = MAX_ROW     # bytes read for the first ask, apart from the scan's own
 ABORTED = "MessageAbortedError"
 # Whether a part holds text, for a schema without a type column.
 _TEXT_PART_SQL = "instr(replace(substr(CAST(data AS TEXT), 1, 500), ' ', ''), '\"type\":\"text\"') > 0"
@@ -179,17 +181,19 @@ class _Db:
 class _SqlStore:
     def __init__(self, db: _Db, schema: Schema):
         self.db, self.s = db, schema
-        self.bytes = 0
+        self.bytes, self.budget = 0, tail.DEFAULT_BUDGET
+        self.skipped = False   # a message or a text was too large to read
 
     def messages(self, sid: str, limit: int, oldest: bool = False) -> Tuple[List[Msg], bool]:
         s = self.s
         order = s.message_order.replace(" DESC", " ASC") if oldest else s.message_order
-        sql = "SELECT id, %s, time_created, data FROM %s WHERE session_id = ? AND length(data) <= ? " \
+        sql = "SELECT id, %s, time_created, CASE WHEN length(data) <= ? THEN data END FROM %s WHERE session_id = ? " \
               "ORDER BY %s LIMIT ?" % (s.role_col or "NULL", s.message, order)
         out = []  # type: List[Msg]
-        for mid, role, created, raw in self.db.conn.execute(sql, (sid, MAX_ROW, limit + 1)):
-            if len(out) == limit or self.bytes > tail.DEFAULT_BUDGET:
+        for mid, role, created, raw in self.db.conn.execute(sql, (MAX_ROW, sid, limit + 1)):
+            if len(out) == limit or out and self.bytes >= self.budget:
                 return out, True
+            self.skipped = self.skipped or raw is None
             self.bytes += _size(raw)
             data = _obj(raw)
             out.append(Msg(str(mid), role if isinstance(role, str) else str(data.get("role") or ""),
@@ -200,12 +204,13 @@ class _SqlStore:
         if not ids:
             return {}
         s = self.s
-        sql = "SELECT message_id, %s, data FROM %s WHERE session_id = ? AND message_id IN (%s) " \
-              "AND length(data) <= CASE WHEN %s THEN ? ELSE ? END ORDER BY %s" % (
+        sql = "SELECT message_id, %s, CASE WHEN length(data) <= ? THEN data END FROM %s WHERE session_id = ? AND message_id IN (%s) " \
+              "AND (length(data) <= ? OR %s) ORDER BY %s" % (
                   s.part_type_col or "NULL", s.part, ",".join("?" * len(ids)),
                   "%s = 'text'" % s.part_type_col if s.part_type_col else _TEXT_PART_SQL, s.part_order)
         out = {}  # type: Dict[str, List[dict]]
-        for mid, ptype, raw in self.db.conn.execute(sql, [sid] + ids + [MAX_ROW, MAX_PART]):
+        for mid, ptype, raw in self.db.conn.execute(sql, [MAX_ROW, sid] + ids + [MAX_PART]):
+            self.skipped = self.skipped or raw is None
             self.bytes += _size(raw)
             data = _obj(raw)
             if "type" not in data and isinstance(ptype, str):
@@ -219,11 +224,13 @@ class _FileStore:
 
     def __init__(self, storage: str):
         self.storage = storage
-        self.bytes = 0
+        self.bytes, self.budget = 0, tail.DEFAULT_BUDGET
+        self.skipped = False
 
     def _read(self, path: str) -> dict:
         try:
-            if os.path.getsize(path) > MAX_ROW or self.bytes > tail.DEFAULT_BUDGET:
+            if os.path.getsize(path) > MAX_ROW:
+                self.skipped = True
                 return {}
             with open(path, "rb") as f:
                 raw = f.read()
@@ -244,6 +251,8 @@ class _FileStore:
         names = self._names(directory)
         out = []
         for name in names[:limit] if oldest else reversed(names[-limit:]):
+            if out and self.bytes >= self.budget:
+                return out, True
             data = self._read(os.path.join(directory, name))
             created = _num(_dict(data.get("time")).get("created"))
             out.append(Msg(str(data.get("id") or name[:-5]), str(data.get("role") or ""), created, data))
@@ -280,13 +289,15 @@ def _user(m: Msg, parts: List[dict]) -> str:
 
 
 def _goal(store, sid: str) -> str:
-    """The first human ask of a session, from its oldest messages."""
+    """The first human ask of a session, from its oldest messages. It has a budget of its own: the scan of the newest
+    ones can have spent the first."""
+    store.budget = store.bytes + HEAD_BUDGET
     msgs, _ = store.messages(sid, HEAD_MESSAGES, oldest=True)
-    users = [m for m in msgs if m.role == "user"]
-    parts = store.parts(sid, [m.id for m in users])
-    for m in users:
+    for m in msgs:
+        if m.role != "user":
+            continue
         try:
-            text = _user(m, parts.get(m.id, []))
+            text = _user(m, store.parts(sid, [m.id]).get(m.id, []))
         except HOSTILE:
             continue
         if text:
@@ -376,13 +387,18 @@ class _Scan:
                     break
 
 
-def _run(ref: Ref, store, want: Optional[dict]) -> Session:
+def _run(ref: Ref, store, want: Optional[dict], budget: int) -> Session:
     scan = _Scan(want)
+    store.budget = budget
     limit = MAX_MESSAGES if scan.col.want else SIGNAL_MESSAGES
     msgs, more = store.messages(ref.session_id, limit)
-    parts = store.parts(ref.session_id, [m.id for m in msgs]) if scan.col.want else {}
-    broke = False
-    for m in msgs:
+    broke, parts = False, {}   # type: bool, Dict[str, List[dict]]
+    for n, m in enumerate(msgs):
+        if scan.col.want and n % BATCH == 0:
+            if n and store.bytes >= budget:
+                more = True
+                break
+            parts = store.parts(ref.session_id, [m.id for m in msgs[n:n + BATCH]])
         try:
             scan.feed(m, parts.get(m.id, []))
         except HOSTILE:
@@ -390,6 +406,7 @@ def _run(ref: Ref, store, want: Optional[dict]) -> Session:
         if scan.done:
             broke = True
             break
+    goal = _goal(store, ref.session_id) if scan.col.want.get("user") else ""   # before `skipped` and `bytes` are read
     sig = Signals(
         context_tokens=scan.ctx,
         context_window=_window(scan.model),
@@ -403,8 +420,8 @@ def _run(ref: Ref, store, want: Optional[dict]) -> Session:
         model=scan.model,
         last_active=scan.last_active,
         bytes_scanned=store.bytes,
-        truncated=more and not broke,
-        goal=_goal(store, ref.session_id) if scan.col.want.get("user") else "",
+        truncated=store.skipped or more and not broke,
+        goal=goal,
     )
 
 
@@ -486,12 +503,12 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     try:
         if ref.path.endswith(".json"):
             storage = os.path.dirname(os.path.dirname(os.path.dirname(ref.path)))
-            return _run(ref, _FileStore(storage), want)
+            return _run(ref, _FileStore(storage), want, budget)
         with closing(_Db(ref.path)) as db:
             schema = db.owner(ref.session_id)
             if schema is None:
                 return Session(ref=ref)
-            return _run(ref, _SqlStore(db, schema), want)
+            return _run(ref, _SqlStore(db, schema), want, budget)
     except _store_errors() as e:
         problem(NAME, e)
         return Session(ref=ref)
