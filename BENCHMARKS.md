@@ -87,20 +87,18 @@ The differences go both ways and are within the run-to-run spread.
 
 ### Copying the end of the conversation
 
-Measured on 2026-12-28 on the same M4, 0.8.0 and then the current code, 7 runs, medians in milliseconds. Other work kept the load average above 10, so compare the columns only.
+Measured on 2026-12-29 on the same M4 with a load average near 3: 0.8.1 and then the current code, 7 runs, medians in milliseconds.
 
-| Transcript | Profile | Scanned (MB), before → after | Checkpoint in-process, before | After |
+| Transcript | Profile | Scanned (MB), before → after | Checkpoint in-process, before → after | `hcp checkpoint` CLI, before → after |
 |---|---|---|---|---|
-| 1 MB | long | 0.12 → 1.0 | 45.7 | 26.0 |
-| 1 MB | bloated | 0.56 → 1.19 | 48.8 | 32.5 |
-| 1 MB | sparse | 1.0 → 1.0 | 57.4 | 24.3 |
-| 50 MB | long | 0.12 → 1.0 | 43.8 | 37.7 |
-| 50 MB | bloated | 15.94 → 16.81 | 157.3 | 110.4 |
-| 50 MB | sparse | 32.0 → 32.0 | 314.6 | 344.5 |
+| 1 MB | long | 0.12 → 1.0 | 20.0 → 29.4 | 123.8 → 121.5 |
+| 1 MB | bloated | 0.56 → 1.19 | 21.7 → 28.0 | 128.6 → 119.6 |
+| 1 MB | sparse | 1.0 → 1.0 | 23.0 → 24.1 | 131.3 → 114.8 |
+| 50 MB | long | 0.12 → 1.0 | 20.0 → 30.5 | 127.6 → 121.2 |
+| 50 MB | bloated | 15.94 → 16.81 | 89.9 → 70.3 | 194.4 → 163.3 |
+| 50 MB | sparse | 32.0 → 32.0 | 185.6 → 239.2 | 313.3 → 332.5 |
 
-The scan reads further back, because it stops on the amount of conversation text and not at the sixth ask. The differences in time go both ways and are within the spread of a busy machine.
-
-The scrubber has since learned to take out terminal colour codes. Timed against the code just before that, on the same machine, it adds about 3 ms to a checkpoint, 5 ms to a cold `hcp status`, and 35 ms to a checkpoint of the 50 MB sparse transcript.
+An ordinary checkpoint takes about 10 ms longer to build, because the scan reads back through 1 MB of conversation and not to the sixth ask, and the scrubber does more. The command as a whole takes about the same time. `hcp status` starts cold in about 97 ms, against 93 to 96 for 0.8.1. Both are slower than the 36 ms measured for v0.2 on 2026-12-21; what changed since has not been traced.
 
 ## Continuity eval
 
