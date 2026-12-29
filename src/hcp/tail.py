@@ -3,17 +3,18 @@
 A transcript can be gigabytes and can end in megabytes of attachment or snapshot lines with no
 conversation in them. Readers here walk lines from the end of the file backwards, one chunk at a
 time, stop when the caller has enough or a byte budget runs out, and skip any single line longer
-than MAX_LINE without parsing it. Nothing here ever reads a whole file.
+than MAX_LINE without parsing it. That limit is high because a user turn holds its pasted images.
+Nothing here ever reads a whole file.
 """
 from __future__ import annotations
 
 import json
 import os
 from dataclasses import dataclass
-from typing import Iterator, Optional
+from typing import Iterator, List, Optional
 
 CHUNK = 1 << 16
-MAX_LINE = 1 << 20
+MAX_LINE = 16 << 20
 DEFAULT_BUDGET = 32 << 20
 HEAD_BYTES = 1 << 16
 
@@ -30,6 +31,11 @@ class TailStats:
     def truncated(self) -> bool:
         return not self.exhausted
 
+    def unread(self, stopped: bool) -> bool:
+        """Whether a scan missed part of the transcript: it ran out of budget, or passed a line too long to read.
+        `stopped` means that the caller ended it because it had enough."""
+        return self.skipped_long > 0 or self.truncated and not stopped
+
 
 def reverse_lines(path: str, budget: int = DEFAULT_BUDGET, stats: Optional[TailStats] = None) -> Iterator[bytes]:
     """Yield the non-empty lines of `path` newest first, reading at most `budget` bytes.
@@ -40,36 +46,33 @@ def reverse_lines(path: str, budget: int = DEFAULT_BUDGET, stats: Optional[TailS
     st = stats if stats is not None else TailStats()
     with open(path, "rb") as f:
         pos = f.seek(0, os.SEEK_END)
-        carry = b""
-        skipping = False
+        held: List[bytes] = []   # the chunks, last first, of a line whose start is not reached yet
+        size = 0                 # its length; over MAX_LINE, its chunks are no longer kept
         while pos > 0 and st.bytes_read < budget:
             n = min(CHUNK, pos)
             pos -= n
             f.seek(pos)
-            buf = f.read(n)
+            parts = f.read(n).split(b"\n")
             st.bytes_read += n
-            if skipping:
-                i = buf.rfind(b"\n")
-                if i < 0:
-                    continue
-                buf, skipping = buf[:i + 1], False
-                carry = b""
-            parts = (buf + carry).split(b"\n")
-            carry = parts[0]
-            for line in reversed(parts[1:]):
-                if len(line) > MAX_LINE:
-                    st.skipped_long += 1
-                elif line:
-                    st.lines += 1
-                    yield line
-            if len(carry) > MAX_LINE:
-                carry, skipping = b"", True
-                st.skipped_long += 1
+            size += len(parts[-1])
+            held = held + [parts[-1]] if size <= MAX_LINE else []
+            if len(parts) == 1:
+                continue
+            yield from _line(held, size, st)
+            for line in reversed(parts[1:-1]):
+                yield from _line([line], len(line), st)
+            held, size = [parts[0]], len(parts[0])
         if pos == 0:
             st.exhausted = True
-            if carry and not skipping and len(carry) <= MAX_LINE:
-                st.lines += 1
-                yield carry
+            yield from _line(held, size, st)
+
+
+def _line(held: List[bytes], size: int, st: TailStats) -> Iterator[bytes]:
+    if size > MAX_LINE:
+        st.skipped_long += 1
+    elif size:
+        st.lines += 1
+        yield held[0] if len(held) == 1 else b"".join(reversed(held))
 
 
 def parse(line: bytes, stats: Optional[TailStats] = None) -> Optional[dict]:

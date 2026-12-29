@@ -1,8 +1,10 @@
 # Benchmarks
 
-Two kinds of numbers live here: how fast `hcp` is (latency) and how much of a session's continuity a checkpoint keeps (the continuity eval). Both were measured on 2026-12-21 on an Apple M4 running macOS with Python 3.15.3, with a load average of about 2.5 from other work.
+Two kinds of numbers live here: how fast `hcp` is (latency) and how much of a made-up session's continuity a checkpoint keeps (the continuity eval). The latency tables name the version they measured. The continuity numbers are for the code on `main`, which is not yet in a release.
 
 ## Latency
+
+Measured on 2026-12-21 on an Apple M4 running macOS with Python 3.15.3, with a load average of about 2.5 from other work.
 
 Each cell is the median of 7 runs in milliseconds, v0.1 (`21b906d`) → v0.2, both measured in the same session with `bench.py --src` pointing at each source tree. Reproduce with:
 
@@ -83,20 +85,38 @@ v0.4 keeps up to 24 assistant replies where v0.3 kept 3, without reading further
 
 The differences go both ways and are within the run-to-run spread.
 
+### Copying the end of the conversation
+
+Measured on 2026-12-28 on the same M4 with a load average near 3: 0.8.1 (`5f473d5`) and then this design (`e92fb55`), 7 runs, medians in milliseconds.
+
+| Transcript | Profile | Scanned (MB), before → after | Checkpoint in-process, before → after | `hcp checkpoint` CLI, before → after |
+|---|---|---|---|---|
+| 1 MB | long | 0.12 → 1.0 | 20.0 → 29.4 | 123.8 → 121.5 |
+| 1 MB | bloated | 0.56 → 1.19 | 21.7 → 28.0 | 128.6 → 119.6 |
+| 1 MB | sparse | 1.0 → 1.0 | 23.0 → 24.1 | 131.3 → 114.8 |
+| 10 MB | long | 0.12 → 1.06 | 20.1 → 29.6 | 126.2 → 120.6 |
+| 10 MB | bloated | 4.06 → 5.0 | 35.9 → 39.6 | 139.2 → 132.1 |
+| 10 MB | sparse | 10.01 → 10.01 | 69.5 → 85.5 | 178.5 → 177.6 |
+| 50 MB | long | 0.12 → 1.0 | 20.0 → 30.5 | 127.6 → 121.2 |
+| 50 MB | bloated | 15.94 → 16.81 | 89.9 → 70.3 | 194.4 → 163.3 |
+| 50 MB | sparse | 32.0 → 32.0 | 185.6 → 239.2 | 313.3 → 332.5 |
+
+An ordinary checkpoint takes about 10 ms longer to build, because the scan reads back through 1 MB of conversation and not to the sixth ask, and the scrubber does more. The command as a whole takes about the same time. `hcp status` starts cold in about 97 ms, against 93 to 96 for 0.8.1. Both are slower than the 36 ms measured for v0.2 on 2026-12-21; what changed since has not been traced.
+
 ## Continuity eval
 
-`bench/eval_continuity.py` measures what a checkpoint keeps of the part of a session that `git` cannot recover. `tests/data/continuity_eval.json` pins 25 cases, five per harness (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor). Each case is a messy, realistic session rendered into that harness's native store: prose dead ends that never ran as a failing command, open suspicions, failures later fixed next to ones still failing, the same command failing then passing then failing, dirty working trees, terse tool logs, documentation and code-comment traps that a naive extractor would flag, and two sparse sessions where the only ask is at byte 0 and about 50 MB of tool traffic follows.
+`bench/eval_continuity.py` measures how much of what a resuming agent needs, and `git` cannot give back, a checkpoint carries. `tests/data/continuity_eval.json` pins 25 cases, five per harness (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor). Each case is a messy synthetic session rendered into that harness's native store: abandoned approaches told in prose, open suspicions, failures later fixed next to ones still failing, terse tool logs, and two sparse sessions where the only ask is at byte 0 and about 50 MB of tool traffic follows.
 
-These 25 cases are the tuning set: every rule was developed against them. Two more files measure what that hides. `continuity_dev.json` (15 cases) and `continuity_blind.json` (20 cases) were written by agents that had not seen the extractor, in the looser phrasing real sessions use. A fourth, `continuity_holdout.json` (20 cases), was written the same way before v0.4 changed any rule, and stays unread. [Tuned and unseen cases](#tuned-and-unseen-cases) compares all four.
+Three more files hold cases whose authors had not seen how a checkpoint is made: `continuity_dev.json` (15), `continuity_blind.json` (20) and `continuity_holdout.json` (20). Only the totals of the holdout file have been looked at.
 
-The eval runs the real adapter and `envelope.build` at the default 450-token budget and scores four fields with micro precision, recall, and F1:
+The eval runs the real adapter and `envelope.build` at the default budget. Each case lists what the checkpoint should tell the next agent:
 
 - **goal:** the session's original ask.
-- **dead_ends:** approaches and commands that failed and must not be repeated blindly; each must match a distinct `open_blockers` entry, with its reason.
+- **dead_ends:** approaches and commands that failed, with the reason.
 - **open_blockers:** suspected causes and pending checks still open.
 - **next_action:** what the session was about to do.
 
-A resolved failure, a typo, or a transient model-API error that shows up as a blocker is a false positive. Every run is deterministic and uses 0 LLM tokens; the largest envelope is 449 tokens.
+An item is found when all its keywords are somewhere in the rendered checkpoint, whichever field carries them. The score is recall, items found over items expected. It does not measure what else the checkpoint holds. Every run is deterministic and uses 0 LLM tokens.
 
 ```sh
 python3 bench/eval_continuity.py          # table and per-case notes
@@ -104,69 +124,32 @@ python3 bench/eval_continuity.py --json   # raw results
 python3 bench/eval_continuity.py --cases tests/data/continuity_blind.json
 ```
 
-### Iterations
+### Word for word replaced rule-picked fields
 
-Each change was kept only when it raised overall F1 without breaking the 450-token ceiling or the tests. Rows 0 to 5 ran on the 20 non-Cursor cases, because v0.1 had no Cursor adapter; from row 6 on, all 25 run.
+Up to 0.8.1, rules picked a goal, dead ends, suspicions and a next action out of the session and fitted them to 450 tokens. A checkpoint now copies the end of the conversation word for word, up to 500 tokens. The same scorer over both:
 
-| # | Change | Cases | Overall F1 |
+| Items found | Cases | Rule-picked fields (450) | Word for word (500) |
 |---|---|---|---|
-| 0 | v0.1 baseline | 20 | 0.383 |
-| 1 | Head and tail anchor: read the first 64 KiB for the session's first ask and emit it as `goal` | 20 | 0.553 |
-| 2 | An open failure is listed once, in `open_blockers`, not again in `recent_commands_or_errors` | 20 | 0.625 |
-| 3 | Zero-token prose extractor for stated dead ends and suspicions | 20 | 0.642 |
-| 4 | Resolution rules: transient API errors are not blockers, respelled and runner-prefixed commands resolve a failure, an empty failure borrows an earlier error; pick the informative error line | 20 | 0.672 |
-| 5 | `next_action`: `Answer` only when nothing happened after the ask, a stale reply is ignored, more forward markers, a short forward sentence keeps the one before it; pending checks become notes | 20 | 0.746 |
-| 6 | Cursor adapter lands; all 25 cases run | 25 | 0.754 |
-| 7 | Fit by priority: detail strings, then context, then core; a blocker line gives up its command before its reason | 25 | 0.828 |
-| 8 | Goals and prose notes lose their middle, not their end, cutting on word boundaries | 25 | 0.833 |
-| 9 | Refill pass: spend the budget a whole-item drop left unused on cut versions of what was dropped | 25 | 0.847 |
-| 10 | Adapter fixes from an audit of live stores, including the Cursor goal (v0.2) | 25 | 0.866 |
-| 11 | "never" inside a suspected cause no longer hides it; notes keep inline code; a vague error line takes its detail or measurement; the last reply does not repeat other fields | 25 | 0.925 |
-| 12 | A cut dead end keeps its approach and its reason; the last reply goes before core strings are cut below 130 characters | 25 | 0.960 |
-| 13 | Core strings are recut from their originals at the longest shared limit that fits; a cut failure drops directories first | 25 | 0.983 |
-| 14 | Verdicts ("made no difference", "not viable"), taken-back changes, hedged causes, step lists, and offers accepted with "yes"; tuned on the dev cases | 25 | **0.983** |
+| Main (`continuity_eval.json`) | 25 | 85 of 86 (0.988) | 68 of 86 (0.791) |
+| Dev | 15 | 57 of 62 (0.919) | 47 of 62 (0.758) |
+| Blind | 20 | 69 of 75 (0.920) | 63 of 75 (0.840) |
+| Holdout | 20 | 50 of 80 (0.625) | 54 of 80 (0.675) |
 
-Two variants were measured and dropped: a middle cut that could split a word (0.821, below the head-only cut's 0.828), and keeping the newest ask past the second-to-last blocker (0.842, below 0.847).
+The copy scores lower on the three files the rules were tuned on, and higher on the one they were not. By kind of item, over all four files:
 
-### Final scores
+| Items found | Rule-picked fields | Word for word |
+|---|---|---|
+| goal | 79 of 80 | 46 of 80 |
+| dead_ends | 74 of 102 | 65 of 102 |
+| open_blockers | 37 of 45 | 45 of 45 |
+| next_action | 71 of 76 | 76 of 76 |
 
-On the 25 tuned cases:
+- **What it loses.** The original ask falls off the front when the newest messages fill the budget. A command that failed before the last message is missing when nobody mentioned it, because the copy holds what was said and not what was run. In the main file, 17 of the 28 dead ends are stated in no single message, and 17 are missed.
+- **What it gains.** Every open question and every next action is carried, in the session's own words.
+- **What the calls after the last message cost.** The tables above were made before a checkpoint listed them. They take up to 130 tokens from the messages. One item is lost, an original ask in the holdout cases, which now score 53 of 80 (0.663). The other three files score the same. The test floor for the holdout cases went from 0.67 to 0.66 for this. The scorer has no item for what was done after the last message, so it shows this cost and not the gain.
+- **What the scorer cannot show.** These cases are short and synthetic. Recall says nothing about whether a line misleads. With the scorer used before, which also counted wrong entries, the rule-picked fields listed 10 false open questions on the holdout cases beside 5 true ones.
 
-| Field | Precision | Recall | F1 | v0.2 F1 | v0.1 F1 |
-|---|---|---|---|---|---|
-| goal | 1.000 | 1.000 | 1.000 | 0.960 | 0.432 |
-| dead_ends | 1.000 | 0.964 | 0.982 | 0.808 | 0.231 |
-| open_blockers | 0.818 | 1.000 | 0.900 | 0.538 | 0.000 |
-| next_action | 1.000 | 1.000 | 1.000 | 1.000 | 0.632 |
-| **overall** | 0.977 | 0.988 | **0.983** | 0.866 | 0.383 |
-
-No forbidden blocker appears, and 23 of 25 cases pass outright (v0.2: 17).
-
-### Tuned and unseen cases
-
-The tuned score overstates how well the rules generalize. After iteration 13, the 15 dev cases scored 0.574 overall, exactly what v0.2 scores on them. Iteration 14 fixed the general patterns behind those misses, which used up the dev cases as an unseen test. The 20 blind cases were then written without sight of the extractor and scored.
-
-| Overall F1 | Cases | v0.2 | v0.3 | `open_blockers` F1, v0.2 → v0.3 |
-|---|---|---|---|---|
-| Tuned (`continuity_eval.json`) | 25 | 0.866 | 0.983 | 0.538 → 0.900 |
-| Dev (`continuity_dev.json`), tuned on in iteration 14 | 15 | 0.574 | 0.873 | 0.000 → 0.643 |
-| Blind (`continuity_blind.json`), first run | 20 | 0.704 | **0.765** | 0.000 → 0.400 |
-| Blind, after one fix to `next_action` it exposed | 20 | 0.704 | 0.809 | 0.000 → 0.400 |
-
-**v0.4.** The rules of v0.4 were written after reading what v0.3 missed on the blind cases. That makes the blind set a tuning set from here on, and its 0.919 shows fit, not generalization. The holdout set replaces it: its author had not seen the extractor, the spec or the other cases, and only its totals were looked at while the rules changed.
-
-| Overall F1 | v0.3 | v0.4 | dead ends found, v0.3 → v0.4 | open questions found, v0.3 → v0.4 |
-|---|---|---|---|---|
-| Tuned (25) | 0.983 | 0.983 | 27 → 27 of 28 | 9 → 9 of 9 |
-| Dev (15) | 0.873 | 0.873 | 16 → 16 of 22 | 9 → 9 of 10 |
-| Blind (20), read before v0.4 | 0.809 | 0.919 | 14 → 22 of 26 | 4 → 10 of 11 |
-| **Holdout (20), unread** | 0.567 | **0.633** | 3 → 4 of 26 | 1 → 5 of 15 |
-
-The holdout row is the number to expect on new sessions: precision 0.746, recall 0.550, 3 resolved items wrongly listed, and no case passes outright. Of the 22 dead ends it misses, 15 were stated in one or two sentences whose wording no rule matches, 5 appear only in tool output or the user's words, and 2 were found and then cut to fit. A further round of phrase patterns moved no score on any set and was removed. More patterns are not the way to close this gap; a harness that exports its own dead ends is.
-
-The rest of this section describes v0.3 on the blind cases. Goals and next actions carry over well (1.000 and 0.944). About half of stated dead ends (recall 0.538) and a third of open suspicions (0.364) are found. The common misses are dead ends listed under a heading ("## Abandoned") or in fragments ("blurred the thumbnails, so no"), suspicions in unusual words, and a failure fixed by a differently written command, which stays listed. Across the dev and blind cases, three resolved items are wrongly listed.
-
-`tests/test_eval_continuity.py` pins floors for all four files, so a rule that helps the tuned cases and hurts the others fails the tests.
+`tests/test_eval_continuity.py` pins floors for all four files.
 
 ## Token budget calibration
 
@@ -184,4 +167,4 @@ The 500-token ceiling has to hold on the densest tokenizer an envelope is likely
 | HCP estimate ÷ the same max, mean | 1.30 |
 | HCP estimate ÷ Claude, mean over envelope samples | 1.16 (range 1.03 to 1.36) |
 
-So no sample is under-counted, and a 450-token envelope by the HCP count is about 388 Claude tokens. The older Claude tokenizer (Claude Sonnet 4.6) counted the example envelope within 2% of the uncorrected estimator. The current tokenizer is what forces the 1.65 factor. `tests/test_token_calibration.py` fails if any sample is under-counted, or if the envelope mean drifts above 1.35.
+So no sample is under-counted, and a 500-token envelope by the HCP count is about 430 Claude tokens. The older Claude tokenizer (Claude Sonnet 4.6) counted the example envelope within 2% of the uncorrected estimator. The current tokenizer is what forces the 1.65 factor. `tests/test_token_calibration.py` fails if any sample is under-counted, or if the envelope mean drifts above 1.35.

@@ -38,9 +38,17 @@ class ReverseLines(unittest.TestCase):
     def test_overlong_lines_are_skipped_without_losing_neighbours(self):
         big = b'{"attachment":"' + b"z" * (tail.MAX_LINE + 10) + b'"}'
         write(self.path, b'{"first":1}\n' + big + b'\n{"mid":1}\n' + big + b'\n{"last":1}\n')
-        got, st = self.lines()
+        got, st = self.lines(budget=3 * tail.MAX_LINE)
         self.assertEqual(got, [b'{"last":1}', b'{"mid":1}', b'{"first":1}'])
         self.assertEqual(st.skipped_long, 2)
+        self.assertTrue(st.exhausted and st.unread(False) and st.unread(True))
+
+    def test_a_line_with_a_pasted_image_is_read(self):
+        big = json.dumps({"image": "QUJD" * (3 << 18), "text": "what is wrong here?"}).encode()
+        write(self.path, b'{"first":1}\n' + big + b"\n" + big + b'\n{"last":1}\n')
+        got, st = self.lines()
+        self.assertEqual(got, [b'{"last":1}', big, big, b'{"first":1}'])
+        self.assertFalse(st.unread(False))
 
     def test_overlong_first_line_is_not_yielded(self):
         write(self.path, b"y" * (tail.MAX_LINE + 5) + b'\n{"ok":1}\n')

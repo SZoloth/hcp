@@ -25,8 +25,8 @@ GUIDE = """\
 hcp reads the session stores below, read-only: 0 LLM tokens.
 
 hcp status [--all] [--json]        context %, headroom, quota, level
-hcp checkpoint [SOURCE] [--out F]  checkpoint, <= 500 tokens (--format md); SOURCE = harness|id|auto|FILE.json
-hcp handoff SOURCE --to TARGET     prompt (--format prompt|json|cmd, --clipboard); targets: hcp handoff --help
+hcp checkpoint [SOURCE] [--out F]  <= 500 tokens (--format md); SOURCE = harness|id|auto|FILE.json
+hcp handoff [SOURCE] --to TARGET   prompt (--format prompt|json|cmd, --clipboard); targets: hcp handoff --help
 hcp watch [--once]                 write .hcp/ on pressure
 hcp inspect FILE|-                 validate
 hcp schema                         JSON Schema
@@ -143,8 +143,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sp = add("checkpoint", "build a scrubbed checkpoint of a session (at most 500 tokens)")
     sp.add_argument("source", nargs="?", metavar="SOURCE", help="harness name, session id, checkpoint FILE.json or auto (default auto)")
-    sp.add_argument("--max-tokens", type=int, default=schema.DEFAULT_TOKENS, metavar="N",
-                    help="token budget, %d-%d (default %d)" % (MIN_TOKENS, schema.MAX_TOKENS, schema.DEFAULT_TOKENS))
+    sp.add_argument("--max-tokens", type=int, default=schema.MAX_TOKENS, metavar="N",
+                    help="token budget, %d-%d (default %d)" % (MIN_TOKENS, schema.MAX_TOKENS, schema.MAX_TOKENS))
     sp.add_argument("--format", choices=("json", "md"), default="json")
     sp.add_argument("--out", metavar="FILE", help="write here (atomically) instead of stdout")
     sp.add_argument("--transcript", metavar="FILE", help="read a generic JSONL transcript instead of a harness store")
@@ -152,12 +152,13 @@ def _build_parser() -> argparse.ArgumentParser:
     personal(sp)
 
     sp = add("handoff", "print what continues a session in another harness")
-    sp.add_argument("source", metavar="SOURCE", help="harness name, session id, checkpoint FILE.json or auto")
+    sp.add_argument("source", nargs="?", default="auto", metavar="SOURCE",
+                    help="harness name, session id, checkpoint FILE.json or auto (default auto)")
     sp.add_argument("--to", required=True, metavar="TARGET", dest="target",
                     help="a name or alias from the list below")
     sp.epilog_from = _targets_help
     sp.add_argument("--from-session", metavar="ID", help="a specific session id of SOURCE")
-    sp.add_argument("--max-tokens", type=int, default=schema.DEFAULT_TOKENS, metavar="N")
+    sp.add_argument("--max-tokens", type=int, default=schema.MAX_TOKENS, metavar="N")
     sp.add_argument("--format", choices=("prompt", "json", "cmd"), default="prompt")
     sp.add_argument("--clipboard", action="store_true", help="copy the prompt (pbcopy, wl-copy or xclip)")
     thresholds(sp, active=False)
@@ -249,7 +250,7 @@ def _thresholds(a: argparse.Namespace) -> None:
 
 
 def _budget(n: int) -> None:
-    if not MIN_TOKENS <= n <= schema.MAX_TOKENS:
+    if not MIN_TOKENS <= n <= schema.ceiling():
         raise UsageError("--max-tokens must be between %d and %d (got %d)" % (MIN_TOKENS, schema.MAX_TOKENS, n))
 
 
@@ -286,6 +287,11 @@ def _looked_in() -> str:
     return "".join("  %-12s %s%s\n" % (name, path, "" if os.path.exists(path) else " (not found)") for name, path in stores)
 
 
+def _project(cwd: str, width: int = 40) -> str:
+    """The end of a project's path, which is the part that tells two apart."""
+    return (cwd if len(cwd) <= width else "…" + cwd[1 - width:]) or "-"
+
+
 def cmd_status(a: argparse.Namespace) -> int:
     from hcp import capabilities
     _thresholds(a)
@@ -309,8 +315,8 @@ def cmd_status(a: argparse.Namespace) -> int:
     elif not rows:
         _out(_scrub("no sessions found%s\nlooked in:\n%s" % ("" if a.all else " for %s (try --all)" % cwd, _looked_in())))
     else:
-        head = ["HARNESS", "SESSION", "AGE", "MODEL", "CONTEXT", "HEADROOM", "QUOTA", "LEVEL", "NOTE"]
-        body = [[r["harness"], r["session_id"][:8], _age(r["age_s"]), r["model"][:24] or "-",
+        head = ["HARNESS", "SESSION"] + ["PROJECT"] * a.all + ["AGE", "MODEL", "CONTEXT", "HEADROOM", "QUOTA", "LEVEL", "NOTE"]
+        body = [[r["harness"], r["session_id"][:8]] + [_project(r["cwd"])] * a.all + [_age(r["age_s"]), r["model"][:24] or "-",
                  "%.0f%%" % r["context_pct"] if r["context_pct"] is not None else "-",
                  _human_tokens(r["headroom_tokens"]),
                  "%.0f%%" % r["quota_used_pct"] if r["quota_used_pct"] is not None else "-",
@@ -324,7 +330,8 @@ def cmd_status(a: argparse.Namespace) -> int:
     return 1 if any(core.is_pressure(r) for r in rows) else 0
 
 
-def _find_session(source: Optional[str], cwd: str):
+def _find_session(source: Optional[str], cwd: str, needed: bool = False):
+    """(session, its directory). With none to be found, `auto` gives (None, cwd) for a git-only checkpoint, unless one is `needed`."""
     ref = core.resolve(source, cwd)
     named = adapters.get(source or "")
     unread = [p for p in _common.PROBLEMS if not named or p.startswith(named.NAME + ":")]
@@ -336,6 +343,8 @@ def _find_session(source: Optional[str], cwd: str):
         if source and source.lower() != "auto":
             what = "%s session for %s" % (source, cwd) if adapters.get(source) else "session with id %s" % source
             raise NoSession("no %s; run 'hcp status --all' to list sessions" % what)
+        if needed:
+            raise NoSession("no session found for %s, so there is nothing to hand off; run 'hcp status --all' to list sessions" % cwd)
         if not core.repo_root(cwd):
             raise NoSession("no session and no git repo at %s; run 'hcp status --all' to list sessions" % cwd)
         _err("hcp: no session found for %s; emitting a git-only checkpoint" % cwd)
@@ -365,7 +374,7 @@ def _is_exported(source: Optional[str]) -> bool:
     return bool(source and (source == "-" or source.lower().endswith(".json")))
 
 
-def _checkpoint(a: argparse.Namespace, source: Optional[str], cwd: str, transcript: Optional[str] = None) -> dict:
+def _checkpoint(a: argparse.Namespace, source: Optional[str], cwd: str, transcript: Optional[str] = None, needed: bool = False) -> dict:
     from hcp import envelope
     from hcp.adapters import generic
     max_tokens = a.max_tokens
@@ -376,7 +385,7 @@ def _checkpoint(a: argparse.Namespace, source: Optional[str], cwd: str, transcri
             raise UsageError("--transcript %s is not a file" % transcript)
         session, where = generic.load_file(transcript), os.path.realpath(cwd)
     else:
-        session, where = _find_session(source, cwd)
+        session, where = _find_session(source, cwd, needed)
     try:
         return envelope.build(session, where, max_tokens=max_tokens, warn_pct=a.warn_pct, critical_pct=a.critical_pct)
     except envelope.SkeletonTooLarge as e:
@@ -452,7 +461,7 @@ def cmd_handoff(a: argparse.Namespace) -> int:
     if a.from_session:
         _check_source(a.source, a.from_session, cwd)
     src = a.from_session or a.source
-    cp = _checkpoint(a, src, cwd)
+    cp = _checkpoint(a, src, cwd, needed=True)
     text = handoff.prompt(cp, exported=_is_exported(src))
     argv = handoff.launch(target, text)
     if a.format == "prompt":
@@ -585,7 +594,20 @@ COMMANDS = {"status": cmd_status, "checkpoint": cmd_checkpoint, "handoff": cmd_h
             "inspect": cmd_inspect, "schema": cmd_schema, "guide": cmd_guide}
 
 
+BARE = """\
+hcp hands a coding session to another agent when the first one hits its limit.
+
+  hcp status              which sessions of this project are near a limit
+  hcp handoff --to codex  a prompt that continues the newest one in Codex
+
+Run 'hcp --help' for every command.
+"""
+
+
 def _run(argv: Optional[List[str]]) -> int:
+    if not (sys.argv[1:] if argv is None else argv):
+        sys.stderr.write(BARE)
+        return 2
     a = _build_parser().parse_args(argv)
     _common.PROBLEMS.clear()
     try:

@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, problem, real_int,
-                                  text_of, user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, iso_ms, known_window, problem, real_int,
+                                  text_of, tool_call, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "opencode"
@@ -21,14 +21,18 @@ LABEL = "OpenCode"
 ENV = ("OPENCODE_DATA_DIR",)
 
 SHELL_TOOLS = ("bash", "shell")
-EDIT_TOOLS = ("edit", "write", "patch")
 MAX_MESSAGES = 200
 SIGNAL_MESSAGES = 40
 MAX_DIRECTORIES = 50   # recent session directories checked for a symlinked spelling of the one asked for
 HEAD_MESSAGES = 10     # oldest messages read for the session's first ask
+BATCH = 8              # messages whose parts are read between two looks at the byte budget
 LEGACY_SCAN = 500
-MAX_ROW = tail.MAX_LINE
+MAX_ROW = tail.MAX_LINE   # a message or a text part
+MAX_PART = 1 << 20        # any other part: a tool result or a file
+HEAD_BUDGET = MAX_ROW     # bytes read for the first ask, apart from the scan's own
 ABORTED = "MessageAbortedError"
+# Whether a part holds text, for a schema without a type column.
+_TEXT_PART_SQL = "instr(replace(substr(CAST(data AS TEXT), 1, 500), ' ', ''), '\"type\":\"text\"') > 0"
 # model.SAFE_ID as SQL, so ids that fail it do not use up a query's LIMIT.
 _SAFE_ID_SQL = "(length(id) <= 128 AND id GLOB '[A-Za-z0-9]*' AND id NOT GLOB '*[^A-Za-z0-9._:-]*')"
 
@@ -176,31 +180,36 @@ class _Db:
 class _SqlStore:
     def __init__(self, db: _Db, schema: Schema):
         self.db, self.s = db, schema
-        self.bytes = 0
+        self.bytes, self.budget = 0, tail.DEFAULT_BUDGET
+        self.skipped = False   # a message or a text was too large to read
 
     def messages(self, sid: str, limit: int, oldest: bool = False) -> Tuple[List[Msg], bool]:
         s = self.s
         order = s.message_order.replace(" DESC", " ASC") if oldest else s.message_order
-        sql = "SELECT id, %s, time_created, data FROM %s WHERE session_id = ? AND length(data) <= ? " \
+        sql = "SELECT id, %s, time_created, CASE WHEN length(data) <= ? THEN data END FROM %s WHERE session_id = ? " \
               "ORDER BY %s LIMIT ?" % (s.role_col or "NULL", s.message, order)
-        rows = self.db.conn.execute(sql, (sid, MAX_ROW, limit + 1)).fetchall()
-        out = []
-        for mid, role, created, raw in rows[:limit]:
+        out = []  # type: List[Msg]
+        for mid, role, created, raw in self.db.conn.execute(sql, (MAX_ROW, sid, limit + 1)):
+            if len(out) == limit or out and self.bytes >= self.budget:
+                return out, True
+            self.skipped = self.skipped or raw is None
             self.bytes += _size(raw)
             data = _obj(raw)
             out.append(Msg(str(mid), role if isinstance(role, str) else str(data.get("role") or ""),
                            _num(created), data))
-        return out, len(rows) > limit
+        return out, False
 
     def parts(self, sid: str, ids: List[str]) -> Dict[str, List[dict]]:
         if not ids:
             return {}
         s = self.s
-        sql = "SELECT message_id, %s, data FROM %s WHERE session_id = ? AND message_id IN (%s) " \
-              "AND length(data) <= ? ORDER BY %s" % (s.part_type_col or "NULL", s.part,
-                                                      ",".join("?" * len(ids)), s.part_order)
+        sql = "SELECT message_id, %s, CASE WHEN length(data) <= ? THEN data END FROM %s WHERE session_id = ? AND message_id IN (%s) " \
+              "AND (length(data) <= ? OR %s) ORDER BY %s" % (
+                  s.part_type_col or "NULL", s.part, ",".join("?" * len(ids)),
+                  "%s = 'text'" % s.part_type_col if s.part_type_col else _TEXT_PART_SQL, s.part_order)
         out = {}  # type: Dict[str, List[dict]]
-        for mid, ptype, raw in self.db.conn.execute(sql, [sid] + ids + [MAX_ROW]):
+        for mid, ptype, raw in self.db.conn.execute(sql, [MAX_ROW, sid] + ids + [MAX_PART]):
+            self.skipped = self.skipped or raw is None
             self.bytes += _size(raw)
             data = _obj(raw)
             if "type" not in data and isinstance(ptype, str):
@@ -214,11 +223,13 @@ class _FileStore:
 
     def __init__(self, storage: str):
         self.storage = storage
-        self.bytes = 0
+        self.bytes, self.budget = 0, tail.DEFAULT_BUDGET
+        self.skipped = False
 
     def _read(self, path: str) -> dict:
         try:
             if os.path.getsize(path) > MAX_ROW:
+                self.skipped = True
                 return {}
             with open(path, "rb") as f:
                 raw = f.read()
@@ -239,6 +250,8 @@ class _FileStore:
         names = self._names(directory)
         out = []
         for name in names[:limit] if oldest else reversed(names[-limit:]):
+            if out and self.bytes >= self.budget:
+                return out, True
             data = self._read(os.path.join(directory, name))
             created = _num(_dict(data.get("time")).get("created"))
             out.append(Msg(str(data.get("id") or name[:-5]), str(data.get("role") or ""), created, data))
@@ -275,13 +288,15 @@ def _user(m: Msg, parts: List[dict]) -> str:
 
 
 def _goal(store, sid: str) -> str:
-    """The first human ask of a session, from its oldest messages."""
+    """The first human ask of a session, from its oldest messages. It has a budget of its own: the scan of the newest
+    ones can have spent the first."""
+    store.budget = store.bytes + HEAD_BUDGET
     msgs, _ = store.messages(sid, HEAD_MESSAGES, oldest=True)
-    users = [m for m in msgs if m.role == "user"]
-    parts = store.parts(sid, [m.id for m in users])
-    for m in users:
+    for m in msgs:
+        if m.role != "user":
+            continue
         try:
-            text = _user(m, parts.get(m.id, []))
+            text = _user(m, store.parts(sid, [m.id]).get(m.id, []))
         except HOSTILE:
             continue
         if text:
@@ -330,6 +345,8 @@ class _Scan:
             if total:
                 self.ctx = total
         for p in reversed(parts):
+            if any(t.strip() for t in _text_parts([p])):   # what stands before a text was not done after it
+                break
             if p.get("type") == "tool" or isinstance(p.get("state"), dict):
                 self._tool(p)
         # Schema V2 may keep the reply inline in `content` instead of in text parts.
@@ -341,7 +358,6 @@ class _Scan:
             return
         d = _dict(err.get("data"))
         message = str(d.get("message") or "")
-        self.col.add(Event("error", fold("%s: %s" % (name, message) if message else name, 200)))
         probe = " ".join(str(x) for x in (d.get("statusCode"), name, message, d.get("responseBody")) if x)
         if not self.replied and not self.limited and RATE_LIMIT.search(probe):
             self.limited, self.note = True, fold(message or name, 160)
@@ -350,34 +366,26 @@ class _Scan:
         name = str(p.get("tool") or p.get("name") or "").lower()
         state = _dict(p.get("state"))
         status = state.get("status")
-        inp = _dict(state.get("input"))
-        detail = error_line(state.get("error") or state.get("output") or text_of(state.get("content")))
-        if name in SHELL_TOOLS:
-            cmd = inp.get("command")
-            if not isinstance(cmd, str):
-                return
-            code = real_int(_dict(state.get("metadata")).get("exit"))
-            if status == "error" or (status == "completed" and code not in (None, 0)):
-                ok = False
-            else:
-                ok = True if status == "completed" else None
-            self.col.add(Event("command", fold(cmd, 200), ok, detail if ok is False else ""))
-        elif status == "error":
-            self.col.add(Event("error", fold("%s: %s" % (name, detail) if detail else name, 200)))
-        elif name in EDIT_TOOLS:
-            for key in ("filePath", "path", "file_path"):
-                if isinstance(inp.get(key), str) and inp[key]:
-                    self.col.add(Event("edit", inp[key]))
-                    break
+        ran = name in SHELL_TOOLS and real_int(_dict(state.get("metadata")).get("exit"))
+        ok = False if status == "error" or status == "completed" and ran else True if status == "completed" else None
+        args, meta = _dict(state.get("input")), _dict(state.get("metadata"))
+        started = ok is True and real_int(meta.get("exit")) is None and (args.get("background") is True or meta.get("background") is True)
+        self.col.add(tool_call(name, args, ok, state.get("error") or state.get("output") or text_of(state.get("content")),
+                               pending=ok is None, started=started))
 
 
-def _run(ref: Ref, store, want: Optional[dict]) -> Session:
+def _run(ref: Ref, store, want: Optional[dict], budget: int) -> Session:
     scan = _Scan(want)
+    store.budget = budget
     limit = MAX_MESSAGES if scan.col.want else SIGNAL_MESSAGES
     msgs, more = store.messages(ref.session_id, limit)
-    parts = store.parts(ref.session_id, [m.id for m in msgs]) if scan.col.want else {}
-    broke = False
-    for m in msgs:
+    broke, parts = False, {}   # type: bool, Dict[str, List[dict]]
+    for n, m in enumerate(msgs):
+        if scan.col.want and n % BATCH == 0:
+            if n and store.bytes >= budget:
+                more = True
+                break
+            parts = store.parts(ref.session_id, [m.id for m in msgs[n:n + BATCH]])
         try:
             scan.feed(m, parts.get(m.id, []))
         except HOSTILE:
@@ -385,6 +393,7 @@ def _run(ref: Ref, store, want: Optional[dict]) -> Session:
         if scan.done:
             broke = True
             break
+    goal = _goal(store, ref.session_id) if scan.col.want.get("user") else ""   # before `skipped` and `bytes` are read
     sig = Signals(
         context_tokens=scan.ctx,
         context_window=_window(scan.model),
@@ -398,8 +407,8 @@ def _run(ref: Ref, store, want: Optional[dict]) -> Session:
         model=scan.model,
         last_active=scan.last_active,
         bytes_scanned=store.bytes,
-        truncated=more and not broke,
-        goal=_goal(store, ref.session_id) if scan.col.want.get("user") else "",
+        truncated=store.skipped or more and not broke,
+        goal=goal,
     )
 
 
@@ -481,12 +490,12 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     try:
         if ref.path.endswith(".json"):
             storage = os.path.dirname(os.path.dirname(os.path.dirname(ref.path)))
-            return _run(ref, _FileStore(storage), want)
+            return _run(ref, _FileStore(storage), want, budget)
         with closing(_Db(ref.path)) as db:
             schema = db.owner(ref.session_id)
             if schema is None:
                 return Session(ref=ref)
-            return _run(ref, _SqlStore(db, schema), want)
+            return _run(ref, _SqlStore(db, schema), want, budget)
     except _store_errors() as e:
         problem(NAME, e)
         return Session(ref=ref)

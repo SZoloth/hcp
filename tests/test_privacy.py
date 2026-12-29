@@ -56,6 +56,15 @@ class Privacy(NamesCase):
                 self.assertNotIn(KEY[:20], out)
         self.assertNotIn("privacy", json.loads(self.out("checkpoint", "claude_code", "--privacy", "on")))
 
+    def test_the_calls_after_the_last_message_follow_the_setting(self):
+        for args, output, failed in (({"command": "x", "description": ASK}, "", False), ({"command": "make"}, "Error: " + ASK, True), ({"command": "make"}, ASK[:70], False)):
+            self.call("Bash", args, output, failed)
+            on, off = (json.loads(self.out("checkpoint", "claude_code", "--privacy", p))["after_last_message"][-1] for p in ("on", "off"))
+            self.assertIn("dana.whitfield@example.com", off)
+            self.assertNotIn("@example.com", on)
+            self.assertNotIn("555-0142", on)
+            self.assertNotIn(KEY[:20], on + off)
+
     def test_a_list_of_names_turns_it_on(self):
         for how in ({"args": ["--names", str(self.list)]}, {"env": {"HCP_NAMES": str(self.list)}}):
             with self.subTest(how=how):
@@ -105,6 +114,21 @@ class Secrets(unittest.TestCase):
             if rule not in PERSONAL:
                 with self.subTest(rule=rule, text=text):
                     self.assertNotIn(planted, Scrubber()(text))
+
+    def test_every_planted_detail_goes_from_the_calls_after_the_last_message(self):
+        from hcp import envelope
+        from hcp.model import Event, Ref, Session
+        self.addCleanup(privacy, False)
+        for on in (False, True):
+            privacy(on)
+            for rule, text, planted in LEAKS:
+                if rule in PERSONAL and not on:
+                    continue
+                for call in (Event("call", text, True, "", "Bash"), Event("call", "x", False, "Error: " + text, "Bash"), Event("call", "x", False, text, "Bash"),
+                             Event("call", "x", True, text, "Bash"), Event("call", "x", None, "line\n" * 40 + text, "Bash")):
+                    cp = envelope.build(Session(Ref("codex", "s", "", "", 0.0), events=[Event("user", "go"), call]), "/")
+                    self.assertTrue(cp["after_last_message"])
+                    self.assertNotIn(planted, json.dumps(cp, ensure_ascii=False), (rule, text, call))
 
     def test_an_address_after_a_label_is_not_a_password(self):
         self.addCleanup(privacy, False)

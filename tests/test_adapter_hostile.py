@@ -130,7 +130,7 @@ class CodexRepros(Sandbox):
         ref = self.session(suffix=jl(self.item(type="function_call", name="shell",
                                                arguments={"command": ["ls"]}, call_id="c9")))
         sess = self.assertLoadsCleanly(codex, ref)
-        self.assertIn("ls", [e.text for e in sess.events if e.kind == "command"])
+        self.assertIn("ls", [e.text for e in sess.events if e.kind == "call"])
 
     def test_nested_and_odd_arguments(self):
         recs = [self.item(type="function_call", name="shell", arguments=arg, call_id="c%d" % i)

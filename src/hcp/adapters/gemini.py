@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
 from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override,
-                                  error_line, head_goal, problem, session_files, text_of, user_text)
+                                  head_goal, problem, session_files, text_of, tool_call, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "gemini"
@@ -24,14 +24,12 @@ ENV = ("GEMINI_CLI_HOME",)
 
 DEFAULT_WINDOW = 1_048_576
 SHELL_TOOLS = ("run_shell_command",)
-EDIT_TOOLS = ("write_file", "replace", "edit")
 KINDS = ("user", "gemini", "info", "error", "warning")
 FAILED = ("error", "cancelled")
 
 _SESSION_ID = re.compile(rb'"sessionId"\s*:\s*"([^"\\]+)"')
 _EXIT_CODE = re.compile(r"Exit Code:\s*(-?\d+)")
 _REFERENCED = "--- Content from referenced files ---"
-_RESULT_CAP = 4000
 _CACHE_SIZE = 32
 MAX_PROJECTS_FILE = 1 << 20
 _json_cache: "OrderedDict[tuple, Session]" = OrderedDict()
@@ -142,27 +140,16 @@ def by_id(session_id: str) -> Optional[Ref]:
     return None
 
 
-def _strings(obj: object, out: List[str], depth: int = 0) -> None:
-    if depth > 6 or sum(map(len, out)) > _RESULT_CAP:
-        return
-    if isinstance(obj, str):
-        out.append(obj)
-    elif isinstance(obj, dict):
-        for v in obj.values():
-            _strings(v, out, depth + 1)
-    elif isinstance(obj, list):
-        for v in obj:
-            _strings(v, out, depth + 1)
-
-
-def _error_line(text: str) -> str:
-    for line in text.splitlines():
-        s = line.strip()
-        if s.startswith("Error:"):
-            body = s[len("Error:"):].strip()
-            if body and body != "(none)":
-                return fold(body, 160)
-    return ""
+def _told(result: object) -> str:
+    """What a tool gave the model. Any shape but plain text stays JSON, so that a secret in it keeps the name that gives it away."""
+    out = []
+    for part in result if isinstance(result, list) else [result]:
+        answer = part.get("functionResponse") if isinstance(part, dict) else None
+        body = answer.get("response") if isinstance(answer, dict) else part
+        if isinstance(body, dict) and body and set(body) <= {"output", "error"} and all(isinstance(v, str) for v in body.values()):
+            body = "\n".join(body.values())
+        out.append(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False) if body else "")
+    return "\n".join(out)
 
 
 class _Scan:
@@ -220,46 +207,19 @@ class _Scan:
 
     def _error(self, m: dict) -> None:
         text = text_of(m.get("content"))
-        self.col.add(Event("error", fold(text, 200)))
         if not self.replied and not self.limited and RATE_LIMIT.search(text):
             self.limited, self.note = True, fold(text, 160)
 
     def _tool(self, call: dict) -> None:
-        name = call.get("name")
-        args = call.get("args") if isinstance(call.get("args"), dict) else {}
-        status = call.get("status")
-        if name in SHELL_TOOLS:
-            cmd = args.get("command")
-            if isinstance(cmd, str) and self.col.wants("command"):
-                ok, detail = self._outcome(call)
-                self.col.add(Event("command", fold(cmd, 200), ok, detail))
-        elif status in FAILED:
-            if not self.col.wants("error"):
-                return
-            _, detail = self._outcome(call)
-            self.col.add(Event("error", fold("%s: %s" % (name, detail or status), 200)))
-        elif name in EDIT_TOOLS:
-            for key in ("file_path", "absolute_path", "path"):
-                if isinstance(args.get(key), str) and args[key]:
-                    self.col.add(Event("edit", args[key]))
-                    break
-
-    @staticmethod
-    def _outcome(call: dict) -> Tuple[Optional[bool], str]:
-        display = call.get("resultDisplay")
-        parts: List[str] = [display] if isinstance(display, str) else []
-        _strings(call.get("result"), parts)
-        text = "\n".join(parts)[:_RESULT_CAP]
-        m = _EXIT_CODE.search(text)
-        status = call.get("status")
-        detail = _error_line(text) or error_line(display if isinstance(display, str) else text)
-        if status == "cancelled":
-            return False, detail or "cancelled"
-        if status == "error" or (m and int(m.group(1)) != 0):
-            return False, detail
-        if status == "success":
-            return True, ""
-        return None, ""
+        if not self.col.wants("call"):
+            return
+        shown, told, status = call.get("resultDisplay"), _told(call.get("result")), call.get("status")
+        shown = shown if isinstance(shown, str) and shown.strip() else ""
+        codes = _EXIT_CODE.findall(told) or _EXIT_CODE.findall(shown) if call.get("name") in SHELL_TOOLS else []
+        ok = False if status in FAILED or codes and int(codes[-1]) else True if status == "success" else None
+        output = shown + "\n" + told if ok is False else shown or told
+        self.col.add(tool_call(call.get("name"), call["args"] if isinstance(call.get("args"), dict) else {}, ok,
+                               output.strip() or str(status or ""), pending=ok is None))
 
 
 def _token_total(tokens: dict) -> int:
@@ -390,7 +350,7 @@ def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
             broke = True
             break
     goal = head_goal(ref.path, _head_user) if scan.col.want.get("user") else ""
-    return _finish(ref, scan, stats.bytes_read, not broke and not stats.exhausted, goal)
+    return _finish(ref, scan, stats.bytes_read, stats.unread(broke), goal)
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

@@ -50,6 +50,20 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class Background(unittest.TestCase):
+    """Gemini CLI, Cursor and others say in the call's own arguments that it was to run in the background."""
+
+    def test_a_flag_in_the_arguments(self):
+        for args, ok, want in (({"is_background": True}, True, (None, True, True)), ({"isBackground": True}, None, (None, True, True)),
+                               ({"run_in_background": True}, False, (False, False, False)), ({"is_background": False}, True, (True, False, False)),
+                               ({"is_background": "true"}, True, (True, False, False)), ({"background": True}, True, (True, False, False))):
+            with self.subTest(args=args, ok=ok):
+                e = _common.tool_call("shell", dict(args, command="make"), ok, "Command moved to background (PID: 1).")
+                self.assertEqual((e.ok, e.pending, e.started), want)
+        e = _common.tool_call("shell", {"command": "make", "is_background": True}, None, pending=True)   # the store holds no result: did it start?
+        self.assertEqual((e.pending, e.started), (True, False))
+
+
 def _ask(rec: dict) -> str:
     return rec["text"] if rec.get("kind") == "ask" else ""
 
@@ -138,6 +152,26 @@ class ErrorLine(unittest.TestCase):
     def test_a_plain_error_line_is_unchanged(self):
         self.assertEqual(_common.error_line("building\nerror[E0308]: mismatched types\n  --> src/a.rs"),
                          "error[E0308]: mismatched types")
+
+
+class ToolCall(unittest.TestCase):
+    def text(self, args, **kw):
+        return _common.tool_call("t", args, **kw).text
+
+    def test_the_description_wins_then_the_main_argument(self):
+        self.assertEqual(self.text({"command": "ls  -la", "description": "List\nfiles"}), "List files")
+        self.assertEqual(self.text({"command": "ls  -la"}), "ls -la")
+        self.assertEqual(self.text({"command": ["git", "status"]}), "git status")
+        self.assertEqual(self.text({"path": "/w", "pattern": "TODO"}), "TODO")
+        for key in ("file_path", "filePath", "AbsolutePath", "TargetFile", "relative_workspace_path", "notebook_path"):
+            self.assertEqual(self.text({"content": "x", key: "a.py"}), "a.py")
+        self.assertEqual(self.text({"path": "file:///w/a%20b.py"}), "/w/a b.py")
+        self.assertEqual(self.text({"path": "a.py"}, what="b.py"), "b.py")
+
+    def test_a_value_of_an_unknown_argument_is_never_carried(self):
+        for args in ({"value": "hunter2hunter2", "name": "x"}, {"password": "hunter2hunter2"}, {"chars": "hunter2hunter2"}):
+            self.assertEqual(self.text(args), "with " + ", ".join(args))
+        self.assertEqual(self.text({}), "no arguments")
 
 
 class ExitCodes(unittest.TestCase):

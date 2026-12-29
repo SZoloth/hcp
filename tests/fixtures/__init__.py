@@ -111,3 +111,26 @@ def run_cli(args, env: Optional[Dict[str, str]] = None, cwd=None, input: Optiona
     return subprocess.run([sys.executable, "-m", "hcp"] + list(args), env=env if env is not None else cli_env(),
                           cwd=str(cwd) if cwd else None, input=input if input is not None else b"",
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+
+
+SHELLS = ("bash", "shell", "exec", "exec_command", "run_shell_command", "run_command", "execute_command", "run", "command",
+          "run_terminal_cmd", "run_terminal_cmd_v2", "run_terminal_command_v2")
+EDITORS = ("edit", "write", "multiedit", "notebookedit", "apply_patch", "replace", "write_file", "write_to_file", "replace_in_file", "edit_file",
+           "edit_file_v2", "search_replace", "patch", "replace_file_content", "multi_replace_file_content", "reapply", "multi_edit")
+
+
+def calls(session, group: str) -> list:
+    """The tool calls of the whole `session`, not only those after its newest message: its shell calls ("command"), its edits that
+    worked ("edit") or its other calls that failed ("error"). `detail` is the error line that a checkpoint would show."""
+    from dataclasses import replace
+
+    from hcp import adapters
+    from hcp.adapters._common import error_line
+    out = []
+    for e in adapters.get(session.ref.harness).load(session.ref, want={"call": 1000}).events:
+        tool = e.tool.lower()
+        found = "command" if tool in SHELLS else "error" if e.ok is False else "edit" if tool in EDITORS and e.ok else ""
+        if found == group:
+            line = error_line(e.detail) or e.detail.strip() if e.ok is False else ""
+            out.append(replace(e, detail=line, text="%s: %s" % (tool, line) if found == "error" else e.text))
+    return out

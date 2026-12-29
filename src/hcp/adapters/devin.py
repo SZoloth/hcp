@@ -17,24 +17,23 @@ from datetime import datetime, timezone
 from typing import Dict, Iterator, List, NamedTuple, Optional
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, as_int, contained, error_line, iso_ms, json_obj, known_window, open_ro, problem,
-                                  real_int, same_dir, store_errors, text_of, user_text)
-from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
+from hcp.adapters._common import (HOSTILE, as_int, contained, iso_ms, json_obj, known_window, open_ro, problem,
+                                  real_int, same_dir, store_errors, text_of, tool_call, user_text)
+from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, home, safe_id
 
 NAME = "devin"
 LABEL = "Devin CLI"
 ENV = ("DEVIN_DATA_DIR",)
 
 SHELL_TOOLS = ("exec", "bash", "shell", "run_command")
-EDIT_TOOLS = ("edit", "write", "multi_edit", "apply_patch", "create_file", "str_replace")
-PATH_KEYS = ("file_path", "path", "filePath")
 MAX_SESSIONS = 1000        # newest sessions considered by discovery
 MAX_CHAIN = 5000           # node ids walked to find the first ask; ids only, never their content
 MAX_MESSAGES = 1000
 MAX_OLDER = 5000           # nodes searched for the asks before a compaction
 SIGNAL_MESSAGES = 40
 HEAD_MESSAGES = 10
-MAX_ROW = tail.MAX_LINE
+MAX_ROW = tail.MAX_LINE    # one message: a pasted image can stand in it
+MAX_OUTCOME = 1 << 20
 BATCH = 8                  # messages fetched between two looks at the byte budget
 _EXIT = re.compile(r"(?:\A|\n)[^\w\n]{0,3}(?:exit code|exited with(?: exit)? code)[: ]{1,2}(-?\d{1,10})\W{0,4}\Z", re.I)   # the last line
 
@@ -148,6 +147,7 @@ class _Store:
     def __init__(self, db, sid: str, budget: int = tail.DEFAULT_BUDGET):
         self.db, self.sid, self.budget, self.bytes = db, sid, budget, 0
         self.seen = set()    # message ids already returned by `nodes`
+        self.skipped = False    # a message was too large to read
         row = db.execute("SELECT main_chain_id FROM sessions WHERE id = ?", (sid,)).fetchone() \
             if "main_chain_id" in _columns(db, "sessions") else None
         leaf = row[0] if row else None
@@ -171,8 +171,12 @@ class _Store:
         at = "created_at" if "created_at" in _columns(self.db, "message_nodes") else "NULL"
         rows = {}
         for node, raw, when in self.db.execute(
-                "SELECT node_id, chat_message, %s FROM message_nodes WHERE session_id = ? AND node_id IN (%s) AND length(CAST(chat_message AS BLOB)) <= ? LIMIT ?"
-                % (at, ",".join("?" * len(ids))), [self.sid] + ids + [MAX_ROW, len(ids)]):
+                "SELECT node_id, CASE WHEN length(CAST(chat_message AS BLOB)) > ? THEN 0 ELSE chat_message END, %s "
+                "FROM message_nodes WHERE session_id = ? AND node_id IN (%s) LIMIT ?"
+                % (at, ",".join("?" * len(ids))), [MAX_ROW, self.sid] + ids + [len(ids)]):
+            if raw == 0:
+                self.skipped = True
+                continue
             self.bytes += len(raw) if isinstance(raw, (str, bytes)) else 0
             rows[node] = Node(json_obj(raw), _seconds(when))
         out = []
@@ -193,7 +197,7 @@ class _Store:
             part = ids[start:start + 500]
             for cid, raw in self.db.execute(
                     "SELECT tool_call_id, tool_call_update_json FROM tool_call_state WHERE session_id = ? AND tool_call_id IN (%s) "
-                    "AND length(CAST(tool_call_update_json AS BLOB)) <= ? LIMIT ?" % ",".join("?" * len(part)), [self.sid] + part + [MAX_ROW, len(part)]):
+                    "AND length(CAST(tool_call_update_json AS BLOB)) <= ? LIMIT ?" % ",".join("?" * len(part)), [self.sid] + part + [MAX_OUTCOME, len(part)]):
                 self.bytes += len(raw) if isinstance(raw, (str, bytes)) else 0
                 out[cid] = json_obj(raw)
         return out
@@ -316,19 +320,12 @@ class _Scan:
         name, args, update = call["name"], call["args"], self.updates.get(cid, {})
         text = self.results.get(cid, "")
         code = _exit_code(update, text) if name in SHELL_TOOLS else None
-        failed = update.get("status") == "failed" or code not in (None, 0)
-        if name in SHELL_TOOLS:
-            cmd = args.get("command")
-            if isinstance(cmd, list):
-                cmd = " ".join(str(c) for c in cmd)
-            if isinstance(cmd, str):     # "completed" without an exit code says only that the shell returned
-                ok = False if failed else True if code == 0 else None
-                self.col.add(Event("command", fold(cmd, 200), ok, error_line(text) if failed else ""))
-        elif failed:
-            self.col.add(Event("error", fold("%s: %s" % (name, error_line(text) or "failed"), 200)))
-        elif name in EDIT_TOOLS:
-            path = next((args[k] for k in PATH_KEYS if isinstance(args.get(k), str) and args[k]), "")
-            self.col.add(Event("edit", path))
+        pending = cid not in self.results and update.get("status") not in ("completed", "failed")
+        if update.get("status") == "failed" or code not in (None, 0):
+            ok: Optional[bool] = False
+        else:    # "completed" without an exit code says only that the shell returned
+            ok = None if pending or name in SHELL_TOOLS and code is None else True
+        self.col.add(tool_call(name, args, ok, text, pending))
 
 
 def _run(ref: Ref, db, budget: int, want: Optional[dict]) -> Session:
@@ -365,7 +362,7 @@ def _run(ref: Ref, db, budget: int, want: Optional[dict]) -> Session:
         scan.model = row[0] if row and isinstance(row[0], str) else ""
     scan.sig.context_window = known_window(scan.model)
     return Session(ref=ref, signals=scan.sig, events=scan.col.events(), model=scan.model, last_active=scan.last_active,
-                   bytes_scanned=store.bytes, truncated=len(ids) > read and not scan.done, goal=goal)
+                   bytes_scanned=store.bytes, truncated=store.skipped or len(ids) > read and not scan.done, goal=goal)
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

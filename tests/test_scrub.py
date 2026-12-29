@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import time
 import unicodedata
@@ -286,6 +287,56 @@ class Leaks(unittest.TestCase):
         self.assertEqual(out, "see [REDACTED:private_key]")
 
 
+class Escaped(unittest.TestCase):
+    """In JSON text the character before a secret can be the end of an escape: `done\\nghp_...`."""
+
+    ESCAPES = ("\\n", "\\r", "\\t", "\\r\\n", "\\\\n", "\\b", "\\f", "\\u000a", "\\u2028", "\\u001B")
+
+    def test_every_planted_secret_goes_right_after_an_escape(self):
+        for name, text, planted in LEAKS:
+            for start in {m.start() for r in RULES if r.name == name for m in r.pattern.finditer(text) if r.accept is None or r.accept(m)}:
+                if planted in Scrubber()("done\n" + text[start:]):
+                    continue   # this match is not the one that takes it
+                for escape in self.ESCAPES:
+                    with self.subTest(name=name, escape=escape, text=text[start:start + 40]):
+                        out = Scrubber()('[{"text":"done' + escape + text[start:])
+                        self.assertNotIn(planted, out)
+                        self.assertTrue(out.startswith('[{"text":"done' + escape[0]), out)
+                        self.assertEqual(Scrubber()(out), out)
+
+    def test_a_home_path_right_after_an_escape_goes(self):
+        for escape in self.ESCAPES:
+            for path in ("/Users/alice/x", "/home/alice/x", "/mnt/c/Users/alice/x", "C:\\Users\\alice\\x", "/data/alice/x"):
+                with self.subTest(escape=escape, path=path):
+                    out = Scrubber(home="/data/alice")("see" + escape + path)
+                    self.assertNotIn("alice", out)
+                    self.assertTrue(out.startswith("see") and out.endswith("~/x"), out)
+
+    def test_a_key_in_a_query_string_goes_when_its_ampersand_is_escaped(self):
+        self.assertEqual(Scrubber()("https://x.io/a?b=1\\u0026sig=" + OPAQUE), "https://x.io/a?b=1\\u0026sig=[REDACTED:url_secret]")
+
+    def test_ordinary_words_right_after_an_escape_stay(self):
+        for text in CLEAN:
+            for escape in self.ESCAPES:
+                broken = "done" + escape + text.replace(" and ", " and" + escape)
+                with self.subTest(escape=escape, text=text[:50]):
+                    self.assertEqual(Scrubber()(broken), broken)
+
+    def test_a_word_that_only_ends_like_an_escape_does_not_start_one(self):
+        for text in ("done nsk-" + "a1" * 20, "\\zsk-" + "a1" * 20, "\\u12sk-" + "a1" * 20, "desk-" + "a1" * 20):
+            self.assertEqual(Scrubber()(text), text)
+
+    def test_repeats_after_an_escape_take_linear_time(self):
+        def took(text):
+            start = time.process_time()
+            Scrubber()(text)
+            return time.process_time() - start
+        for unit in ("\\n", "\\u000a", "\\ncurl ", "curl\\n", "\\nmysql -x \"", "\\nsecret_", "\\npassword=\"a ", "\\na:b@", "\\npostgres://a:", "/postgres://a:",
+                     "\\nhttps://a:", "\\nC:\\Users\\", "\\n/Users/a", "\\nsk-ant-abcdefgh ", "\\nuser ", "\\neyJabcde.", "\\n303-", "\\nA_", "\\u0026key=a"):
+            with self.subTest(unit=unit):
+                self.assertLess(took(unit * (120_000 // len(unit))), 4)   # about 0.5 s, and 1.3 s for a text full of keys; a rule that starts over at each repeat takes 10 s
+
+
 class Folded(unittest.TestCase):
     def test_key_wrapped_across_lines(self):
         text = "token sk-ant-api03-" + "A" * 20 + "\n  " + "B1" * 10 + "\nnext line of prose"
@@ -314,6 +365,136 @@ class Folded(unittest.TestCase):
     def test_key_cut_by_truncation_is_still_caught(self):
         out = Scrubber()("leaked sk-ant-api03-AAAAAAAA…")
         self.assertNotIn("sk-ant", out)
+
+
+class Terminal(unittest.TestCase):
+    """Commands print colours. The code ends in a letter, so a key right after it does not look like the start of a word."""
+
+    KEY = "ghp_" + "a1B2c3D4" * 5
+    CODES = ("\x1b[31m", "\x1b[0;1;38;5;12m", "\x1b[m\x1b[K", "\x9b1m", "\x1b[2K\x1b[1G", "\x1b[?25l", "\x1b[[A", "\x1b(B", "\x1b7", "\x1bM", "\x1b\x1b[1m",
+             "\x1b]0;a title\x07", "\x1b]8;;https://x.io/a\x1b\\", "\x9d0;t\x9c", "\x1bPq#0\x1b\\", "\x1b[3\u200b1m",
+             "\\x1b[31m", "\\x1B[0m", "\\u001b[1;31m", "\\u001B[m", "\\033[31m", "\\33[0m", "\\e[1m", "\\\\u001b[32m", "\\u{1b}[1m", "\\x1b(B",
+             "\\x1b]0;t\\x07", "\\u001b]8;;https://x.io\\u0007", "\\u001b]8;;https://x.io\\u001b\\\\", "\\x1\x1b[0mb[31m")
+
+    def test_every_planted_secret_goes_right_after_a_code(self):
+        for name, text, planted in LEAKS:
+            for start in {m.start() for r in RULES if r.name == name for m in r.pattern.finditer(text) if r.accept is None or r.accept(m)}:
+                if planted in Scrubber()("done\n" + text[start:]):
+                    continue   # this match is not the one that takes it
+                for code in self.CODES:
+                    with self.subTest(name=name, code=code, text=text[start:start + 40]):
+                        out = Scrubber()("- " + code + text[start:])
+                        self.assertNotIn(planted, out)
+                        self.assertEqual(Scrubber()(out), out)
+
+    def test_a_code_inside_a_key_does_not_split_it(self):
+        for code in self.CODES:
+            for at in (1, 3, 4, 5, 20, len(self.KEY) - 1):
+                with self.subTest(code=code, at=at):
+                    self.assertEqual(Scrubber()("see " + self.KEY[:at] + code + self.KEY[at:] + code + " ok"), "see [REDACTED:github_token] ok")
+
+    def test_a_word_joined_to_a_key_by_a_code_does_not_hide_it(self):
+        jwt = JWT.replace(".", ".\x1b[0m\x1b[1m")
+        for text, secret in (("done%s" + self.KEY, "a1B2"), ("done%sAKIAIOSFODNN7EXAMPLE", "AKIA"), ("done%s/Users/alice/x", "alice"), ("see%sC:\\Users\\alice\\x", "alice"),
+                             ("x%sFAL_KEY=" + OPAQUE, OPAQUE), ("x%sBearer abcDEF1234567890abcDEF", "abcDEF"), ("x%s" + jwt, "eyJ"),
+                             ("x%smysql -u root -pHunter2xyz db", "Hunter2")):
+            for code in self.CODES + ("\x00", "\u200b", "\x07"):
+                with self.subTest(text=text[:20], code=code):
+                    out = Scrubber()(text % code)
+                    self.assertNotIn(secret, out)
+                    self.assertEqual(Scrubber()(out), out)
+
+    def test_a_code_after_a_secret_does_not_join_it_to_the_next_word(self):
+        self.addCleanup(protect, ())
+        protect(["Dana Whitfield"])
+        for secret in ("AKIAIOSFODNN7EXAMPLE", "SK" + "0a1b2c3d" * 4, "key-" + "0a1b2c3d" * 4, self.KEY, "Dana Whitfield", "303-555-0142"):
+            for code in self.CODES + ("\x00", "\u200b"):
+                for text in ("see " + secret + code + "Error 7", "see " + secret + code + "7 left", "x" + code + secret + code + "Error"):
+                    with self.subTest(text=text):
+                        self.assertNotIn(secret, Scrubber()(text))
+                        self.assertNotIn(secret, Scrubber()(fold(text)))
+        self.assertNotIn("a1B2", Scrubber()("done\x1b[1mgh\x1b[0mp_" + self.KEY[4:]))
+
+    def test_any_mix_of_codes_and_keys(self):
+        import random
+        rnd = random.Random(7)
+        codes = self.CODES + ("\u200b", "\x00")
+        bits = codes + ("done", " ", "ok:", "token=", "\n", "- ", "src/app.py", "Error: ", "(", ")", "\\n", "x")
+        for _ in range(3000):
+            key = rnd.choice((self.KEY, "sk-ant-api03-" + "Zx9Qw8" * 6, "AKIAIOSFODNN7EXAMPLE", "npm_" + "a1B2" * 9))
+            split = key
+            for at in sorted(rnd.sample(range(5, len(key)), rnd.randint(0, 2)), reverse=True):
+                split = split[:at] + rnd.choice(codes[:12]) + split[at:]
+            text = "".join(rnd.choice(bits) for _ in range(rnd.randint(0, 4))) + rnd.choice(codes) + split + rnd.choice(codes) + rnd.choice(bits) + rnd.choice(bits)
+            out = Scrubber()(text)
+            self.assertFalse([p for p in (key[8:16], key[-8:]) if p in out], (text, out))
+            self.assertEqual(Scrubber()(out), out, repr(text))
+
+    def test_a_code_cut_short_or_without_its_escape_does_not_hide_a_key(self):
+        for before in ("[31m", "a[0m", "^[[1;32m", "\x1b", "\x1b[", "\x1b[31", "\x1b]", "\x1b]0;", "\x1bP", "x\x1b]0;C:\\dev\x07", "\\x1b", "\\x07", "\\033", "\\x00"):
+            for key in (self.KEY, "AKIAIOSFODNN7EXAMPLE", "npm_" + "a1B2" * 9):
+                with self.subTest(before=before, key=key[:5]):
+                    self.assertNotIn(key[4:], Scrubber()(before + key))
+
+    def test_only_the_code_goes(self):
+        for text, want in (("\x1b[1mPASS\x1b[22m src/\x1b[32mapp.py\x1b[0m:3", "PASS src/app.py:3"), ("\x1b]8;;https://x.io\x07link\x1b]8;;\x07 text", "link text"),
+                           ("printf '\\033[31mred\\033[0m'", "printf 'red'"), ("a\x1b]0;never closed\nnext line", "a0;never closed\nnext line")):
+            with self.subTest(text=text):
+                self.assertEqual(Scrubber()(text), want)
+                self.assertEqual(fold(text), fold(want))
+        for text in ("m[0m-9] and x[1] and C:\\env\\x and \\d+ and [31m] and a\\u0041b", "re.compile(r'\\x1b\\[[0-9;]*m')", "ESC = '\\x1b'", "if c == '\\x1b' or c == 'q':", "C:\\eMail\\x"):
+            self.assertEqual(Scrubber()(text), text)
+
+    def test_hostile_codes_take_linear_time(self):
+        for unit in ("\x1b", "\x1b[", "\x1b[3", "\x1b]", "\x1b]0;a ", "\x9d", "\x9b", "\x1bP\\", "\\", "\\x1b", "\\x1b[", "\\x1b]", "\\x1b]a", "\x1b[0m", "\x1b[0mghp_", "[", "[1", "[0m",
+                     "\\x1\x1b[0mb", "\x07", "\u200b", "a\u200b", "\\e[0m"):
+            start = time.process_time()
+            Scrubber()(unit * (200_000 // len(unit)))
+            with self.subTest(unit=unit):
+                self.assertLess(time.process_time() - start, 6)
+
+
+class EscapedBreaks(unittest.TestCase):
+    """In JSON text a key's own line breaks are written as a backslash and "n"."""
+
+    BREAKS = ("\\n", "\\r\\n", "\\\\n", "\\n  ")
+    LINES = ["MHcCAQEEIBx7Kp29qLmZ0t3Vw8Yb1Nc5Rd6Sf4Tg2Uh9Vj3Wk1Xl", "8Zm0Bq7Cr5Ds3Et1Fu9Gv7Hw5Ix3Jy1Kz9La7Mb5Nc3Od1Pe9Qf7", "Rg5Sh3Ti1Uj9"]
+
+    def test_a_key_wrapped_at_an_escaped_line_break(self):
+        for br in self.BREAKS:
+            with self.subTest(br=br):
+                self.assertEqual(Scrubber()('{"k":"sk-ant-api03-' + "A" * 20 + br + "B1" * 10 + br + 'next line of prose"}'),
+                                 '{"k":"[REDACTED:anthropic_key]' + br + 'next line of prose"}')
+
+    def test_names_after_a_key_and_an_escaped_line_break_stay(self):
+        for after in ("test_login_expiry_2026_12", "DatabaseConnectionError", "integration-tests-run-42", "ghp is next"):
+            text = "[REDACTED:github_token]\\n" + after
+            self.assertEqual(Scrubber()("ghp_" + "a1" * 18 + "\\n" + after), text)
+
+    def test_putty_key(self):
+        for br in self.BREAKS:
+            with self.subTest(br=br):
+                out = Scrubber()("Private-Lines: 2" + br + br.join(self.LINES[:2]) + br + "Private-MAC: 0a")
+                self.assertTrue(out.startswith("Private-Lines: 2" + br + "[REDACTED:private_key]") and out.endswith("Private-MAC: 0a"), out)
+                self.assertFalse([ln for ln in self.LINES[:2] if ln[:12] in out or ln[-12:] in out], out)
+
+    def test_a_key_body_with_only_its_end_line(self):
+        for br in self.BREAKS + ("\n", "\r\n", "\n\n"):
+            with self.subTest(br=br):
+                self.assertEqual(Scrubber()('"see' + br + br.join(self.LINES + ["-----END EC PRIVATE KEY-----"]) + br + 'done"'),
+                                 '"see' + br + "[REDACTED:private_key]" + br + 'done"')
+
+    def test_long_words_without_an_end_line_stay(self):
+        for text in ("\\n".join(self.LINES), "InternationalizationConfiguration\\nAnotherLongIdentifierHere\\n----- END of the list"):
+            self.assertEqual(Scrubber()(text), text)
+
+    def test_long_bodies_take_linear_time(self):
+        line = "x7Kp2ABCDEFGHIJKLMNOP"
+        for unit in (line + "\\n", line + "\n", line + "  ", line + "\\r\\n", line + "\\n\\n", line + "\\nab\\n", "Private-Lines: 1\\n" + line, "a1" * 8 + "\\", "sk-ant-abcdefgh\\n" + line + "\\n"):
+            start = time.process_time()
+            Scrubber()(unit * (200_000 // len(unit)))
+            with self.subTest(unit=unit):
+                self.assertLess(time.process_time() - start, 6)
 
 
 class Homes(unittest.TestCase):
@@ -436,6 +617,7 @@ class Names(unittest.TestCase):
                 ("Dana Whitfield@example.com", "[REDACTED:email]"),
                 ("Dana Whitfield_token=abc12345", "[REDACTED:name]_token=[REDACTED:secret]"),
                 ("printf 'Hi\\nDana Whitfield'", "printf 'Hi\\n[REDACTED:name]'"),
+                ("Hi\\u000aDana Whitfield", "Hi\\u000a[REDACTED:name]"),
                 ("\u7530\u4e2d\u592a\u90ce\u3055\u3093\u306b\u96fb\u8a71", "[REDACTED:name]\u3055\u3093\u306b\u96fb\u8a71"),
                 ("src/dana_whitfield2.py", "src/[REDACTED:name]2.py"),
                 ("[REDACTED:Zorblax]", "[[REDACTED:name]:[REDACTED:name]]"),

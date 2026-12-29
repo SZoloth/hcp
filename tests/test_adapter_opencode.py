@@ -9,6 +9,7 @@ from unittest import mock
 from hcp.adapters import opencode
 from hcp.model import Ref
 from tests.fixtures import opencode as fx
+from tests.fixtures import calls
 
 CWD = "/Users/alice/work/proj"
 OTHER = "/Users/alice/work/other"
@@ -40,7 +41,7 @@ class OpenCodeCase(unittest.TestCase):
         return opencode.load(opencode.by_id(sid), **kw)
 
     def kinds(self, session, kind):
-        return [e for e in session.events if e.kind == kind]
+        return calls(session, kind) if kind in ("command", "edit", "error") else [e for e in session.events if e.kind == kind]
 
     def db(self):
         return sqlite3.connect(str(fx.store_root(self.home) / "opencode.db"))
@@ -291,8 +292,8 @@ class Load(OpenCodeCase):
 
     def test_custom_want(self):
         self.write()
-        s = self.load(want={"edit": 1, "error": 0})
-        self.assertEqual([(e.kind, e.text[:12]) for e in s.events], [("edit", "/Users/alice")])
+        s = self.load(want={"call": 1})
+        self.assertEqual([(e.kind, e.tool, e.text) for e in s.events], [("call", "bash", "git status --short")])
 
     def test_rate_limit_active_then_cleared(self):
         for schema in SCHEMAS:
@@ -303,7 +304,6 @@ class Load(OpenCodeCase):
                 self.assertTrue(s.signals.rate_limited)
                 self.assertEqual(s.signals.rate_limit_note, fx.RATE_LIMIT_MESSAGE)
                 self.assertEqual(s.signals.level(), "rate_limited")
-                self.assertEqual(self.kinds(s, "error")[0].text, "APIError: " + fx.RATE_LIMIT_MESSAGE)
                 self.assertEqual(s.signals.context_tokens, 80_000)
                 self.reply("ses_a", schema)
                 s = self.load()
@@ -329,12 +329,6 @@ class Load(OpenCodeCase):
                     self.reply("ses_a", schema, error={"name": name, "data": data})
                     self.assertEqual(self.load().signals.rate_limited, limited)
 
-    def test_errors_are_events(self):
-        self.write()
-        self.reply("ses_a", "v1", error={"name": "APIError", "data": {"message": "overloaded", "statusCode": 529}})
-        errors = self.kinds(self.load(), "error")
-        self.assertEqual([e.text for e in errors], ["APIError: overloaded"])
-
     def test_message_limit_bounds_the_read(self):
         for schema in SCHEMAS:
             with self.subTest(schema=schema):
@@ -344,8 +338,41 @@ class Load(OpenCodeCase):
                     s = self.load()
                 self.assertTrue(s.truncated)
                 self.assertEqual([e.text[:12] for e in self.kinds(s, "user")], ["Now run the "])
-                self.assertEqual(self.kinds(s, "command"), [])
+                self.assertEqual([e for e in s.events if e.kind == "call"], [])
                 self.assertEqual(s.signals.context_tokens, 80_000)
+
+    def test_the_first_ask_and_the_newest_messages_survive_a_spent_byte_budget(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                self.setUp()
+                self.write(schema=schema, pad_bytes=1_900_000)   # tool results of 200 kB each
+                whole = self.load()
+                with mock.patch.object(opencode.tail, "DEFAULT_BUDGET", 3_400_000):   # the fixture's three system messages take 3.3 MB
+                    s = opencode.load(opencode.by_id("ses_a"), 3_400_000)
+                self.assertTrue(s.goal.startswith("Fix the failing login tests."), s.goal)
+                self.assertEqual(self.kinds(s, "user")[-1].text, "Now run the tests again and show me the result")
+                self.assertTrue(s.truncated)
+                self.assertLess(s.bytes_scanned, whole.bytes_scanned)
+
+    def test_a_message_too_large_to_read_marks_the_session(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                self.setUp()
+                path = self.write(schema=schema)
+                self.assertFalse(self.load().truncated)
+                if schema == "legacy":
+                    part = sorted((fx.store_root(self.home) / "storage" / "part").rglob("*.json"))[0]
+                    part.write_text(json.dumps({"type": "text", "text": "x" * 5000}))
+                else:
+                    con = self.db()
+                    con.execute({"v1": "UPDATE part SET data = ? WHERE id = (SELECT MIN(id) FROM part)",
+                                 "v2": "UPDATE session_message SET data = ? WHERE seq = 0"}[schema], (json.dumps({"type": "text", "text": "x" * 5000}),))
+                    con.commit()
+                    con.close()
+                with mock.patch.object(opencode, "MAX_ROW", 4000):
+                    s = opencode.load(Ref("opencode", "ses_a", str(path), CWD, 0.0))
+                self.assertTrue(s.truncated)
+                self.assertEqual(len(self.kinds(s, "user")), 2)
 
     def test_messages_query_is_limited(self):
         self.write()
@@ -365,12 +392,22 @@ class Load(OpenCodeCase):
         self.assertTrue(s.truncated)
         self.assertLessEqual(len(self.kinds(s, "user")), opencode.MAX_MESSAGES)
 
-    def test_oversized_rows_are_skipped(self):
-        self.write(pad_bytes=3_000_000)
-        s = self.load()
-        self.assertEqual(len(self.kinds(s, "user")), 3)
-        self.assertEqual(len(self.kinds(s, "command")), 3)
-        self.assertLess(s.bytes_scanned, 100_000)
+    def test_a_large_tool_result_is_skipped_and_a_large_text_part_is_read(self):
+        for schema in ("v1", "v2"):
+            with self.subTest(schema=schema):
+                self.setUp()
+                self.write(schema=schema)
+                con = self.db()
+                part = {"v1": "part", "v2": "session_part"}[schema]
+                rows = con.execute("SELECT rowid, data FROM %s" % part).fetchall()
+                (tool, _), (text, _) = ([(i, d) for i, d in rows if want in d][-1] for want in ('"bash"', "All tests pass now."))
+                con.execute("UPDATE %s SET data = json_set(data, '$.pad', ?) WHERE rowid = ?" % part, ("x" * 3_000_000, tool))
+                con.execute("UPDATE %s SET data = json_set(data, '$.pad', ?) WHERE rowid = ?" % part, ("x" * 2_000_000, text))
+                con.commit()
+                con.close()
+                s = self.load()
+                self.assertEqual(self.kinds(s, "assistant")[-1].text, "All tests pass now.")
+                self.assertTrue(2_000_000 < s.bytes_scanned < 2_100_000, s.bytes_scanned)
 
     def test_padding_under_the_cap_still_loads(self):
         self.write(pad_bytes=400_000)
@@ -477,6 +514,14 @@ class SchemaV2Shapes(OpenCodeCase):
         cmds = self.kinds(self.load(), "command")
         self.assertEqual([(c.text, c.ok, c.detail) for c in cmds[-2:]], [
             ("make all", False, "make: *** [all] Error 2"), ("git status", True, "")])
+
+    def test_a_job_left_in_the_background_has_only_started(self):
+        self.write(schema="v2")
+        said = [{"type": "text", "text": "Shell moved to the background"}]
+        flagged, moved, ended = (self.shell("s%d" % n, "job %d" % n, "completed", said, code) for n, code in ((1, None), (2, None), (3, 0)))
+        flagged["state"]["input"]["background"] = moved["state"]["metadata"]["background"] = ended["state"]["metadata"]["background"] = True
+        self.add_reply(None, [flagged, moved, ended])
+        self.assertEqual([(e.text, e.ok, e.started) for e in self.load().events if e.kind == "call"][-3:], [("job 1", None, True), ("job 2", None, True), ("job 3", True, False)])
 
     def test_a_boolean_exit_is_not_a_failure_code(self):
         self.write(schema="v2")

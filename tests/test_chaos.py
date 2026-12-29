@@ -134,7 +134,7 @@ class Chaos(unittest.TestCase):
                 self.assertClean(r.stderr, args)
             self.assertLess(time.monotonic() - start, 2 * DEADLINE_S)
             cp = json.loads(run_cli(["checkpoint", "claude_code"], env=env, cwd=box["repo"]).stdout)
-            self.assertTrue(cp["recent_intents"])
+            self.assertTrue(cp["messages"])
 
     def test_unreadable_store_entries_do_not_crash(self):
         with tempfile.TemporaryDirectory() as d:
@@ -167,7 +167,7 @@ class CrossHarness(unittest.TestCase):
             doc = json.loads(stdout)
             cp = doc["checkpoint"]
             self.assertEqual(validate.errors(cp), [])
-            self.assertLessEqual(tokens.count_json(cp), 450)
+            self.assertLessEqual(tokens.count_json(cp), 500)
             self.assertEqual(doc["argv"][0], "codex")
             self.assertNotIn("resume_argv", doc)
             self.assertEqual(cp["source_harness"], "claude_code")

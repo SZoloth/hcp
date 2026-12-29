@@ -39,7 +39,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, problem, real_int, user_text
+from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, iso_ms, known_window, problem, real_int, tool_call, user_text
 from hcp.model import (Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home,
                        safe_id)
 
@@ -66,11 +66,6 @@ SKIP_PARENT = ("subagentInfo", "parentComposerId")
 # Tools, matched on the lowercased `toolFormerData.name`.
 SHELL_TOOLS = ("run_terminal_cmd_v2", "run_terminal_command_v2", "run_terminal_cmd", "run_terminal_command",
                "bash", "shell")
-EDIT_TOOLS = ("edit_file", "edit_file_v2", "search_replace", "write", "write_file", "create_file",
-              "apply_patch", "multi_edit", "multiedit", "reapply")
-ARG_PATH_KEYS = ("target_file", "file_path", "path", "relative_workspace_path", "filePath", "relativeWorkspacePath",
-                 "targetFile")
-ARG_COMMAND_KEYS = ("command", "cmd")
 ARG_PATCH_KEYS = ("patch", "input", "diff")
 EXIT_KEYS = ("exitCode", "exit_code", "exitCodeV2")
 DETAIL_KEYS = ("error", "stderr", "output", "message")
@@ -85,7 +80,8 @@ DEFAULT_WINDOW = 200_000
 
 # Bounds.
 TIMEOUT = 1.0
-MAX_ROW = tail.MAX_LINE                 # one bubble or index row
+MAX_ROW = tail.MAX_LINE                 # one bubble: a pasted image can stand in it
+MAX_SCAN_ROW = 1 << 20                  # one `composerData` row of the fallback scan
 MAX_INDEX_ROW = 8 << 20                 # a `composerData` row lists every bubble header: ~100 bytes each
 MAX_META = 1 << 16                      # workspace.json
 MAX_WORKSPACES = 2000
@@ -95,6 +91,7 @@ MAX_CHUNKS = 64                         # composerConvHeaders rows read per chat
 MAX_BUBBLES = 1000
 SIGNAL_BUBBLES = 40
 HEAD_BUBBLES = 10                       # oldest bubbles read for the chat's first ask
+HEAD_BUDGET = MAX_ROW                   # bytes of them
 BATCH = 8
 HEADER_BATCH = 4
 
@@ -289,16 +286,13 @@ def _result(tool: dict) -> dict:
     return v if isinstance(v, dict) else _obj(v)
 
 
-def _edit_paths(args: dict) -> List[str]:
-    for key in ARG_PATH_KEYS:
-        if isinstance(args.get(key), str) and args[key]:
-            return [args[key]]
+def _patched(args: dict) -> str:
+    """The files a patch changes, "" when the arguments hold no patch."""
     for key in ARG_PATCH_KEYS:
-        if isinstance(args.get(key), str):
-            found = _PATCH_FILE.findall(args[key])
-            if found:
-                return [p.strip() for p in found[:5]]
-    return []
+        found = _PATCH_FILE.findall(args[key]) if isinstance(args.get(key), str) else []
+        if found:
+            return ", ".join(p.strip() for p in found)
+    return ""
 
 
 def _window(model: str) -> int:
@@ -319,6 +313,9 @@ class _Db:
         self.conn = sqlite3.connect("file:%s?mode=ro" % quote(path), uri=True, timeout=TIMEOUT)
         self.conn.text_factory = lambda b: b.decode("utf-8", errors="replace")
         self.bytes = 0
+        self.budget = tail.DEFAULT_BUDGET   # only `bubbles` stops on it: index rows are few, and a chat left out would go unsaid
+        self.unread: Optional[str] = None   # the first bubble that `bubbles` had no budget left for
+        self.skipped = False                # a bubble was too large to read
 
     def close(self) -> None:
         self.conn.close()
@@ -379,10 +376,20 @@ class _Db:
         return {k[len(COMPOSER_KEY):]: v for k, v in rows.items()}
 
     def bubbles(self, sid: str, ids: List[str]) -> Dict[str, dict]:
-        if not ids:
-            return {}
-        prefix = BUBBLE_KEY % (sid, "")
-        return {k[len(prefix):]: v for k, v in self.kv([prefix + i for i in ids], MAX_ROW).items()}
+        """The bubbles of `ids`, read one at a time in that order. Once the budget is spent, `unread` names the first one left."""
+        out: Dict[str, dict] = {}
+        self.unread = None
+        for n, i in enumerate(ids):
+            if n and self.bytes >= self.budget:
+                self.unread = i
+                break
+            key = BUBBLE_KEY % (sid, i)
+            row = self.kv([key], MAX_ROW).get(key)
+            if row:
+                out[i] = row
+            elif self.conn.execute("SELECT 1 FROM %s WHERE key = ? AND length(value) > ? LIMIT 1" % KV_TABLE, (key, MAX_ROW)).fetchone():
+                self.skipped = True
+        return out
 
 
 def _cwd_variants(cwd: Optional[str]) -> Optional[List[str]]:
@@ -524,7 +531,7 @@ def _ref(db: _Db, sid: str, composer: dict, cand: Optional[Candidate], path: str
 def _scan_unindexed(gdb: _Db, seen: set, path: str, fallback: float) -> List[Ref]:
     """Chats no workspace lists (no folder open), by a capped range scan of the composerData rows."""
     out = []
-    for key, raw in gdb.key_range(COMPOSER_KEY, MAX_ROW, MAX_SCAN):
+    for key, raw in gdb.key_range(COMPOSER_KEY, MAX_SCAN_ROW, MAX_SCAN):
         sid = key[len(COMPOSER_KEY):]
         composer = _obj(raw)
         if sid in seen or not safe_id(sid) or not composer:
@@ -623,7 +630,6 @@ class _Scan:
             self.col.add(assistant_event(_text(b)))
 
     def _error(self, message: str, probe: str) -> None:
-        self.col.add(Event("error", fold(message, 200)))
         if not self.replied and not self.limited and RATE_LIMIT.search(probe):
             self.limited, self.note = True, fold(message, 160)
 
@@ -631,32 +637,10 @@ class _Scan:
         name = str(tool.get("name") or "").lower()
         status = str(tool.get("status") or "").lower()
         args, res = _args(tool), _result(tool)
-        if name in SHELL_TOOLS:
-            cmd = next((args[k] for k in ARG_COMMAND_KEYS if isinstance(args.get(k), str)), None)
-            if cmd is None:
-                return
-            code = next((c for c in map(real_int, (res.get(k) for k in EXIT_KEYS)) if c is not None), None)
-            if status in NOT_APPLIED or (code is not None and code != 0):
-                ok: Optional[bool] = False
-            else:
-                ok = True if status in DONE or code == 0 else None
-            detail = _detail(tool, res) if ok is False and self.col.wants("command") else ""
-            self.col.add(Event("command", fold(cmd, 200), ok, detail))
-        elif status in FAILED:
-            detail = _detail(tool, res) if self.col.wants("error") else ""
-            self.col.add(Event("error", fold("%s: %s" % (name, detail) if detail else name, 200)))
-        elif name in EDIT_TOOLS and status not in NOT_APPLIED:
-            for p in reversed(_edit_paths(args)):     # newest first, like the scan
-                self.col.add(Event("edit", p))
-
-
-def _detail(tool: dict, res: dict) -> str:
-    """The most informative line of a failed tool's own error or output, "" when it has none."""
-    for source in (tool.get("error"), *(res.get(k) for k in DETAIL_KEYS)):
-        detail = error_line(source) if isinstance(source, str) else ""
-        if detail:
-            return detail
-    return ""
+        code = next((c for c in map(real_int, (res.get(k) for k in EXIT_KEYS)) if c is not None), None) if name in SHELL_TOOLS else None
+        ok = False if status in NOT_APPLIED or code else True if status in DONE or code == 0 else None
+        output = next((s for s in (tool.get("error"), *(res.get(k) for k in DETAIL_KEYS)) if isinstance(s, str) and s.strip()), "")
+        self.col.add(tool_call(name, args, ok, output or (status if ok is False else ""), pending=ok is None, what=_patched(args)))
 
 
 def _chat_context(composer: dict) -> Optional[int]:
@@ -674,7 +658,9 @@ def _chat_context(composer: dict) -> Optional[int]:
 
 def _goal(db: _Db, sid: str, order: List[str], inline: Dict[str, dict]) -> str:
     """The first human ask of a chat, from its oldest bubbles. It is nearly always the first bubble, so
-    the reads start at one row and grow, and stop at HEAD_BUBBLES."""
+    the reads start at one row and grow, and stop at HEAD_BUBBLES. They have a budget of their own, because the scan
+    of the newest bubbles can have spent the first one."""
+    db.budget = db.bytes + HEAD_BUDGET
     stop, i, size = min(len(order), HEAD_BUBBLES), 0, 1
     while i < stop:
         chunk = order[i:min(i + size, stop)]
@@ -682,6 +668,8 @@ def _goal(db: _Db, sid: str, order: List[str], inline: Dict[str, dict]) -> str:
         size *= 2
         rows = _fetch(db, sid, chunk, inline)
         for bid in chunk:
+            if bid == db.unread:   # a later ask is not the first one
+                return ""
             b = rows.get(bid) or inline.get(bid)
             if not isinstance(b, dict) or b.get("type") != USER:
                 continue
@@ -698,6 +686,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
     scan = _Scan(want, composer)
     turns = _turns(db, ref.session_id, composer)
     order, inline = turns.order, turns.inline
+    db.budget = budget
     limit = MAX_BUBBLES if scan.col.want else SIGNAL_BUBBLES
     newest = order[::-1]
     broke = spent = False
@@ -708,6 +697,9 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
         size = min(size * 2, BATCH)
         rows = _fetch(db, ref.session_id, chunk, inline)
         for bid in chunk:
+            if bid == db.unread:   # nothing older either: the messages must have no gap
+                spent = True
+                break
             b = rows.get(bid) or inline.get(bid)
             if b is None:
                 continue
@@ -718,7 +710,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
             if scan.done:
                 broke = True
                 break
-        if broke:
+        if broke or spent:
             break
         if db.bytes >= budget:
             spent = True
@@ -738,7 +730,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
         model=model,
         last_active=scan.last_active or iso_ms(_updated_ms(composer)),
         bytes_scanned=db.bytes,
-        truncated=not broke and (spent or len(newest) > limit or turns.skipped),
+        truncated=db.skipped or not broke and (spent or len(newest) > limit or turns.skipped),
         goal=goal,
     )
 

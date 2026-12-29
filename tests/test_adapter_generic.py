@@ -53,13 +53,13 @@ class LoadFile(GenericCase):
         self.assertAlmostEqual(s.ref.mtime, os.stat(path).st_mtime, places=3)
         self.assertEqual([(e.kind, e.text, e.ok, e.detail) for e in s.events], [
             ("user", "Fix the build", None, ""),
-            ("assistant", "Running make.", None, "Running \nmake."),
-            ("command", "make", False, "make: *** [all] Error 2"),
+            ("assistant", "Running make.", None, ""),
             ("assistant", "Patched it.", None, ""),
-            ("command", "make test", True, ""),
-            ("command", "make lint", None, ""),
             ("user", "thanks a lot", None, ""),
         ])
+        self.assertEqual([(e.tool, e.text, e.ok, e.detail, e.pending) for e in generic.load_file(path, want={"call": 9}).events], [
+            ("command", "make", False, "\n make: *** [all] Error 2\nmore", False), ("command", "make test", True, "", False),
+            ("command", "make lint", None, "", True)])
         self.assertFalse(s.truncated)
         self.assertIsNone(s.signals.context_tokens)
         self.assertFalse(s.signals.rate_limited)
@@ -77,7 +77,7 @@ class LoadFile(GenericCase):
         self.assertFalse(s.truncated)
 
     def test_budget_marks_truncated(self):
-        rows = [{"role": "user", "content": "ask %d %s" % (i, "x" * 200)} for i in range(2000)]
+        rows = [{"role": "tool", "content": "output %d %s" % (i, "x" * 200)} for i in range(2000)] + [{"role": "user", "content": "ask"}]
         path = self.file(jl(*rows))
         s = generic.load_file(path, 100_000, None)
         self.assertTrue(s.truncated)
@@ -121,7 +121,8 @@ class Helpers(unittest.TestCase):
                       "[Request interrupted by user]", "# AGENTS.md instructions for /x", "", "  \n "):
             self.assertEqual(_common.user_text(noisy), "")
         self.assertEqual(_common.user_text("  fix   it\nnow "), "fix it now")
-        self.assertEqual(len(_common.user_text("y" * 1000)), 280)
+        self.assertEqual(_common.user_text("fix it\n<system-reminder>\nnoise\n</system-reminder>"), "fix it")
+        self.assertEqual(len(_common.user_text("y" * 1000)), 1000)
 
     def test_iso_ms(self):
         self.assertEqual(_common.iso_ms(1_767_600_000_000), "2026-01-05T08:00:00Z")

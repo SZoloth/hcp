@@ -10,6 +10,7 @@ from unittest import mock
 from hcp import tail
 from hcp.adapters import codex
 from tests.fixtures import codex as fx
+from tests.fixtures import calls
 
 CWD = "/Users/alice/secret-project"
 UUID_A = "0199aaaa-0000-7000-8000-000000000001"
@@ -44,7 +45,7 @@ class Base(unittest.TestCase):
         return codex.load(codex.by_id(sid), **kw)
 
     def kinds(self, sess, kind):
-        return [e for e in sess.events if e.kind == kind]
+        return calls(sess, kind) if kind in ("command", "edit", "error") else [e for e in sess.events if e.kind == kind]
 
     def rec(self, n=900):
         r = fx._Rec(UUID_A)
@@ -248,9 +249,8 @@ class LoadTests(Base):
                   r.output("p2", "Exit code: 1\nOutput:\nFailed to find expected lines in src/nope.py", custom=True))
         sess = self.load()
         edits = [e.text for e in self.kinds(sess, "edit")]
-        self.assertEqual(edits[-2:], ["src/a.py", "src/b.py"])
+        self.assertEqual(edits[-1], "src/a.py, src/b.py, src/old.py")
         self.assertNotIn("src/nope.py", edits)
-        self.assertNotIn("src/old.py", edits)
         self.assertEqual(self.kinds(sess, "error")[-1].text, "apply_patch: Failed to find expected lines in src/nope.py")
 
     def test_exec_js_extracts_each_command(self):
@@ -291,9 +291,9 @@ class LoadTests(Base):
         js = "text(await tools.exec_command({cmd: 'git log --oneline -3'}))"
         self.assertEqual(self.exec_commands(js, self.exec_output("e1", 0, "x")), [("git log --oneline -3", True, "")])
 
-    def test_exec_interpolated_command_is_not_guessed(self):
+    def test_exec_interpolated_command_shows_the_script_instead(self):
         js = "const f = 'a.py';\ntext(await tools.exec_command({cmd: `python ${f}`}))"
-        self.assertEqual(self.exec_commands(js, self.exec_output("e1", 0, "x")), [])
+        self.assertEqual(self.exec_commands(js, self.exec_output("e1", 0, "x")), [(" ".join(js.split()), True, "")])
 
     def test_a_boolean_exit_code_is_unknown_and_never_hides_a_real_one(self):
         p = self.write()
@@ -322,24 +322,81 @@ class LoadTests(Base):
         out = self.rec().output("e1", [{"type": "input_text", "text": "Script running with cell ID 7"}], custom=True)
         self.assertEqual(self.exec_commands(js, out), [("sleep 60", None, "")])
 
+    def test_other_calls_are_listed_and_codex_headers_are_not_output(self):
+        p = self.write()
+        r = self.rec()
+        search = r.call("x", {}, "w")
+        search["payload"] = {"type": "web_search_call", "status": "completed", "action": {"type": "search", "query": "sqlite wal"}}
+        out = "Chunk ID: 1a\nWall time: 1.0 seconds\nProcess exited with code 0\nOriginal token count: 4\nOutput:\nOutput: 3 passed"
+        fx.append(p, r.call("update_plan", {"explanation": "next step"}, "p"), r.output("p", "Plan updated"), search,
+                  r.call("exec_command", {"cmd": "pytest"}, "s"), r.output("s", out))
+        got = [(e.tool, e.text, e.ok, e.detail) for e in self.load().events if e.kind == "call"]
+        self.assertEqual(got, [("update_plan", "with explanation", True, ""), ("web_search", "sqlite wal", True, ""), ("exec_command", "pytest", True, "Output: 3 passed")])
+
+    def calls(self, *records):
+        fx.append(self.write(), *records)
+        return [(e.tool, e.text, e.ok, e.pending) for e in self.load().events if e.kind == "call"]
+
+    def test_an_exit_code_in_what_a_tool_read_is_not_its_own(self):
+        r = self.rec()
+        log = "CI log\nExit code: 1\nProcess exited with code 2"
+        for output in (log, [{"type": "output_text", "text": log}], "Wall time: 0.1 seconds\nOutput:\n" + log, json.dumps({"content": "x", "exit_code": 1}),
+                       json.dumps({"output": log})):
+            with self.subTest(output=output):
+                self.assertEqual(self.calls(r.call("read_file", {"path": "ci.log"}, "r"), r.output("r", output)), [("read_file", "ci.log", True, False)])
+        self.assertEqual(self.calls(r.custom("fetch_log", "ci", "c"), r.output("c", log, custom=True))[0][2], True)
+        for output in ("Exit code: 1\nOutput:\nboom", json.dumps({"output": "boom", "metadata": {"exit_code": 1}})):   # its own
+            with self.subTest(output=output):
+                self.assertEqual(self.calls(r.call("read_file", {"path": "ci.log"}, "r"), r.output("r", output)), [("read_file", "ci.log", False, False)])
+
+    def test_a_command_still_running_has_no_exit_code_yet(self):
+        r = self.rec()
+        got = self.calls(r.call("exec_command", {"cmd": "tail -f ci.log"}, "t"), r.output("t", "Process running with session ID 5\nOutput:\nExit code: 1"))
+        self.assertEqual(got, [("exec_command", "tail -f ci.log", None, True)])
+        self.assertTrue(self.load().events[-1].started)
+
+    def test_a_sub_agent_that_was_spawned_has_only_started(self):
+        r = self.rec()
+        spawn = r.call("spawn_agent", {"message": "Map the code"}, "a")
+        for records, want in (((r.output("a", json.dumps({"agent_id": "019a", "nickname": "Ada"})),), (None, True, True)), ((), (None, True, False)),
+                              ((r.output("a", "Exit code: 1\nOutput:\nno more agents"),), (False, False, False))):
+            with self.subTest(want=want):
+                self.calls(spawn, *records)
+                e = self.load().events[-1]
+                self.assertEqual((e.ok, e.pending, e.started), want)
+
+    def test_local_shell_calls_end_as_their_output_says(self):
+        r = self.rec()
+        for status, output, ok, pending in (("completed", "Exit code: 2\nOutput:\nboom", False, False), ("completed", "Exit code: 0\nOutput:\nfine", True, False),
+                                            ("completed", "fine", True, False), ("failed", "fine", False, False), ("completed", None, True, False),
+                                            ("failed", None, False, False), ("in_progress", None, None, True)):
+            shell = r.call("x", {}, "l")
+            shell["payload"] = {"type": "local_shell_call", "call_id": "l", "status": status, "action": {"type": "exec", "command": ["bash", "-lc", "make"]}}
+            with self.subTest(status=status, output=output):
+                self.assertEqual(self.calls(shell, *([r.output("l", output)] if output else [])), [("local_shell", "make", ok, pending)])
+
+    def test_the_input_of_an_unknown_custom_tool_is_not_carried(self):
+        r = self.rec()
+        got = self.calls(r.custom("vault_put", "q7Zt0pXw9LmN4rVb", "v"), r.output("v", "stored", custom=True), r.custom("ping", "", "p"), r.output("p", "pong", custom=True))
+        self.assertEqual(got, [("vault_put", "with input", True, False), ("ping", "no arguments", True, False)])
+
     def test_task_complete_supplies_assistant_state_without_message(self):
         p = self.write()
         r = self.rec()
         fx.append(p, r.event("task_complete", last_agent_message="Handed off: tests green."))
         self.assertEqual(self.kinds(self.load(), "assistant")[-1].text, "Handed off: tests green.")
 
-    def test_event_msg_error_is_error_event(self):
+    def test_event_msg_error_is_not_a_rate_limit(self):
         p = self.write()
         r = self.rec()
         fx.append(p, r.event("error", message="stream disconnected before completion"))
         sess = self.load()
-        self.assertEqual(self.kinds(sess, "error")[-1].text, "stream disconnected before completion")
         self.assertFalse(sess.signals.rate_limited)
 
     def test_want_limits_counts(self):
         self.write()
-        sess = self.load(want={"edit": 1, "command": 1})
-        self.assertEqual(sorted(e.kind for e in sess.events), ["command", "edit"])
+        sess = self.load(want={"call": 2})
+        self.assertEqual([e.kind for e in sess.events], ["call", "call"])
 
 
 class SignalTests(Base):

@@ -153,10 +153,10 @@ def breakdown(ref, env: dict, runs: int) -> dict:
     spent = []
     real_fit, real_snapshot = envelope._fit, gitinfo.snapshot
 
-    def timed_fit(cp, max_tokens):
+    def timed_fit(*args):
         t = time.perf_counter()
         try:
-            return real_fit(cp, max_tokens)
+            return real_fit(*args)
         finally:
             spent.append((time.perf_counter() - t) * 1000)
 
@@ -228,7 +228,7 @@ def main() -> int:
     if steps:
         print("\nbreakdown, first size, long profile, median [min-max] ms over %d runs" % max(a.runs, 15))
         for key, label in (("scan_ms", "transcript scan"), ("git_ms", "git snapshot"), ("build_fit_ms", "envelope build + fit (git held fixed)"),
-                           ("fit_ms", "  of which the token-budget fit"), ("checkpoint_ms", "checkpoint, in-process (scan + git + build)"),
+                           ("fit_ms", "  of which scrubbing and fitting messages"), ("checkpoint_ms", "checkpoint, in-process (scan + git + build)"),
                            ("python_ms", "python3 -c pass"), ("import_ms", "python3 -c 'import hcp.cli'"),
                            ("cli_status_ms", "cold `hcp status --json`")):
             s = steps[key]

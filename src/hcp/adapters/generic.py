@@ -10,8 +10,8 @@ import os
 from typing import Optional
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, error_line, head_goal, text_of, user_text
-from hcp.model import Collector, Event, Ref, Session, assistant_event, fold
+from hcp.adapters._common import HOSTILE, head_goal, text_of, tool_call, user_text
+from hcp.model import Collector, Event, Ref, Session, assistant_event
 
 NAME = "generic"
 LABEL = "Generic transcript"
@@ -25,8 +25,7 @@ def _command(rec: dict, col: Collector) -> None:
     ok = None
     if isinstance(code, int) and not isinstance(code, bool):
         ok = code == 0
-    detail = error_line(rec.get("stderr")) if ok is False else ""
-    col.add(Event("command", fold(cmd, 200), ok, detail))
+    col.add(tool_call("command", {"command": cmd}, ok, rec.get("stderr"), pending=ok is None))
 
 
 def load_file(path: str, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:
@@ -67,7 +66,7 @@ def load_file(path: str, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict]
         events=col.events(),
         last_active=last_active,
         bytes_scanned=stats.bytes_read,
-        truncated=not broke and not stats.exhausted,
+        truncated=stats.unread(broke),
         goal=head_goal(path, _head_user) if col.want.get("user") else "",
     )
 

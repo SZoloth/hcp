@@ -54,8 +54,10 @@ class Prompt(unittest.TestCase):
         self.assertEqual(text.split("\n", 1)[0].count("app"), 0)   # a repo or branch name is text from outside: only in the record
         self.assertIn("# Handoff", text)
         self.assertIn("Verify git state first", text)
-        self.assertIn("Do not repeat the failed commands", text)
-        self.assertLessEqual(tokens.count(text), 600)
+        self.assertIn("copy of the end of the conversation", text)
+        self.assertIn("stop in the middle of a task", text)
+        self.assertNotIn("Do not repeat the failed commands", text)   # it lists none
+        self.assertLessEqual(tokens.count(text), 690)
         self.assertFalse(text.lstrip().startswith("-"))
         for secret in SECRETS:
             self.assertNotIn(secret, text)
@@ -66,6 +68,29 @@ class Prompt(unittest.TestCase):
         text = handoff.prompt(cp)
         self.assertIn("# Handoff", text)
         self.assertIn("Verify git state first", text)
+        self.assertNotIn("conversation", text)
+
+    def test_the_prompt_says_what_the_list_of_calls_is_only_when_there_is_one(self):
+        cp = dict(envelope.build(None, tempfile.gettempdir()), messages=["user: Fix it"])
+        self.assertNotIn(handoff.AFTER, handoff.prompt(cp))
+        cp["after_last_message"] = ["bash: make -> failed: boom"]
+        text = handoff.prompt(cp)
+        self.assertIn(handoff.CONVERSATION + " " + handoff.AFTER + "\n", text)
+        self.assertIn("## Done after that last message\n- bash: make -> failed: boom\n", text)
+
+    def test_an_older_checkpoint_still_warns_about_its_blockers(self):
+        cp = dict(envelope.build(None, tempfile.gettempdir()), open_blockers=["make failed: boom"])
+        text = handoff.prompt(cp, exported=True)
+        self.assertTrue(text.endswith(" Do not repeat the blockers listed above."), text)
+        self.assertNotIn("copy of the end", text)
+
+    def test_the_prompt_names_only_what_the_record_lists(self):
+        failed = [{"cmd": "make", "ok": False, "error": "boom"}]
+        for extra, end in ((dict(recent_commands_or_errors=failed), "Do not repeat the failed commands listed above."),
+                           (dict(recent_commands_or_errors=failed, open_blockers=["b"]), "Do not repeat the failed commands or blockers listed above."),
+                           (dict(recent_commands_or_errors=[{"cmd": "make", "ok": True}]), "before you edit.")):
+            text = handoff.prompt(dict(envelope.build(None, tempfile.gettempdir()), **extra), exported=True)
+            self.assertTrue(text.endswith(end), text)
 
 
 class Cli(unittest.TestCase):
@@ -109,7 +134,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(doc["target"], "codex")
         self.assertEqual(doc["argv"][0], "codex")
         self.assertEqual(validate.errors(doc["checkpoint"]), [])
-        self.assertLessEqual(tokens.count_json(doc["checkpoint"]), 450)
+        self.assertLessEqual(tokens.count_json(doc["checkpoint"]), 500)
 
     def test_json_same_target_adds_resume_argv(self):
         for target, sid in self.box["ids"].items():

@@ -7,10 +7,10 @@ import re
 import stat
 import sys
 from datetime import datetime, timezone
-from typing import Callable, Iterable, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
-from hcp import relay, tail
-from hcp.model import env_path, fold, home
+from hcp import tail
+from hcp.model import TURN, Event, env_path, fold, home
 
 # What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
 HOSTILE = (TypeError, AttributeError, ValueError, KeyError, RecursionError)
@@ -164,23 +164,38 @@ def text_of(content: object) -> str:
     return "\n".join(t for t in out if t)
 
 
+def _drop_reminders(text: str) -> str:
+    """`text` without its <system-reminder> blocks. One that is never closed stays, and ends the search."""
+    out, at = [], 0
+    while True:
+        start = text.find("<system-reminder>", at)
+        end = text.find("</system-reminder>", start) if start >= 0 else -1
+        if end < 0:
+            return "".join(out) + text[at:]
+        out.append(text[at:start])
+        at = end + len("</system-reminder>")
+
+
 def user_text(text: str) -> str:
-    """What the human typed, folded to 280 characters; "" when `text` is empty or harness-injected. An earlier
-    handoff from hcp becomes the mark that `relay.unfold` reads."""
-    t = (text or "").strip()
-    if not t or t.startswith(USER_NOISE) and not t.startswith("<hcp-record-"):
+    """What the human typed, on one line; "" when `text` is empty or harness-injected. A handoff that hcp wrote gives the
+    messages of its record instead, each after TURN, and then what the human typed around it."""
+    t = _drop_reminders(text or "").strip()
+    if not t or t.startswith(USER_NOISE) and not t.startswith("<hcp-record-"):   # someone can copy a prompt from its tag on
         return ""
-    mark = relay.take(t) if "# Handoff: " in t else None
-    if mark is not None:
-        return mark
-    if t.startswith(USER_NOISE):
-        return ""
-    return fold(t, 280)
-
-
-def join_asks(texts: Iterable[str]) -> str:
-    """The user's words in the parts of one message. The mark of a handoff goes first, where the cut cannot reach it."""
-    return fold(" ".join(sorted((t for t in texts if t), key=lambda t: relay.MARK.match(t) is None)), 280)
+    if "<hcp-record-" not in t and "# Handoff: " not in t:
+        return fold(t)
+    from hcp import handoff   # it imports the adapters
+    parts = []   # type: List[str]
+    for _ in range(handoff.MAX_TRIES):   # a turn can hold more than one
+        record = handoff.unwrap(t)
+        if record is None:
+            break
+        before, messages, t = record
+        parts += (["user: " + before] if parts and before else [] if parts else [before]) + messages
+    if not parts:
+        return fold(t)
+    parts.append("user: " + fold(t))   # last, because it also holds what a caller joins on
+    return TURN.join(parts) if any(p not in ("", "user: ") for p in parts) else ""
 
 
 # The line that names a failure, strongest first: a tool's own error or failure marker, then any line
@@ -191,7 +206,7 @@ _ERROR_WORD = re.compile(r"\b(?:error|errors|fail(?:ed|ure|s)?|fatal|panic|excep
                          r"unable|refused|timed out|timeout|killed|invalid|missing|unauthori[sz]ed|forbidden|"
                          r"expected|assert(?:ion)?|undefined|conflict|abort(?:ed)?)\b", re.I)
 # Stack frames and test tallies sit next to the reason and never are it.
-_NOISE_LINE = re.compile(r"^(?:Traceback \(most recent.*|File \".+\", line \d+.*|at \S.*[:(]\S*\d+\)?|(?:\[\w+\]\s*)?Tests? run:.*|Exit code:? -?\d+|Wall time|Process exited|[.sxFEs%\[\]0-9 ]+|[=_\-*#~ ]{3,}.*[=_\-*#~ ]{3,}|"
+_NOISE_LINE = re.compile(r"^(?:Traceback \(most recent.*|File \".+\", line \d+.*|at \S.*[:(]\S*\d+\)?|(?:\[\w+\]\s*)?Tests? run:.*|Exit code:? -?\d+|Wall time|Process exited|[.sxFEs%\[\]0-9 ]+|Output:|Error: \(none\)|[=_\-*#~ ]{3,}.*[=_\-*#~ ]{3,}|"
                          r"[=_\-*#~]{3,})$", re.I)
 # "ERROR: command exited with code 1" says that it failed, which `ok` says already. Used only when nothing else is left.
 _ONLY_EXIT = re.compile(r"^(?:.*\b(?:exit(?:ed)?(?: with)?|failed with|returned)(?: an?)?(?: non-zero)?(?: exit)?(?: code| status)?:? -?\d+\W*|"
@@ -221,7 +236,8 @@ def error_line(text: object, limit: int = 160) -> str:
     """
     s = str(text or "")
     if len(s) > 2 * ERROR_SCAN:
-        s = s[:ERROR_SCAN] + "\n" + s[-ERROR_SCAN:]
+        head, end = s[:ERROR_SCAN], s[-ERROR_SCAN:]   # without the word that each cut may have halved: it can be a redaction marker
+        s = head[:max(head.rfind(" "), head.rfind("\n")) + 1] + "\n" + re.sub(r"\A\S+", "", end)
     raw = [ln.rstrip() for ln in s.splitlines()]
     kept = [(i, ln) for i, ln in ((i, _LOG_PREFIX.sub("", ln.strip())) for i, ln in enumerate(raw)) if ln and not _NOISE_LINE.match(ln)]
     kept = [(i, ln) for i, ln in kept if not _ONLY_EXIT.match(ln)] or kept
@@ -250,11 +266,32 @@ def _with_context(raw: List[str], kept: List[Tuple[int, str]], n: int) -> str:
     return line
 
 
-def first_line(text: object, limit: int = 160) -> str:
-    for line in str(text or "").splitlines():
-        if line.strip():
-            return fold(line, limit)
-    return ""
+# What a call was for, by the names harnesses give the argument, best first: its own description, then its main argument.
+_MAIN = ("description", "command", "cmd", "commandline", "pattern", "regex", "query", "url", "filepath", "targetfile", "absolutepath",
+         "notebookpath", "relativeworkspacepath", "path", "directorypath", "searchpath", "prompt")
+_BACKGROUND = ("runinbackground", "isbackground")   # the arguments with which a call asks not to be waited for
+
+
+def tool_call(tool: object, args: dict, ok: Optional[bool] = None, output: object = "", pending: bool = False, what: str = "",
+              started: Optional[bool] = None) -> Event:
+    """One tool call the agent made. `what` stands in for the argument that says what it was for. When no argument is known to say
+    that, only the names of the arguments are carried: a value apart from its name can be a secret that no rule sees. The text and
+    the output are passed on whole, because the envelope scrubs them before it cuts them. `started` says that the result is only the
+    news that a job began; None leaves that to the call's own arguments."""
+    given: Dict[str, str] = {}
+    for key, value in args.items():
+        if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+            value = " ".join(value)
+        if isinstance(value, str) and value.strip():
+            given.setdefault(str(key).replace("_", "").lower(), value)
+    what = what or next((given[k] for k in _MAIN if k in given), "")
+    text = fold(uri_path(what) or what) or ("with " + fold(", ".join(map(str, args))) if args else "no arguments")
+    name = tool if isinstance(tool, str) else ""
+    if started is None:
+        started = not pending and any(v is True and str(k).replace("_", "").lower() in _BACKGROUND for k, v in args.items())
+    if started and ok is not False:
+        return Event("call", text, None, "", name, pending=True, started=True)
+    return Event("call", text, ok, output if isinstance(output, str) else "", name, pending)
 
 
 def as_int(v: object) -> int:

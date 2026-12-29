@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Tuple
 from hcp import adapters
 from hcp.adapters import _common
 from hcp.adapters._common import repo_root
-from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, epoch, fold, home, safe_id
+from hcp.model import CRITICAL_PCT, LEVELS, WARN_PCT, Ref, Signals, epoch, fold, home, one_line, safe_id
 from hcp.scrub import Scrubber
 
 PRESSURE_LEVELS = ("warn", "critical", "rate_limited")
@@ -223,6 +223,7 @@ def status_rows(refs: List[Ref], warn_pct: float = WARN_PCT, critical_pct: float
         rows.append({
             "harness": ref.harness,
             "session_id": scrub(ref.session_id),
+            "cwd": scrub(one_line(ref.cwd)),
             "age_s": age_s,
             "stale": age_s > active_hours * 3600,
             "model": scrub(fold(model, 120)),
