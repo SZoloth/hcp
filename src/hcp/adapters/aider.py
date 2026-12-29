@@ -15,7 +15,7 @@ import zlib
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import RATE_LIMIT, contained, error_line, known_window, problem, repo_root, user_text
+from hcp.adapters._common import RATE_LIMIT, contained, known_window, problem, repo_root, tool_call, user_text
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold
 
 NAME = "aider"
@@ -29,11 +29,6 @@ _MODEL = re.compile(r"(?:Main model|Model): (\S+) with ")
 _TOKENS = re.compile(r"Tokens: ([\d.,]{1,15})([kM]?) sent\b.*?([\d.,]{1,15})([kM]?) received")
 _EDITED = re.compile(r"Applied edit to (.+)")
 _RAN = re.compile(r"Running (.+)")
-_ADDED = re.compile(r"Added \d+ lines? of output to the chat")
-_FIXING = re.compile(r"Attempt to fix (lint|test) errors\?")
-_FAILED = re.compile(r"\b(?:litellm\.)?\w+(?:Error|Exception)\b|did not conform to the edit format|"
-                     r"Exception while updating files|blocks? failed to match|exceeds? the .*token limit", re.I)
-_SHELL = re.compile(r"(?:/(run|test)\s+|!)(.+)", re.S)
 _ASKING = re.compile(r"/(?:ask|code|architect|context)\s+(.+)", re.S)
 _FENCE = re.compile(r"(`{3,}|~{3,})(.*)", re.S)
 _LIMITED = re.compile(r"litellm\.|\bRateLimitError\b")    # the provider's error, not a lint message about rate_limit.py
@@ -173,7 +168,6 @@ class _Scan:
         self.sig = Signals()
         self.model = ""
         self.replied = False
-        self.fed_back = False    # the block after this one says that command output went to the model
 
     def feed(self, b: Block) -> None:
         if b.kind == "reply":
@@ -181,15 +175,8 @@ class _Scan:
             self.replied = self.replied or bool(text)
             self.col.add(assistant_event(text))
         elif b.kind == "user":
-            m = _SHELL.match("\n".join(b.lines).strip())
-            if m:   # Aider feeds a /test back to the model only when it failed; it logs no other exit status
-                failed = m.group(1) == "test" and self.fed_back
-                self.col.add(Event("command", fold(m.group(2), 200), False if failed else None))
-            else:
-                self.col.add(Event("user", _ask(b)))
-            self.fed_back = False
+            self.col.add(Event("user", _ask(b)))
         else:
-            self.fed_back = any(_ADDED.match(ln) for ln in b.lines)
             for i in range(len(b.lines) - 1, -1, -1):
                 self._note(b.lines, i)
 
@@ -201,23 +188,16 @@ class _Scan:
             if self.sig.context_tokens is None:
                 self.sig.context_tokens = _count(*tokens.group(1, 2)) + _count(*tokens.group(3, 4)) or None
             return
-        for pattern, kind in ((_EDITED, "edit"), (_RAN, "command")):
-            m = pattern.match(line)
+        for pattern, tool, ok in ((_EDITED, "edit", True), (_RAN, "run", None)):   # Aider logs no exit status
+            m = pattern.match(lines[i])
             if m:
-                self.col.add(Event(kind, fold(m.group(1), 200)))
+                self.col.add(tool_call(tool, {}, ok, what=m.group(1)))
                 return
         m = _MODEL.match(line)
         if m:
             self.model = self.model or m.group(1)
-        elif _FIXING.match(line):
-            what = _FIXING.match(line).group(1)
-            why = error_line("\n".join(ln for ln in (raw[:MAX_NOTE] for raw in lines[max(0, i - 40):i]) if not _FAILED.search(ln) and not _TOKENS.match(ln)
-                                       and not _EDITED.match(ln) and not _ADDED.match(ln)))
-            self.col.add(Event("error", fold("%s failed after the edit%s" % (what, ": " + why if why else ""), 200)))
-        elif _FAILED.search(line):
-            self.col.add(Event("error", fold(line, 200)))
-            if not self.replied and not self.sig.rate_limited and _LIMITED.search(line) and RATE_LIMIT.search(line):
-                self.sig.rate_limited, self.sig.rate_limit_note = True, fold(line, 160)
+        elif _LIMITED.search(line) and RATE_LIMIT.search(line) and not self.replied and not self.sig.rate_limited:
+            self.sig.rate_limited, self.sig.rate_limit_note = True, fold(line, 160)
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

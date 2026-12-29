@@ -9,6 +9,7 @@ from unittest import mock
 from hcp.adapters import opencode
 from hcp.model import Ref
 from tests.fixtures import opencode as fx
+from tests.fixtures import calls
 
 CWD = "/Users/alice/work/proj"
 OTHER = "/Users/alice/work/other"
@@ -40,7 +41,7 @@ class OpenCodeCase(unittest.TestCase):
         return opencode.load(opencode.by_id(sid), **kw)
 
     def kinds(self, session, kind):
-        return [e for e in session.events if e.kind == kind]
+        return calls(session, kind) if kind in ("command", "edit", "error") else [e for e in session.events if e.kind == kind]
 
     def db(self):
         return sqlite3.connect(str(fx.store_root(self.home) / "opencode.db"))
@@ -291,8 +292,8 @@ class Load(OpenCodeCase):
 
     def test_custom_want(self):
         self.write()
-        s = self.load(want={"edit": 1, "error": 0})
-        self.assertEqual([(e.kind, e.text[:12]) for e in s.events], [("edit", "/Users/alice")])
+        s = self.load(want={"call": 1})
+        self.assertEqual([(e.kind, e.tool, e.text) for e in s.events], [("call", "bash", "git status --short")])
 
     def test_rate_limit_active_then_cleared(self):
         for schema in SCHEMAS:
@@ -303,7 +304,6 @@ class Load(OpenCodeCase):
                 self.assertTrue(s.signals.rate_limited)
                 self.assertEqual(s.signals.rate_limit_note, fx.RATE_LIMIT_MESSAGE)
                 self.assertEqual(s.signals.level(), "rate_limited")
-                self.assertEqual(self.kinds(s, "error")[0].text, "APIError: " + fx.RATE_LIMIT_MESSAGE)
                 self.assertEqual(s.signals.context_tokens, 80_000)
                 self.reply("ses_a", schema)
                 s = self.load()
@@ -329,12 +329,6 @@ class Load(OpenCodeCase):
                     self.reply("ses_a", schema, error={"name": name, "data": data})
                     self.assertEqual(self.load().signals.rate_limited, limited)
 
-    def test_errors_are_events(self):
-        self.write()
-        self.reply("ses_a", "v1", error={"name": "APIError", "data": {"message": "overloaded", "statusCode": 529}})
-        errors = self.kinds(self.load(), "error")
-        self.assertEqual([e.text for e in errors], ["APIError: overloaded"])
-
     def test_message_limit_bounds_the_read(self):
         for schema in SCHEMAS:
             with self.subTest(schema=schema):
@@ -344,7 +338,7 @@ class Load(OpenCodeCase):
                     s = self.load()
                 self.assertTrue(s.truncated)
                 self.assertEqual([e.text[:12] for e in self.kinds(s, "user")], ["Now run the "])
-                self.assertEqual(self.kinds(s, "command"), [])
+                self.assertEqual([e for e in s.events if e.kind == "call"], [])
                 self.assertEqual(s.signals.context_tokens, 80_000)
 
     def test_the_first_ask_and_the_newest_messages_survive_a_spent_byte_budget(self):
@@ -520,6 +514,14 @@ class SchemaV2Shapes(OpenCodeCase):
         cmds = self.kinds(self.load(), "command")
         self.assertEqual([(c.text, c.ok, c.detail) for c in cmds[-2:]], [
             ("make all", False, "make: *** [all] Error 2"), ("git status", True, "")])
+
+    def test_a_job_left_in_the_background_has_only_started(self):
+        self.write(schema="v2")
+        said = [{"type": "text", "text": "Shell moved to the background"}]
+        flagged, moved, ended = (self.shell("s%d" % n, "job %d" % n, "completed", said, code) for n, code in ((1, None), (2, None), (3, 0)))
+        flagged["state"]["input"]["background"] = moved["state"]["metadata"]["background"] = ended["state"]["metadata"]["background"] = True
+        self.add_reply(None, [flagged, moved, ended])
+        self.assertEqual([(e.text, e.ok, e.started) for e in self.load().events if e.kind == "call"][-3:], [("job 1", None, True), ("job 2", None, True), ("job 3", True, False)])
 
     def test_a_boolean_exit_is_not_a_failure_code(self):
         self.write(schema="v2")

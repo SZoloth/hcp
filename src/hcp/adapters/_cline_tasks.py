@@ -16,8 +16,8 @@ import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, app_config_dir, as_int, contained, error_line, iso_ms, json_file, json_obj,
-                                  known_window, same_dir, text_of, unquote_json, user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, app_config_dir, as_int, contained, iso_ms, json_file, json_obj,
+                                  known_window, same_dir, text_of, tool_call, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 API_FILE, UI_FILE = "api_conversation_history.json", "ui_messages.json"
@@ -27,8 +27,11 @@ MAX_INDEX = 8 << 20
 SHELL_TOOLS = ("execute_command",)
 EDIT_TOOLS = ("write_to_file", "replace_in_file", "apply_diff", "insert_content", "search_and_replace", "search_replace",
               "edit_file", "edit")
+# The other tools a model may call as XML. A tag with any other name can be part of what was said.
+MORE_TOOLS = ("read_file", "list_files", "search_files", "list_code_definition_names", "codebase_search", "browser_action", "web_fetch",
+              "use_mcp_tool", "access_mcp_resource", "new_task", "switch_mode", "fetch_instructions", "update_todo_list")
 SAY_TOOLS = {"attempt_completion": "result", "ask_followup_question": "question", "plan_mode_respond": "response"}
-XML_ARGS = ("command", "path", "file_path", "result", "question", "response")
+XML_ARGS = ("command", "path", "file_path", "result", "question", "response", "regex", "query", "url", "tool_name", "uri", "message", "action")
 # Sidebar records that show that the model answered.
 ANSWERS = ("text", "tool", "command", "completion_result", "followup", "plan_mode_respond")
 _ENV = re.compile(r"<environment_details>.*?(?:</environment_details>|\Z)", re.S)
@@ -38,11 +41,14 @@ _ENV_CWD = re.compile(r"# Current (?:Working|Workspace) Directory \((.{1,1024}?)
 _ENV_MODEL = re.compile(r"<model>([^<\n]{1,120})</model>")
 _TYPED = re.compile(r"\s*<(task|feedback|answer|user_message)>")
 _RESULT = re.compile(r"\[(\w+)(?: for .*?)?\] Result:\s*", re.S)
-_XML_CALL = re.compile(r"<(%s)>(.*?)(?:</\1>|\Z)" % "|".join(SHELL_TOOLS + EDIT_TOOLS + tuple(SAY_TOOLS)), re.S)
-_OTHER_CALL = re.compile(r"<([a-z]+(?:_[a-z]+)+)>.*?(?:</\1>|\Z)", re.S)     # <read_file>, <use_mcp_tool>: not part of what was said
+_XML_CALL = re.compile(r"<(%s)>(.*?)(?:</\1>|\Z)" % "|".join(SHELL_TOOLS + EDIT_TOOLS + MORE_TOOLS + tuple(SAY_TOOLS)), re.S)
+_OTHER_CALL = re.compile(r"<([a-z]+(?:_[a-z]+)+)>.*?(?:</\1>|\Z)", re.S)     # a tool hcp does not know: not part of what was said
 _THINKING = re.compile(r"<thinking>.*?(?:</thinking>|\Z)", re.S)
 _EXIT = re.compile(r"\bexit(?:ed with)?(?: exit)? code:?\s+(-?\d+)", re.I)
 _DENIED = re.compile(r"\A\W*(?:The user denied|\"?status\"?\s*:\s*\"denied\")")
+_FAILURE_NOTE = re.compile(r"\AThe tool execution failed with the following error:\s*(?:<error>\s*)?")
+_TOLD = re.compile(r"\ACommand executed\.?[ \t]*\n(?:Exit code: -?\d+[ \t]*\n)?(?:Output:[ \t]*\n)?")     # before a command's output
+_RUNNING = re.compile(r"\A\W*Command is still running")
 _FAILED = re.compile(r"\A(?:The tool execution failed|\W*\"?status\"?\s*:\s*\"error\")")
 
 
@@ -303,12 +309,10 @@ class _Scan:
                 return
             elif kind not in ("api_req_failed", "error", "api_req_retry_delayed"):
                 continue
-            if text:
-                self.col.add(Event("error", error_line(text, 200)))
-                # A plain "error" is about a tool call, and may name a file such as rate-limit.ts.
-                if RATE_LIMIT.search(text) and kind != "error" and not answered and not self.sig.rate_limited:
-                    self.sig.rate_limited, self.sig.rate_limit_note = True, fold(text, 160)
-                    self.sig.rate_limited_at = iso_ms(m.get("ts")) or None
+            # A plain "error" is about a tool call, and may name a file such as rate-limit.ts.
+            if RATE_LIMIT.search(text) and kind != "error" and not answered and not self.sig.rate_limited:
+                self.sig.rate_limited, self.sig.rate_limit_note = True, fold(text, 160)
+                self.sig.rate_limited_at = iso_ms(m.get("ts")) or None
 
     def feed(self, message: object) -> None:
         if not isinstance(message, dict):
@@ -319,8 +323,9 @@ class _Scan:
             self.results = results
         elif message.get("role") == "assistant":
             text, calls = _calls(message)
-            for (cid, tool, args), result in reversed([(c, self._result(c)) for c in calls]):
-                self._tool(tool, args, result)
+            spoke = max((n for n, (_, tool, _) in enumerate(calls) if tool in SAY_TOOLS), default=-1)
+            for n, ((_, tool, args), result) in reversed(list(enumerate([(c, self._result(c)) for c in calls]))):
+                self._tool(tool, args, result, after=n > spoke)
             said = [str(args.get(SAY_TOOLS[tool]) or "") for _, tool, args in calls if tool in SAY_TOOLS]
             self.col.add(assistant_event("\n\n".join(t for t in [text] + said if t)))
             self.results = []
@@ -332,25 +337,18 @@ class _Scan:
                 return r
         return None
 
-    def _tool(self, tool: str, args: dict, result: Optional[Result]) -> None:
+    def _tool(self, tool: str, args: dict, result: Optional[Result], after: bool) -> None:
         text = result.text if result else ""
         # The extension words these tools' results itself. Any other result can be a file that holds the same words.
         denied = tool in SHELL_TOOLS + EDIT_TOOLS and bool(_DENIED.match(text))
         if denied or tool in SAY_TOOLS:
             self.col.add(Event("user", _typed(text)))
-        failed = denied or bool(result and result.failed) or bool(_FAILED.match(text))
-        if tool in SHELL_TOOLS:
-            command = args.get("command")
-            if not isinstance(command, str):
-                return
+        if not after:     # a message, or a call made before one
+            return
+        ok = None if result is None or _RUNNING.match(text) else not (denied or result.failed or _FAILED.match(text))
+        pending = ok is None
+        if ok and tool in SHELL_TOOLS:
             code = _EXIT.search(text.split("Output:", 1)[0][:600])     # the extension's words, not the command's
-            ok = False if failed else int(code.group(1)) == 0 if code else None
-            why = "denied by the user" if denied else error_line(text.partition("Output:")[2] or text)
-            self.col.add(Event("command", fold(command, 200), ok, why if ok is False else ""))
-        elif failed and not denied and tool not in SAY_TOOLS:
-            body = re.sub(r"\AThe tool execution failed with the following error:\s*|</?error>", "", text)
-            self.col.add(Event("error", fold("%s: %s" % (tool, error_line(body) or "failed"), 200)))
-        elif tool in EDIT_TOOLS and not failed:
-            path = args.get("path") or args.get("file_path")
-            if isinstance(path, str):
-                self.col.add(Event("edit", path))
+            ok = int(code.group(1)) == 0 if code else None
+            text = _TOLD.sub("", text)
+        self.col.add(tool_call(tool, args, ok, _FAILURE_NOTE.sub("", text) if ok is False else text, pending, started=pending and result is not None))

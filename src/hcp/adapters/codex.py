@@ -8,8 +8,8 @@ import shlex
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, context_window_override, error_line, head_goal, iso_ms, real_int,
-                                  unquote_json, user_text)
+from hcp.adapters._common import (HOSTILE, context_window_override, head_goal, iso_ms, json_obj, real_int,
+                                  tool_call, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "codex"
@@ -31,9 +31,11 @@ _ORIGINATOR = re.compile(rb'"originator"\s*:\s*' + _STR)
 _BRANCH = re.compile(rb'"branch"\s*:\s*' + _STR)
 _SOURCE_OBJ = re.compile(rb'"source":\s*\{')
 _EXIT = re.compile(r'(?:Exit code:|Process exited with code|"exit_code":)\s*(-?\d+)')
-_BOILERPLATE = re.compile(r"^(?:Exit code|Wall time|Chunk ID|Output:?|Process exited|Process running|Script completed|"
-                          r"Script running|Original token count)", re.I)
-_PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add) File: (.+?)\s*$", re.M)
+# The lines Codex puts before a command's own output, "Output:" last. Each is matched whole, so nothing that the command printed goes with them.
+_HEADER = re.compile(r"\A(?:(?:Exit code: -?\d+|Wall time:? [\d.]+ (?:seconds|s)|Chunk ID: \w+|Process exited with code -?\d+|"
+                     r"Process running with session(?: ID)? \w+|Script completed|Script running with cell ID \w+|"
+                     r"Original token count: \d+|Total output lines: \d+)[ \t]*(?:\n|\Z))*(?:Output:[ \t]*(?:\n|\Z))?")
+_PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+?)\s*$", re.M)
 _EXEC_CMD = re.compile(r'''["']?\bcmd["']?\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)''')
 _JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 _LIMIT_MSG = re.compile(r"usage limit|rate limit", re.I)
@@ -154,14 +156,17 @@ def _json_result(text: str) -> object:
         return None
 
 
-def _outcome(output: object, need_exit: bool = False) -> Tuple[Optional[bool], str]:
-    """(ok, detail) for a tool output: ok is None while a process is still running, and also, when
-    `need_exit`, when the output carries no exit code at all (a script that printed only a result)."""
+def _outcome(output: object, shell: bool = False, need_exit: bool = False) -> Tuple[Optional[bool], str, bool]:
+    """(ok, what the tool printed, pending) for a tool output, None when the store holds none. It is pending while a process
+    is still running. ok is None too when `need_exit` and the output carries no exit code at all (a script that printed only a result).
+    Only a finished `shell` call can carry its exit code outside the header: anywhere else it is text that the tool read."""
+    if output is None:
+        return None, "", True
     text = _output_text(output)
-    body = text
+    body = _HEADER.sub("", text)
     j = _json_result(text)
     if isinstance(j, dict) and "output" in j:
-        body = str(j["output"])
+        body = _output_text(j["output"]) or str(j["output"] or "")
         meta = j.get("metadata")
         found = (j.get("exit_code"), meta.get("exit_code") if isinstance(meta, dict) else None)
         code = next((c for c in map(real_int, found) if c is not None), None)
@@ -169,15 +174,15 @@ def _outcome(output: object, need_exit: bool = False) -> Tuple[Optional[bool], s
             text = "Exit code: %d\n%s" % (code, body)
         elif any(isinstance(c, bool) for c in found):
             need_exit = True
+    header = _HEADER.match(text).group(0)
+    if not shell or "running with" in header:
+        text = header
     m = _EXIT.search(text)
     if not m:
         running = "Process running with session" in text or text.startswith("Script running")
-        return (None, "") if running or need_exit else (True, "")
+        return None if running or need_exit else True, body, running
     code = int(m.group(1))
-    if code == 0:
-        return True, ""
-    detail = error_line("\n".join(ln for ln in body.splitlines() if not _BOILERPLATE.match(ln.strip())))
-    return False, detail or "exit code %d" % code
+    return code == 0, body if body.strip() or not code else "exit code %d" % code, False
 
 
 def _argv_command(argv: object) -> str:
@@ -268,7 +273,6 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                             col.add(event)
                     elif ptype == "error" and isinstance(p.get("message"), str):
                         text = fold(p["message"], 200)
-                        col.add(Event("error", text))
                         if not assistant_seen and not sig.rate_limited and _LIMIT_MSG.search(text):
                             sig.rate_limited, sig.rate_limit_note = True, fold(text, 160)
                             sig.rate_limited_at = o["timestamp"] if isinstance(o.get("timestamp"), str) else None
@@ -322,32 +326,36 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
     elif ptype in ("function_call_output", "custom_tool_call_output"):
         if cid is not None:
             outputs[cid] = p.get("output")
-    elif ptype == "function_call" and p.get("name") in SHELL_FUNCTIONS:
-        args = p.get("arguments") or "{}"
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except (ValueError, RecursionError):
-                return
-        if isinstance(args, dict):
-            cmd = _argv_command(args.get("command") if args.get("command") is not None else args.get("cmd"))
-            if cmd:
-                _command(col, cmd, outputs.get(cid))
+    elif not col.wants("call"):
+        return
+    elif ptype == "function_call":
+        args = json_obj(p.get("arguments"))
+        shell = p.get("name") in SHELL_FUNCTIONS
+        cmd = _argv_command(args.get("command") if args.get("command") is not None else args.get("cmd")) if shell else ""
+        if cmd or not shell:
+            _call(col, p.get("name"), args, outputs.get(cid), shell, what=cmd)
+    elif ptype in ("web_search_call", "local_shell_call"):   # `status` says that it ended, and only an exit code says how
+        action = json_obj(p.get("action"))
+        ok, body, pending = _outcome(outputs.get(cid), shell=True, need_exit=True)
+        if ok is None:
+            ok = {"completed": True, "failed": False}.get(str(p.get("status")))
+        running = pending and ok is None
+        col.add(tool_call(ptype[:-len("_call")], action, ok, body, running, _argv_command(action.get("command")), running and outputs.get(cid) is not None))
     elif ptype == "custom_tool_call":
         text = p.get("input") if isinstance(p.get("input"), str) else ""
+        output = outputs.get(cid)
         if p.get("name") == "apply_patch":
-            ok, detail = _outcome(outputs[cid]) if cid in outputs else (True, "")
-            paths = _PATCH_FILE.findall(text)
-            if ok is False or (cid in outputs and "verification failed" in _output_text(outputs[cid])):
-                col.add(Event("error", fold("apply_patch: %s" % (detail or "failed"), 200)))
-            else:
-                for path in reversed(paths):
-                    col.add(Event("edit", path))
-        elif p.get("name") == "exec":
-            for lit in reversed(_EXEC_CMD.findall(text)):
-                cmd = _js_string(lit)
-                if cmd:
-                    _command(col, cmd, outputs.get(cid), need_exit=True)
+            ok, body, pending = _outcome(output)
+            if "verification failed" in body:
+                ok = False
+            col.add(tool_call("apply_patch", {}, ok, body, pending, what=", ".join(_PATCH_FILE.findall(text))))
+            return
+        script = p.get("name") == "exec"
+        if not script:   # what the input of an unknown tool means is unknown too, so only its name is carried
+            _call(col, p.get("name"), {"input": text} if text else {}, output)
+            return
+        for cmd in [c for c in map(_js_string, reversed(_EXEC_CMD.findall(text))) if c] or [text]:
+            _call(col, p.get("name"), {}, output, shell=True, need_exit=True, what=cmd)
 
 
 def _js_string(lit: str) -> str:
@@ -380,8 +388,7 @@ def _js_string(lit: str) -> str:
     return "".join(out)
 
 
-def _command(col: Collector, cmd: str, output: object, need_exit: bool = False) -> None:
-    if not col.wants("command"):
-        return
-    ok, detail = _outcome(output, need_exit) if output is not None else (None, "")
-    col.add(Event("command", fold(cmd, 200), ok, detail))
+def _call(col: Collector, name: object, args: dict, output: object, shell: bool = False, need_exit: bool = False, what: str = "") -> None:
+    ok, body, pending = _outcome(output, shell, need_exit)
+    # A process left running has an output that says so, and a spawned agent has one that gives only its id.
+    col.add(tool_call(name, args, ok, body, pending, what, started=output is not None and (pending or name == "spawn_agent")))

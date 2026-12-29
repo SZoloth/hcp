@@ -98,6 +98,14 @@
       },
       "description": "the end of the conversation, word for word after scrubbing, oldest first: 'user: ...' or 'agent: ...'. The first may be cut at its start, marked with '\u2026 '"
     },
+    "after_last_message": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 400
+      },
+      "description": "the tool calls the agent made after the newest of messages, oldest first: '<tool>: <what> -> <how it ended>'"
+    },
     "goal": {
       "type": "string",
       "maxLength": 400,

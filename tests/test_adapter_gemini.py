@@ -8,6 +8,7 @@ from unittest import mock
 from hcp import tail
 from hcp.adapters import gemini
 from tests.fixtures import gemini as fx
+from tests.fixtures import calls
 
 CWD = "/Users/alice/work/proj"
 SID = "abcd1234-0000-4000-8000-000000000001"
@@ -42,7 +43,7 @@ class GeminiCase(unittest.TestCase):
         return gemini.load(ref, **kw)
 
     def kinds(self, session, kind):
-        return [e for e in session.events if e.kind == kind]
+        return calls(session, kind) if kind in ("command", "edit", "error") else [e for e in session.events if e.kind == kind]
 
 
 class Roots(GeminiCase):
@@ -267,11 +268,11 @@ class LoadJsonl(GeminiCase):
         self.assertLess(sig.bytes_scanned, full.bytes_scanned)
 
     def test_custom_want(self):
-        s = self.load(self.write(), want={"user": 1, "assistant": 1, "command": 1})
+        s = self.load(self.write(), want={"user": 1, "assistant": 1, "call": 1})
         self.assertEqual(len(self.kinds(s, "user")), 1)
         self.assertEqual(self.kinds(s, "user")[0].text[:12], "Now run the ")
-        s = self.load(self.write(), want={"command": 1})
-        self.assertEqual(self.kinds(s, "command")[0].text, "git status --short")
+        s = self.load(self.write(), want={"call": 1})
+        self.assertEqual([e.text for e in s.events], ["git status --short"])
         self.assertEqual(self.kinds(s, "assistant"), [])
 
     def test_eof_bloat_is_bounded(self):
@@ -317,7 +318,6 @@ class Pressure(GeminiCase):
         self.assertIn("RESOURCE_EXHAUSTED", s.signals.rate_limit_note)
         self.assertIsNone(s.signals.resets_at)
         self.assertEqual(s.signals.level(), "rate_limited")
-        self.assertIn("RESOURCE_EXHAUSTED", self.kinds(s, "error")[0].text)
 
     def test_rate_limit_cleared_by_later_reply(self):
         path = self.write(rate_limited=True)
@@ -338,13 +338,12 @@ class Pressure(GeminiCase):
         ]))
         self.assertFalse(self.load(path).signals.rate_limited)
 
-    def test_other_errors_are_events_not_rate_limits(self):
+    def test_other_errors_are_not_rate_limits(self):
         path = self.write()
         fx.append(path, {"id": "e2", "timestamp": "2026-01-05T11:00:00.000Z", "type": "error",
                          "content": "Tool failed: ENOENT   no such file"})
         s = self.load(path)
         self.assertFalse(s.signals.rate_limited)
-        self.assertEqual(self.kinds(s, "error")[0].text, "Tool failed: ENOENT no such file")
 
     def test_rate_limit_phrases(self):
         for text in ("Error 429 Too Many Requests", "You exceeded your current quota", "Rate limit reached",
@@ -372,7 +371,13 @@ class ToolCalls(GeminiCase):
                 "result": [{"functionResponse": {"response": {"output": out}}}]}
         cmd = self.kinds(self.load(self.records(self.gem([call]))), "command")[0]
         self.assertIs(cmd.ok, False)
-        self.assertEqual(cmd.detail, "make: *** [all] Error 2")
+        self.assertEqual(cmd.detail, "Error: make: *** [all] Error 2")
+
+    def test_a_structured_result_keeps_the_names_of_its_fields(self):
+        call = {"id": "c", "name": "vault", "args": {"id": 1}, "status": "success",
+                "result": [{"functionResponse": {"response": {"api_key": "s3cr3tvalue12"}}}]}
+        (event,) = [e for e in self.load(self.records(self.gem([call]))).events if e.kind == "call"]
+        self.assertEqual((event.text, event.detail), ("with id", '{"api_key": "s3cr3tvalue12"}'))   # so the scrubber can tell
 
     def test_cancelled_and_unfinished_commands(self):
         calls = [

@@ -1,6 +1,6 @@
 # Benchmarks
 
-Two kinds of numbers live here: how fast `hcp` is (latency) and how much of a session's continuity a checkpoint keeps (the continuity eval). The latency tables name the version they measured. The continuity numbers are for the current code.
+Two kinds of numbers live here: how fast `hcp` is (latency) and how much of a made-up session's continuity a checkpoint keeps (the continuity eval). The latency tables name the version they measured. The continuity numbers are for the code on `main`, which is not yet in a release.
 
 ## Latency
 
@@ -100,6 +100,8 @@ Measured on 2026-12-28 on the same M4, 0.8.0 and then the current code, 7 runs, 
 
 The scan reads further back, because it stops on the amount of conversation text and not at the sixth ask. The differences in time go both ways and are within the spread of a busy machine.
 
+The scrubber has since learned to take out terminal colour codes. Timed against the code just before that, on the same machine, it adds about 3 ms to a checkpoint, 5 ms to a cold `hcp status`, and 35 ms to a checkpoint of the 50 MB sparse transcript.
+
 ## Continuity eval
 
 `bench/eval_continuity.py` measures how much of what a resuming agent needs, and `git` cannot give back, a checkpoint carries. `tests/data/continuity_eval.json` pins 25 cases, five per harness (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor). Each case is a messy synthetic session rendered into that harness's native store: abandoned approaches told in prose, open suspicions, failures later fixed next to ones still failing, terse tool logs, and two sparse sessions where the only ask is at byte 0 and about 50 MB of tool traffic follows.
@@ -123,7 +125,7 @@ python3 bench/eval_continuity.py --cases tests/data/continuity_blind.json
 
 ### Word for word replaced rule-picked fields
 
-Up to 0.8.0, rules picked a goal, dead ends, suspicions and a next action out of the session and fitted them to 450 tokens. A checkpoint now copies the end of the conversation word for word, up to 500 tokens. The same scorer over both:
+Up to 0.8.1, rules picked a goal, dead ends, suspicions and a next action out of the session and fitted them to 450 tokens. A checkpoint now copies the end of the conversation word for word, up to 500 tokens. The same scorer over both:
 
 | Items found | Cases | Rule-picked fields (450) | Word for word (500) |
 |---|---|---|---|
@@ -141,8 +143,9 @@ The copy scores lower on the three files the rules were tuned on, and higher on 
 | open_blockers | 37 of 45 | 45 of 45 |
 | next_action | 71 of 76 | 76 of 76 |
 
-- **What it loses.** The original ask falls off the front when the newest messages fill the budget. A command that failed is missing when nobody mentioned it, because the copy holds what was said and not what was run. In the main file, 17 of the 28 dead ends are stated in no single message, and 17 are missed.
+- **What it loses.** The original ask falls off the front when the newest messages fill the budget. A command that failed before the last message is missing when nobody mentioned it, because the copy holds what was said and not what was run. In the main file, 17 of the 28 dead ends are stated in no single message, and 17 are missed.
 - **What it gains.** Every open question and every next action is carried, in the session's own words.
+- **What the calls after the last message cost.** The tables above were made before a checkpoint listed them. They take up to 130 tokens from the messages. One item is lost, an original ask in the holdout cases, which now score 53 of 80 (0.663). The other three files score the same. The test floor for the holdout cases went from 0.67 to 0.66 for this. The scorer has no item for what was done after the last message, so it shows this cost and not the gain.
 - **What the scorer cannot show.** These cases are short and synthetic. Recall says nothing about whether a line misleads. With the scorer used before, which also counted wrong entries, the rule-picked fields listed 10 false open questions on the holdout cases beside 5 true ones.
 
 `tests/test_eval_continuity.py` pins floors for all four files.

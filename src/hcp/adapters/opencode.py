@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, problem, real_int,
-                                  text_of, user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, iso_ms, known_window, problem, real_int,
+                                  text_of, tool_call, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "opencode"
@@ -21,7 +21,6 @@ LABEL = "OpenCode"
 ENV = ("OPENCODE_DATA_DIR",)
 
 SHELL_TOOLS = ("bash", "shell")
-EDIT_TOOLS = ("edit", "write", "patch")
 MAX_MESSAGES = 200
 SIGNAL_MESSAGES = 40
 MAX_DIRECTORIES = 50   # recent session directories checked for a symlinked spelling of the one asked for
@@ -346,6 +345,8 @@ class _Scan:
             if total:
                 self.ctx = total
         for p in reversed(parts):
+            if any(t.strip() for t in _text_parts([p])):   # what stands before a text was not done after it
+                break
             if p.get("type") == "tool" or isinstance(p.get("state"), dict):
                 self._tool(p)
         # Schema V2 may keep the reply inline in `content` instead of in text parts.
@@ -357,7 +358,6 @@ class _Scan:
             return
         d = _dict(err.get("data"))
         message = str(d.get("message") or "")
-        self.col.add(Event("error", fold("%s: %s" % (name, message) if message else name, 200)))
         probe = " ".join(str(x) for x in (d.get("statusCode"), name, message, d.get("responseBody")) if x)
         if not self.replied and not self.limited and RATE_LIMIT.search(probe):
             self.limited, self.note = True, fold(message or name, 160)
@@ -366,25 +366,12 @@ class _Scan:
         name = str(p.get("tool") or p.get("name") or "").lower()
         state = _dict(p.get("state"))
         status = state.get("status")
-        inp = _dict(state.get("input"))
-        detail = error_line(state.get("error") or state.get("output") or text_of(state.get("content")))
-        if name in SHELL_TOOLS:
-            cmd = inp.get("command")
-            if not isinstance(cmd, str):
-                return
-            code = real_int(_dict(state.get("metadata")).get("exit"))
-            if status == "error" or (status == "completed" and code not in (None, 0)):
-                ok = False
-            else:
-                ok = True if status == "completed" else None
-            self.col.add(Event("command", fold(cmd, 200), ok, detail if ok is False else ""))
-        elif status == "error":
-            self.col.add(Event("error", fold("%s: %s" % (name, detail) if detail else name, 200)))
-        elif name in EDIT_TOOLS:
-            for key in ("filePath", "path", "file_path"):
-                if isinstance(inp.get(key), str) and inp[key]:
-                    self.col.add(Event("edit", inp[key]))
-                    break
+        ran = name in SHELL_TOOLS and real_int(_dict(state.get("metadata")).get("exit"))
+        ok = False if status == "error" or status == "completed" and ran else True if status == "completed" else None
+        args, meta = _dict(state.get("input")), _dict(state.get("metadata"))
+        started = ok is True and real_int(meta.get("exit")) is None and (args.get("background") is True or meta.get("background") is True)
+        self.col.add(tool_call(name, args, ok, state.get("error") or state.get("output") or text_of(state.get("content")),
+                               pending=ok is None, started=started))
 
 
 def _run(ref: Ref, store, want: Optional[dict], budget: int) -> Session:

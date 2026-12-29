@@ -1,4 +1,4 @@
-"""The session behind the handoff at the top of README.md: a real bug, a fix that was reverted, and a limit mid-task."""
+"""The session behind the handoff at the top of README.md: a real bug, a fix that was reverted, and a limit mid-task, after an edit."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,6 +19,9 @@ def write_session(home, cwd: str, session_id: str = SESSION_ID) -> Path:
     recs.append(r.user("Leave the signature check alone."))
     recs.append(r.assistant([text_block("The signature check stays as it is. Next I'll add an idempotency key in "
                                         "billing/charge.py.")], 164_000))
+    edit = r.tool("Edit", {"file_path": cwd + "/billing/charge.py", "old_string": "charge(cart)", "new_string": "charge(cart, key)"}, 164_000)
+    again = r.tool("Bash", {"command": "pytest tests/test_checkout.py", "description": "Run the checkout tests"}, 164_000)
+    recs += [edit, r.result(tool_id(edit), "The file has been updated."), again, r.result(tool_id(again), "14 passed in 2.31s")]
     limit = r.api_error("rate_limit", "You've hit your session limit · resets 5pm (UTC)")
     del limit["timestamp"]   # as in claude_code.write_session: the limit is live whenever the fixture runs
     path = Path(home) / ".claude" / "projects" / slug(cwd) / (session_id + ".jsonl")

@@ -17,7 +17,9 @@ _spec.loader.exec_module(ev)
 # Recall over every expected item, rounded down to 2 decimals. Raise these when a change raises the score; never lower them
 # to make a change pass. They were set when the end of the conversation, word for word, replaced fields picked by rule, which had scored
 # 0.98, 0.91, 0.92 and 0.62 with this scorer (BENCHMARKS.md). The per-field floors exist because the total alone can hide a field going to zero.
-FLOOR, DEV_FLOOR, BLIND_FLOOR, HOLDOUT_FLOOR = 0.79, 0.75, 0.84, 0.67
+FLOOR, DEV_FLOOR, BLIND_FLOOR, HOLDOUT_FLOOR = 0.79, 0.75, 0.84, 0.66
+# The repo owner approved 0.66 for the holdout cases on 2026-12-28 (it was 0.67): the list of last commands takes room, so one original
+# request of 80 no longer fits.
 FIELD_FLOORS = {"goal": 0.96, "dead_ends": 0.39, "open_blockers": 1.0, "next_action": 1.0}
 
 
@@ -107,7 +109,7 @@ class OtherCaseFilesTest(unittest.TestCase):
             with self.subTest(cases=name):
                 res = ev.evaluate(ev.load_cases(ROOT / "tests" / "data" / name))
                 self.assertEqual((res["crashes"], res["over_budget"]), ([], []))
-                self.assertGreaterEqual(res["overall"]["recall"], floor, ev.table(res))
+                self.assertGreaterEqual(res["overall"]["recall"], floor)   # not ev.table(res): it would show the holdout cases
 
 
 if __name__ == "__main__":

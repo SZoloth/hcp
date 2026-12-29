@@ -17,17 +17,15 @@ from datetime import datetime, timezone
 from typing import Dict, Iterator, List, NamedTuple, Optional
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, as_int, contained, error_line, iso_ms, json_obj, known_window, open_ro, problem,
-                                  real_int, same_dir, store_errors, text_of, user_text)
-from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
+from hcp.adapters._common import (HOSTILE, as_int, contained, iso_ms, json_obj, known_window, open_ro, problem,
+                                  real_int, same_dir, store_errors, text_of, tool_call, user_text)
+from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, home, safe_id
 
 NAME = "devin"
 LABEL = "Devin CLI"
 ENV = ("DEVIN_DATA_DIR",)
 
 SHELL_TOOLS = ("exec", "bash", "shell", "run_command")
-EDIT_TOOLS = ("edit", "write", "multi_edit", "apply_patch", "create_file", "str_replace")
-PATH_KEYS = ("file_path", "path", "filePath")
 MAX_SESSIONS = 1000        # newest sessions considered by discovery
 MAX_CHAIN = 5000           # node ids walked to find the first ask; ids only, never their content
 MAX_MESSAGES = 1000
@@ -322,19 +320,12 @@ class _Scan:
         name, args, update = call["name"], call["args"], self.updates.get(cid, {})
         text = self.results.get(cid, "")
         code = _exit_code(update, text) if name in SHELL_TOOLS else None
-        failed = update.get("status") == "failed" or code not in (None, 0)
-        if name in SHELL_TOOLS:
-            cmd = args.get("command")
-            if isinstance(cmd, list):
-                cmd = " ".join(str(c) for c in cmd)
-            if isinstance(cmd, str):     # "completed" without an exit code says only that the shell returned
-                ok = False if failed else True if code == 0 else None
-                self.col.add(Event("command", fold(cmd, 200), ok, error_line(text) if failed else ""))
-        elif failed:
-            self.col.add(Event("error", fold("%s: %s" % (name, error_line(text) or "failed"), 200)))
-        elif name in EDIT_TOOLS:
-            path = next((args[k] for k in PATH_KEYS if isinstance(args.get(k), str) and args[k]), "")
-            self.col.add(Event("edit", path))
+        pending = cid not in self.results and update.get("status") not in ("completed", "failed")
+        if update.get("status") == "failed" or code not in (None, 0):
+            ok: Optional[bool] = False
+        else:    # "completed" without an exit code says only that the shell returned
+            ok = None if pending or name in SHELL_TOOLS and code is None else True
+        self.col.add(tool_call(name, args, ok, text, pending))
 
 
 def _run(ref: Ref, db, budget: int, want: Optional[dict]) -> Session:

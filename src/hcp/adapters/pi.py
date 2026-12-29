@@ -10,16 +10,13 @@ import re
 from typing import Dict, List, Optional
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, contained, error_line, head_goal, iso_ms, known_window,
-                                  problem, same_dir, session_files, text_of, user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, contained, head_goal, iso_ms, known_window,
+                                  problem, same_dir, session_files, text_of, tool_call, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "pi"
 LABEL = "Pi"
 ENV = ("PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR")
-
-EDIT_TOOLS = ("edit", "write")
-_EXIT_LINE = re.compile(r"Command (?:exited with code \d+|timed out after .*|aborted)\s*\Z")
 
 
 def root() -> str:
@@ -106,10 +103,6 @@ class _Scan:
             self.results.setdefault(m["toolCallId"], m)
         elif role == "assistant":
             self._assistant(m)
-        elif role == "bashExecution" and isinstance(m.get("command"), str):   # typed by the user as !command
-            code = m.get("exitCode")
-            ok = code == 0 if isinstance(code, int) and not isinstance(code, bool) else None
-            self.col.add(Event("command", fold(m["command"], 200), ok, error_line(m.get("output")) if ok is False else ""))
 
     def _assistant(self, m: dict) -> None:
         if isinstance(m.get("model"), str) and not self.model:
@@ -117,7 +110,6 @@ class _Scan:
         failed = m.get("stopReason") == "error"
         if failed:
             text = str(m.get("errorMessage") or "")
-            self.col.add(Event("error", fold(text, 200)))
             if not self.replied and not self.sig.rate_limited and RATE_LIMIT.search(text):
                 self.sig.rate_limited, self.sig.rate_limit_note = True, fold(text, 160)
                 self.sig.rate_limited_at = iso_ms(m.get("timestamp")) or None
@@ -131,25 +123,17 @@ class _Scan:
                 self.sig.context_tokens, self.settled = total, True
         content = m.get("content")
         for part in reversed(content if isinstance(content, list) else []):
+            if text_of([part]).strip():   # what stands before a text was not done after it
+                break
             if isinstance(part, dict) and part.get("type") == "toolCall":
                 self._tool(part)
         self.col.add(assistant_event(text_of(content)))
 
     def _tool(self, call: dict) -> None:
-        name, args = str(call.get("name")), call.get("arguments")
-        args = args if isinstance(args, dict) else {}
+        args = call.get("arguments")
         result = self.results.get(call["id"]) if isinstance(call.get("id"), str) else None
-        failed = bool(result) and result.get("isError") is True
-        text = text_of(result.get("content")) if failed else ""
-        text = text[:-200] + _EXIT_LINE.sub("", text[-200:])
-        if name == "bash":
-            if isinstance(args.get("command"), str):
-                ok = None if result is None else not failed
-                self.col.add(Event("command", fold(args["command"], 200), ok, error_line(text)))
-        elif failed:
-            self.col.add(Event("error", fold("%s: %s" % (name, error_line(text) or "failed"), 200)))
-        elif name in EDIT_TOOLS and isinstance(args.get("path"), str):
-            self.col.add(Event("edit", args["path"]))
+        self.col.add(tool_call(call.get("name"), args if isinstance(args, dict) else {}, None if result is None else result.get("isError") is not True,
+                               text_of(result.get("content")) if result else "", pending=result is None))
 
 
 def _head_user(rec: dict) -> str:

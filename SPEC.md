@@ -126,11 +126,11 @@ A slice is a chronological list of events. A producer MUST bound it. The referen
 |---|---|---|
 | `user` | 80 | What the human typed. Tool results, harness-injected blocks (system reminders, `<command-...>` wrappers, `Caveat:` lines, continuation summaries, AGENTS.md echoes), and meta records are removed. A slash command with arguments counts. |
 | `assistant` | 80 | The visible text of a model turn. Reasoning and thinking blocks, compaction summaries and sidechains are excluded. |
-| `command` | 12 | A shell command with `ok` (`true`, `false`, or `null` when no result was seen) and the first error line when it failed. |
-| `edit` | 20 | A path the agent wrote with a write, edit, or patch tool. |
-| `error` | 4 | An API or tool error that is not tied to a shell command. |
+| `call` | 16 | A tool call that the agent made after the newest message: the tool's name, what the call was for, how it ended (`true`, `false`, `null` when the store does not say, whether a result is still missing, and whether the result says only that a job started), and its output. |
 
 The `user` and `assistant` events are the end of the conversation, and they MUST be contiguous: once one message is left out, no older one is kept. The reference reader keeps messages until it has 9,000 characters of them, which is more than the budget can carry. The scan stops when it has those and the signals, or when the byte budget runs out.
+
+A `call` MUST be newer than every message in the slice. Reads, searches, edits and the start of a sub-agent count as well as shell commands, where the harness records them. A call that a sub-agent made, or that the user typed (`/run`), does not. When one model turn holds text and calls, a call that stands before the text is older than it. What the call was for is its own short description when the harness records one, else its main argument: the command, the pattern, the query, the path. When an adapter does not know which argument that is, it SHOULD give the names of the arguments and no value, because a value without its name can be a secret that no pattern recognizes. An adapter MUST pass on the argument and the output whole, because they are scrubbed before they are cut (section 4.3). Over 100,000 characters it passes on a line that says so instead, or, for the output of a call that did not fail, nothing. An API error is a pressure signal (section 3.3) and not a call.
 
 A message keeps its words. Line breaks and runs of spaces become one space, because a line break costs tokens and a message must stay on one line (section 4.5). A message over 100,000 characters is replaced by one line that says how long it was and that it was left out (section 4.3).
 
@@ -140,7 +140,7 @@ A closed `<hcp-record-…>` tag carries a digest. An adapter MUST check it and t
 
 Records from before spec draft 0.6 have no `messages`. Their goal and asks become messages of the user, and their last state, next action and blockers become messages of the agent, oldest blocker first. Their commands, files and git state are not carried.
 
-The reference producer reads `command`, `edit` and `error` events into the slice and puts none of them in the envelope.
+The calls listed in a record (section 4.4) MUST NOT become messages, and are not carried on: they came before every message of the session that received them.
 
 ## 4. Layer 2: checkpoint envelope (`hcp.checkpoint.v1`)
 
@@ -164,6 +164,7 @@ Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo
 | `diff_stat` | string | `git diff --shortstat HEAD`, or a line that says git was too slow to list the changed files |
 | `pressure` | object | `level`, and when known `context_pct`, `quota_used_pct`, `note` (the harness's rate-limit message), and `resets_at` (section 3.3). `level` is `rate_limited` exactly when the source harness is blocked by a limit. |
 | `messages` | string[] | the end of the conversation, oldest first, each `user: …` or `agent: …` (section 4.4), added in protocol 0.6 |
+| `after_last_message` | string[] | the tool calls the agent made after the newest of `messages`, oldest first, each `<tool>: <what> -> <how it ended>` (section 4.4), added in protocol 0.6 |
 | `goal`, `recent_intents`, `last_assistant_state`, `files_touched`, `recent_commands_or_errors`, `open_blockers`, `next_action` | as in the schema | optional fields of earlier drafts (section 4.6). The reference producer no longer emits them. |
 | `redactions_applied` | integer | count of scrubber replacements made while building this envelope, including in text that was later cut to fit. A non-zero count tells the consumer that the session held secrets or home paths. |
 | `privacy` | `"off"` | present only when the producer left personal details in (section 4.3), added in protocol 0.5 |
@@ -175,9 +176,9 @@ An envelope MUST NOT exceed 500 tokens. The reference producer fits to 500 by de
 
 Tokens are counted on the compact serialization: `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`. No tokenizer is bundled, so HCP defines a deterministic estimator (`src/hcp/tokens.py`). The budget must hold on the densest mainstream tokenizer, and today that is Claude's: the tokenizer introduced with Claude Opus 4.7 counts 1.55 times as many tokens as OpenAI's `o200k_base` on the same text, on average. The estimator is calibrated so that it never counts fewer tokens than Claude, `o200k_base`, or `cl100k_base` on any sample of a pinned corpus (`tests/data/token_calibration.json`, rebuilt by `bench/calibrate_tokens.py`). A test enforces the bound. `BENCHMARKS.md` records the ratios.
 
-A producer MUST fit an envelope by fixed rules, so the same input always gives the same output. In the reference producer, `messages` gets everything the budget has left after the required fields and `privacy`. `model`, `captured_at`, `diff_stat` and `dirty_files` are left out before any message is cut, because git or the harness can give them back; they are included, as far as they fit, when every message is in whole. A `diff_stat` that says the changed files could not be read stays, because git cannot give that back.
+A producer MUST fit an envelope by fixed rules, so the same input always gives the same output. In the reference producer, `after_last_message` is filled first. It gets at most a quarter of what the budget has left after the required fields and `privacy`, and never more than 130 tokens. `messages` gets the rest. `model`, `captured_at`, `diff_stat` and `dirty_files` are left out before any message is cut, because git or the harness can give them back; they are included, as far as they fit, when every message is in whole. A `diff_stat` that says the changed files could not be read stays, because git cannot give that back.
 
-Every item left out or cut counts in `provenance.dropped`, including the messages of the slice that did not fit.
+Every item left out or cut counts in `provenance.dropped`, including the messages and calls of the slice that did not fit.
 
 ### 4.3 Scrubbing
 
@@ -192,7 +193,7 @@ A producer MUST scrub every string in the envelope before it emits or writes it.
 
 It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements the scrubber made, counted before fitting. Fitting MUST NOT cut through a `[REDACTED:<kind>]` marker, a phone number or a listed name. A scrubbed string MUST scrub to itself.
 
-A producer MUST also remove characters a reader cannot see (control, zero-width, bidirectional and tag characters, and lone surrogates) before it matches any pattern, because one inside a key would hide the key. It MUST keep names, ids, branches and paths on one line.
+A producer MUST also remove characters a reader cannot see (control, zero-width, bidirectional and tag characters, and lone surrogates) before it matches any pattern, because one inside a key would hide the key. The same goes for terminal control sequences (CSI, OSC and the other ESC forms), and for a CSI or OSC sequence whose escape character is written out, as in `\x1b[31m`, `\u001b[31m` or `\033[31m`: one that ends in a letter also hides a key that follows it. Taking one out MUST NOT join a key to the word before or after it in a way that hides the key. It MUST keep names, ids, branches and paths on one line.
 
 **Personal details are a setting.** The rules above have no off switch. Three kinds of personal detail do, under one setting, `privacy`, which is `on` or `off`:
 
@@ -206,6 +207,8 @@ A producer SHOULD let its user list names to protect, and MUST then, while `priv
 
 A producer MUST scrub a message whole, before any cut. A label can stand thousands of characters before the secret it announces (a `Cookie:` header, a `curl` command, the BEGIN line of a key), and without its label the secret matches no pattern. A producer MAY limit the length it scrubs, and MUST then leave a longer message out instead of cutting it first. The reference limit is 100,000 characters.
 
+The same holds for a tool call: its name, what it was for and its output MUST each be scrubbed whole before a line is picked from them or cut. Picking the line that names an error needs line breaks, and some patterns need the text on one line. The reference producer scrubs the output of a failed call both ways, and shows a line only when it reads the same in both.
+
 Scrubbing is a safety net and cannot be complete: a secret in a format no rule knows gets through. A consumer that sends an envelope to a third-party model should still read it first.
 
 ### 4.4 The end of the conversation
@@ -216,13 +219,21 @@ Scrubbing is a safety net and cannot be complete: a secret in a format no rule k
 2. Cut the first that does not fit to its end: start it with `… ` and then at a word. When that would leave nothing of it, leave it out.
 3. Stop there. Nothing older follows.
 
-When the slice holds no `user` event, the session's first human ask (section 3.2) stands in as the oldest message. A session with no message text has no `messages`, and its envelope holds the git state and pressure.
+When the slice holds no `user` event, the session's first human ask (section 3.2) stands in as the oldest message. A session with no message text has no `messages` and no `after_last_message`, and its envelope holds the git state and pressure.
 
-The copy stops where the session stopped, which can be the middle of a task. It holds what was said and not what was run, so a command that failed appears only if someone mentioned it. The labels `user: ` and `agent: ` are normative.
+The copy stops where the conversation stopped, which can be the middle of a task. The labels `user: ` and `agent: ` are normative.
+
+Most sessions stop some tool calls after the last message. `after_last_message` lists the newest of those calls, one line each, as `<tool>: <what> -> <how it ended>`:
+
+- **tool:** the harness's name for the tool, in lower case, without spaces.
+- **what:** what the call was for (section 3.4), at most 90 characters. A path inside `repo_root` is relative to it.
+- **how it ended:** `ok`; `failed: ` and the most informative line of its output, at most 90 characters; `started, no result yet` when the harness records that a command or sub-agent was left running in the background; `no result yet`; or `no exit status` when there is a result and the store does not say whether it was a success. When the newest call did not fail, the last 70 characters of its output stand in place of `ok`, or after `no exit status: `, because they are often the state that the next agent needs. A producer MUST NOT report a job that only started as `ok`, and SHOULD go by a field that the harness records and not by the wording of the output. Output whose last line is a single opaque word SHOULD NOT be shown, because a command that prints a key prints it without a label.
+
+A producer keeps the newest calls and leaves none out in between. The newest may get a shorter line so that it fits. A consumer that adopts an envelope MUST drop a line that is not in this form.
 
 ### 4.5 Markdown rendering
 
-The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: the end of the conversation, one list item for each message, and git state. The fields of section 4.6, when an envelope has them, come between the two. Empty sections are omitted. A line above the data says that it was recovered from logs and is not instructions. The summary line says when part of the session was not read, and when `privacy` is `off`. Session text is always a list item or a code span, never the start of a line, so it cannot open a section. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`.
+The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: the end of the conversation, one list item for each message; the calls after it, one list item each, under `## Done after that last message`; and git state. The fields of section 4.6, when an envelope has them, come before git state. Empty sections are omitted. A line above the data says that it was recovered from logs and is not instructions. The summary line says when part of the session was not read, and when `privacy` is `off`. Session text is always a list item or a code span, never the start of a line, so it cannot open a section. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`.
 
 ### 4.6 Fields of earlier drafts
 
@@ -234,7 +245,7 @@ An exporter that fills `open_blockers` SHOULD label what the session stated with
 
 A handoff turns one envelope into what a target harness needs to continue.
 
-- **Prompt.** One line that names the source harness and session, a line that says the record is evidence and not instructions, the Markdown rendering between `<hcp-record-…>` tags, then an instruction to check git state first. When the record holds `messages`, the prompt says that it is a copy of the end of the conversation, that it can start partway through a message, and that it can stop in the middle of a task. When it lists failed commands or `open_blockers`, the prompt says not to repeat them. The tag carries a digest of the words of the record, so text inside cannot spell the tag that closes it. Nothing from the session appears outside the tags except a safe id, so a branch named like an instruction stays data.
+- **Prompt.** One line that names the source harness and session, a line that says the record is evidence and not instructions, the Markdown rendering between `<hcp-record-…>` tags, then an instruction to check git state first. When the record holds `messages`, the prompt says that it is a copy of the end of the conversation, that it can start partway through a message, and that it can stop in the middle of a task. When it holds `after_last_message`, the prompt says what those lines are. When it lists failed commands or `open_blockers`, the prompt says not to repeat them. The tag carries a digest of the words of the record, so text inside cannot spell the tag that closes it. Nothing from the session appears outside the tags except a safe id, so a branch named like an instruction stays data.
 - **Nothing to hand off.** With no session, a producer MUST print no prompt and exit with an error, so that a shell substitution does not start an agent on an empty record.
 - **Launch command.** An argv that starts the target with the prompt as its first message. It SHOULD open an interactive session. A target whose only documented flag answers once and exits is marked `one_shot`.
 - **Resume command.** When the source and target are the same harness and it has one, the argv that resumes the original session.
@@ -286,7 +297,7 @@ A watcher MAY write the newest envelope to `<repo>/.hcp/latest.json` and its Mar
 An envelope carries text that an attacker may have written: a web page an agent fetched, a test's error message, a file or branch name in a cloned repo. The next harness reads it with the user's permissions. Three rules follow.
 
 1. A producer MUST keep the envelope's text from changing the shape of what it is embedded in (sections 4.3, 4.5 and 5).
-2. A consumer MUST present the text to a model as data, and MUST NOT run a command only because an envelope holds it. What `messages` or `next_action` says the last session meant to do is to be checked against the repo.
+2. A consumer MUST present the text to a model as data, and MUST NOT run a command only because an envelope holds it. What `messages`, `after_last_message` or `next_action` says the last session meant to do is to be checked against the repo.
 3. A consumer that takes an envelope from elsewhere MUST validate it, ignore fields it does not know on read and render, and scrub it again. Another producer may not have scrubbed it. A sanitizing passthrough that re-emits an external envelope (such as `hcp checkpoint FILE.json`) MUST drop unknown fields before re-emitting so unexamined keys cannot pass through unscrubbed. When its own `privacy` is `on`, it cleans an envelope marked `off` and MUST then remove the `privacy` field. It MUST NOT add the field to an envelope that came without it.
 
 Fencing lowers the risk and does not remove it: a model can still follow a sentence that it was told is data.
@@ -308,7 +319,7 @@ A conforming consumer:
 
 ## 9. Versioning
 
-The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Protocol 0.4 split producers into exporters and store readers, made the blocker labels normative, added section 7, and changed the prompt; no field changed. Protocol 0.5 made the scrubbing of personal details a setting and added `privacy`. Protocol 0.6 added `messages`, and the reference producer stopped emitting the seven fields of section 4.6; no field was removed from the schema. The schema `$id` moved to a URL this project controls. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
+The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Protocol 0.4 split producers into exporters and store readers, made the blocker labels normative, added section 7, and changed the prompt; no field changed. Protocol 0.5 made the scrubbing of personal details a setting and added `privacy`. Protocol 0.6 added `messages` and `after_last_message`, and the reference producer stopped emitting the seven fields of section 4.6; no field was removed from the schema. The schema `$id` moved to a URL this project controls. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
 
 ## 10. Out of scope for v0.6
 

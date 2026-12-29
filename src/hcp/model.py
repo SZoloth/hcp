@@ -13,10 +13,11 @@ WARN_PCT = 75.0
 CRITICAL_PCT = 90.0
 
 # Newest events kept per kind (SPEC section 3.4).
-WANT = {"user": 80, "assistant": 80, "command": 12, "edit": 20, "error": 4}
+WANT = {"user": 80, "assistant": 80, "call": 16}
 SAID = ("user", "assistant")   # the kinds that make up the conversation
 SCRUB_CHARS = 100_000          # a longer message is left out: it is scrubbed whole or not at all, and that takes up to a second here
 LEFT_OUT = "(a message of %d characters, too long to check for secrets, was left out)"
+LONG_CALL = "(%d characters, too long to check for secrets, left out)"
 TURN = "\x1e"                  # starts each "user: " or "agent: " part of a user turn that held an hcp record; fold() removes it from any other text
 TAIL_CHARS = 9000              # enough message text for the largest budget: one estimated token covers at most 4.3 characters
 
@@ -26,8 +27,24 @@ SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 # What no reader sees: C0 and C1 controls that str.split() does not already treat as whitespace, soft hyphens,
 # zero-width and bidirectional marks, tag characters and runs of variation selectors (both can spell out text a
 # model reads and a person does not), and lone surrogates, which JSON can carry and UTF-8 cannot.
-_CONTROL = re.compile("[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f"
-                      "\ufeff\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e01ef]|[\ufe00-\ufe0f]{2,}")
+_ZERO_WIDTH = "\xad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e01ef"
+_CONTROL = re.compile("(?:[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f" + _ZERO_WIDTH + "]|[\ufe00-\ufe0f]{2,})+")
+_MARK = "\x00"   # stands where `visible` took something out, until it knows what to leave there
+# The same without what a terminal control sequence is made of.
+_HIDDEN = re.compile("(?:[\x00-\x06\x08\x0e-\x1a\x7f-\x84\x86-\x8f\x91-\x97\x99\x9a" + _ZERO_WIDTH + "]|[\ufe00-\ufe0f]{2,})+")
+# A terminal control sequence, its escape character real or written out ("\\x1b", "\\u001b", "\\033", "\\e"). The groups are for `_gone`.
+_WRITTEN = r"\\{1,4}(?:x1[bB]|x\{1[bB]\}|u001[bB]|u\{1[bB]\}|0?33)"
+_CHARSET = r"[()](?:[AB]|[0-2](?!\d))"   # "(B", but not "(303) 555-0142"
+_SEQUENCE = re.compile(
+    r"(?:(?=[\\\x07\x1b\x90\x98\x9b-\x9f])(?:"   # tried nowhere else, which is most of a text
+    r"\x1b\[\[[A-E]|(?:(?:\x1b|" + _WRITTEN + r"|\\{1,4}[eE])\[(?!REDACTED:)|\x9b)[0-?\x00]*[ -/]*(?P<csi>[@-~])"   # colours, cursor moves
+    r"|(?:\x1b[\]P_^X]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x90\x98\x9b-\x9f\n]*(?:\x07|\x9c|\x1b\\)"   # titles, links: to the end mark
+    r"|(?:" + _WRITTEN + r"|\\{1,4}[eE])[\]P_^X][^\x07\x1b\\\n]*(?:\\{1,4}(?:a|x07|u0007|007)|" + _WRITTEN + r"\\{1,2})"
+    r"|\x1b(?:[\]\\]|" + _CHARSET + r"|(?P<short>[6-9=>cDEFHMNOPVWXZ^_lmno|}~]))"
+    r"|" + _WRITTEN + _CHARSET + r"|(?P<written>" + _WRITTEN + r"[78cDEHMNO=>])"
+    r"|[\x07\x1b\x90\x98\x9b-\x9f]))+")
+_BARE_CODE = re.compile(r"\[[\d;?\x00]{0,20}[mKJHGhl]\x00*")   # what is left of a colour once something else took its escape character
+_IN_WRITTEN = re.compile(r"(\\(?:x\{?1?[bB]?|u\{?0{0,2}1?[bB]?|0?3{0,2}))\x00+(?=[013bB{}\[\]])")   # a mark inside a written escape
 _BREAKS = re.compile("[\t-\r\x1c-\x1f\x85\u2028\u2029]+")
 
 
@@ -85,15 +102,18 @@ class Event:
 
     kind=user|assistant: text is what was said, on one line and otherwise word for word. A user turn that held
       a handoff from hcp holds the messages of its record, each after TURN.
-    kind=command: text is the command line; ok is True/False when the outcome is known; detail is
-      the first meaningful error line when it failed.
-    kind=edit: text is the file path written.
-    kind=error: text is the error message.
+    kind=call: a tool call the agent made. tool is the harness's name for the tool, text says what it was for, on one
+      line, and detail is all of its output, line breaks included. ok is True or False when the store says how it ended,
+      and None when it does not; pending means that the store holds no result, and started that it holds only the news
+      that the job began: a command left running, or a sub-agent sent off.
     """
     kind: str
     text: str
     ok: Optional[bool] = None
     detail: str = ""
+    tool: str = ""
+    pending: bool = False
+    started: bool = False
 
 
 @dataclass
@@ -124,7 +144,8 @@ class Collector:
     """Gathers events newest-first during a reverse scan and says when it has enough.
 
     The messages it keeps are the end of the conversation without a gap: once there is TAIL_CHARS of text, or
-    a message had to be left out, no older one is taken from either speaker."""
+    a message had to be left out, no older one is taken from either speaker. Tool calls are kept only until the first
+    message is: those are the calls made after the newest one."""
 
     def __init__(self, want: Optional[dict] = None):
         self.want = dict(WANT if want is None else want)
@@ -144,25 +165,36 @@ class Collector:
         if not ev.text or not self.wants(ev.kind):
             self._closed = self._closed or bool(ev.text and ev.kind in SAID and self.want.get(ev.kind))
             return
-        if _CONTROL.search(ev.text) or _CONTROL.search(ev.detail):
-            ev = replace(ev, text=_CONTROL.sub("", ev.text), detail=_CONTROL.sub("", ev.detail))
-            if not ev.text:
-                return
+        if ev.kind not in SAID:
+            ev = self._bounded(ev)   # first, so that output nothing will read is not cleaned
+        ev = replace(ev, text=visible(ev.text), detail=visible(ev.detail), tool=visible(ev.tool))
+        if not ev.text:
+            return
         if ev.kind in SAID:
             self._said += len(ev.text)
         self._n[ev.kind] += 1
         self._rev.append(ev)
 
+    def _bounded(self, ev: Event) -> Event:
+        """A call without what nothing will read: only a failure, or the newest call, shows any of its output."""
+        detail = ev.detail if ev.ok is False or not self._n[ev.kind] else ""
+        if len(detail) > SCRUB_CHARS:
+            detail = LONG_CALL % len(detail) if ev.ok is False else ""
+        return replace(ev, text=ev.text if len(ev.text) <= SCRUB_CHARS else LONG_CALL % len(ev.text), detail=detail,
+                       tool=ev.tool if len(ev.tool) <= SCRUB_CHARS else "tool")
+
     def wants(self, kind: str) -> bool:
         """Whether an event of `kind` would still be kept, so a caller can skip the work of building one."""
-        return self._n.get(kind, 0) < self.want.get(kind, 0) and not (kind in SAID and self._tail_done())
+        if self._n.get(kind, 0) >= self.want.get(kind, 0):
+            return False
+        return not self._tail_done() if kind in SAID else not any(self._n.get(k) for k in SAID)
 
     def _tail_done(self) -> bool:
         asked = [k for k in SAID if self.want.get(k)]
         return self._closed or self._said >= TAIL_CHARS or bool(asked) and all(self._n[k] >= self.want[k] for k in asked)
 
     def full(self) -> bool:
-        """Every kind is saturated, or the conversation is: commands and edits older than it are stale."""
+        """Every kind is saturated, or the conversation is."""
         return self._tail_done() or all(self._n[k] >= v for k, v in self.want.items())
 
     def events(self) -> List[Event]:
@@ -208,14 +240,52 @@ def safe_id(session_id: object) -> bool:
     return isinstance(session_id, str) and SAFE_ID.match(session_id) is not None
 
 
+def _code(m: "re.Match[str]") -> str:
+    """What stays of terminal control sequences. The last letter of one can be the start of a key instead, and then the key keeps it."""
+    from hcp.scrub import secret_start   # scrub imports this module
+    text, end = m.string, m.end()
+    if end not in (m.end("csi"), m.end("short"), m.end("written")):
+        return _MARK
+    before, after = (secret_start().match(text, at) is not None for at in (end - 1, end))
+    if m.end("written") == end and (before or not after):   # as likely "\\x1b" and then a word, which hides nothing
+        return m.group("written")
+    return _MARK + text[end - 1] if before and not after else _MARK   # "\x1b[" cut off before "AKIA..."
+
+
+def _bare_code(m: "re.Match[str]") -> str:
+    from hcp.scrub import secret_start
+    return _MARK if secret_start().match(m.string, m.end()) else m.group()
+
+
 def visible(text: str) -> str:
-    """`text` without the characters no reader sees. Whitespace is kept."""
-    return _CONTROL.sub("", text)
+    """`text` without the characters no reader sees and without terminal control sequences. Whitespace is kept, and a space is put
+    where a word would otherwise run into a secret and hide it.
+
+    Every message, call, error and output passes through here before the scrubber's rules, because either can hide a secret."""
+    text = _HIDDEN.sub(_MARK, text)
+    for _ in range(4):   # taking one out can put another together
+        text = _SEQUENCE.sub(_code, text)
+        if _MARK not in text or not _SEQUENCE.search(text.replace(_MARK, "")):
+            break
+        text = _IN_WRITTEN.sub(r"\1", text)
+    text = _BARE_CODE.sub(_bare_code, _CONTROL.sub(_MARK, text))
+    if _MARK not in text:
+        return text
+    parts, breaks, at = text.split(_MARK), [], 0
+    for part in parts[:-1]:
+        at += len(part)
+        breaks.append(at)
+    from hcp.scrub import apart
+    text, at, out = "".join(parts), 0, []
+    for cut in apart(text, breaks):
+        out.append(text[at:cut])
+        at = cut
+    return " ".join(out + [text[at:]])
 
 
 def one_line(text: object) -> str:
     """`text` on one line, its spacing otherwise kept: for paths, where a double space is part of the name."""
-    return visible(_BREAKS.sub(" ", str(text or "")))
+    return _BREAKS.sub(" ", visible(str(text or "")))
 
 
 _TAIL_FRACTION = 0.4

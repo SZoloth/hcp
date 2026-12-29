@@ -18,8 +18,8 @@ from contextlib import closing
 from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, contained, error_line, head_goal, json_obj, known_window,
-                                  open_ro, problem, real_int, repo_root, same_dir, store_errors, text_of, uri_path, user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, contained, head_goal, json_obj, known_window, open_ro,
+                                  problem, real_int, repo_root, same_dir, store_errors, text_of, tool_call, uri_path, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "antigravity"
@@ -27,9 +27,8 @@ LABEL = "Antigravity CLI"
 ENV = ("ANTIGRAVITY_DATA_DIR",)
 
 SHELL_TOOLS = ("run_command",)
-EDIT_TOOLS = ("write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content")   # the last three: older builds
-EDIT_ARGS = ("Path", "TargetFile")
-NOT_DONE = ("RUNNING", "CANCELED", "INVALID")     # an edit in one of these states changed nothing yet
+NOT_DONE = ("CANCELED", "INVALID")     # a call in one of these states changed nothing
+UNPLACED = {"status": None}     # stands for the results of a step when nothing says which call each belongs to
 PATH_ARGS = ("Path", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath", "SearchDirectory", "Cwd")
 BOOKKEEPING = ("CHECKPOINT", "CONVERSATION_HISTORY", "SYSTEM_MESSAGE", "EPHEMERAL_MESSAGE")
 MAX_CONVERSATIONS = 200       # newest transcripts discovery opens to find a workspace the indexes do not give
@@ -39,6 +38,8 @@ REQUEST, REQUEST_END = "<USER_REQUEST>", "</USER_REQUEST>"
 _WORKSPACE = re.compile(r"^[^\w\n]*workspace(?:[ _](?:root|dir|directory|path|uri))?[^\w\n]{0,8}[:=][ \t]*[\"'`]?(file://[^\s\"'`<>]+|/[^\n\"'`<>]+)", re.I | re.M)
 _STAMPS = re.compile(r"\A(?:(?:Created|Completed) At: .*\n?)+")
 _EXIT = re.compile(r"^[^\w\n]*(?:The )?command (?:exited|failed) with (?:exit )?code:? (-?\d{1,10})\.?[ \t]*$", re.I | re.M)
+_TOLD = re.compile(r"\A[^\w\n]*(?:The command completed successfully\.?|(?:The )?command (?:exited|failed) with (?:exit )?code:? -?\d{1,10}\.?)[ \t]*\n"
+                   r"(?:Output:[ \t]*\n)?", re.I)     # the CLI's own words, each matched whole, before a command's output
 _PASSED = re.compile(r"^[^\w\n]*The command completed successfully\.?[ \t]*$", re.I | re.M)
 
 
@@ -279,7 +280,6 @@ class _Scan:
             self.results.append(rec)
 
     def _error(self, text: str) -> None:
-        self.col.add(Event("error", error_line(text, 200)))
         if not self.replied and not self.sig.rate_limited and RATE_LIMIT.search(text):
             self.sig.rate_limited, self.sig.rate_limit_note = True, fold(text, 160)
 
@@ -294,32 +294,28 @@ class _Scan:
         results, self.results = self.results[::-1], []
         if len(results) != len(calls):    # a step is missing or extra, so only a result's own type can place it
             ran = iter([r for r in results if r.get("type") == "RUN_COMMAND"])
-            results = [next(ran, {}) if name in SHELL_TOOLS else {} for name, _ in calls]
-            if sum(name in SHELL_TOOLS for name, _ in calls) != 1:
-                results = [{} for _ in calls]
+            unknown = UNPLACED if results else {}
+            one = sum(name in SHELL_TOOLS for name, _ in calls) == 1
+            results = [next(ran, unknown) if one and name in SHELL_TOOLS else unknown for name, _ in calls]
         for (name, args), result in list(zip(calls, results))[::-1]:
             self._tool(name, args, result)
         self.col.add(assistant_event(text))
 
     def _tool(self, name: str, args: dict, result: dict) -> None:
         text = _result_text(result)
-        refused = result.get("status") == "ERROR"
-        if name in SHELL_TOOLS:
-            cmd = args.get("CommandLine")
-            if not isinstance(cmd, str):
-                return
-            head, _, output = text.partition("\nOutput:")     # the CLI's own words come first; the command's can say anything
+        status = result.get("status")
+        pending = not result or status == "RUNNING"
+        ok: Optional[bool] = None if pending or result is UNPLACED else status != "ERROR" and status not in NOT_DONE
+        if ok and name in SHELL_TOOLS:
+            head = text.partition("\nOutput:")[0]     # the CLI's own words come first; the command's can say anything
             found = _EXIT.search(head)
             code = real_int(result.get("exit_code"))
             if code is None and found:
                 code = int(found.group(1))
-            ok = False if refused else code == 0 if code is not None else True if _PASSED.search(head) else None
-            self.col.add(Event("command", fold(cmd, 200), ok, error_line(output or _EXIT.sub("", head)) if ok is False else ""))
-        elif refused:
-            self.col.add(Event("error", fold("%s: %s" % (name, error_line(text) or "failed"), 200)))
-        elif name in EDIT_TOOLS and result.get("status") not in NOT_DONE:
-            path = next((args[k] for k in EDIT_ARGS if isinstance(args.get(k), str) and args[k]), "")
-            self.col.add(Event("edit", uri_path(path) or path))
+            ok = code == 0 if code is not None else True if _PASSED.search(head) else None
+        if name in SHELL_TOOLS:
+            text = _TOLD.sub("", text)
+        self.col.add(tool_call(name, args, ok, text or (str(status) if ok is False else ""), pending, started=status == "RUNNING" or None))
 
 
 def _result_text(rec: dict) -> str:

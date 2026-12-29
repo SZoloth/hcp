@@ -6,11 +6,11 @@ import os
 import re
 import time
 from functools import lru_cache
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, LARGE_CLAUDE_WINDOW, as_int, context_window_override, error_line,
-                                  first_line, head_goal, iso_ms, model_window, session_files, unquote_json, user_text)
+from hcp.adapters._common import (HOSTILE, LARGE_CLAUDE_WINDOW, as_int, context_window_override, head_goal,
+                                  iso_ms, model_window, session_files, tool_call, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, epoch, fold, home, safe_id
 
 NAME = "claude_code"
@@ -24,12 +24,17 @@ USAGE_VALUE_LIMIT = 64 << 10
 USAGE_FRESH_S = 3600    # older than this, the saved usage says nothing about now
 CWD_SCAN = 256 << 10    # the second, wider head read for a transcript whose first records are large
 
-SHELL_TOOLS = ("Bash",)
-EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+LAUNCHED = ("async_launched", "remote_launched")   # the `status` of an agent that was sent off and not waited for
 
 _CWD = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _CMD_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 _CMD_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+
+
+class Result(NamedTuple):
+    failed: bool
+    text: str
+    started: Optional[bool]   # `_only_started`
 
 
 def root() -> str:
@@ -133,10 +138,6 @@ def _text(content: object) -> str:
     return "\n".join(parts)
 
 
-def _first_error_line(text: str) -> str:
-    return error_line(text) or first_line(text)
-
-
 def _user_text(text: str) -> str:
     t = text.strip()
     name = _CMD_NAME.search(t) if t.startswith("<command-") else None
@@ -203,7 +204,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     stats = tail.TailStats()
     sig = Signals()
     out = Session(ref=ref, signals=sig)
-    results: Dict[str, Tuple[bool, str]] = {}
+    results: Dict[str, Result] = {}
     limit_state: Optional[bool] = None   # None: no assistant turn seen yet; True: newest is a rate limit
     have_ctx = compacted = False
     saw_1m = False
@@ -237,16 +238,11 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                     if model and "[1m]" in model.lower():
                         saw_1m = True
                     if o.get("isApiErrorMessage"):
-                        err = str(o.get("error") or "")
-                        text = _text(content)
-                        if err == "rate_limit":
-                            if limit_state is None:
-                                limit_state = True
-                                sig.rate_limited = True
-                                sig.rate_limited_at = o["timestamp"] if isinstance(o.get("timestamp"), str) else None
-                                sig.rate_limit_note = fold(text or "rate limit", 160)
-                        else:
-                            col.add(Event("error", fold(text or err, 200)))
+                        if o.get("error") == "rate_limit" and limit_state is None:
+                            limit_state = True
+                            sig.rate_limited = True
+                            sig.rate_limited_at = o["timestamp"] if isinstance(o.get("timestamp"), str) else None
+                            sig.rate_limit_note = fold(_text(content) or "rate limit", 160)
                     elif model != "<synthetic>":
                         if limit_state is None:
                             limit_state = False
@@ -261,7 +257,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                         _assistant_events(col, blocks, results)
                 else:
                     if not (o.get("isMeta") or o.get("isCompactSummary")):
-                        _user_events(col, content, results)
+                        _user_events(col, content, results, o.get("toolUseResult"))
                 if col.full() and have_ctx and (out.model or not compacted) and limit_state is not None:
                     early = True
                     break
@@ -298,7 +294,16 @@ def _head_user(o: dict) -> str:
     return " ".join(c for c in (_user_text(t) for t in texts) if c)
 
 
-def _user_events(col: Collector, content: object, results: Dict[str, Tuple[bool, str]]) -> None:
+def _only_started(told: object) -> Optional[bool]:
+    """Whether Claude Code's own record of a result (`toolUseResult`) says that the job was left running. None when it does not say."""
+    if not isinstance(told, dict):
+        return None
+    if told.get("backgroundTaskId") or told.get("status") in LAUNCHED:
+        return True
+    return False if told.get("status") == "completed" else None
+
+
+def _user_events(col: Collector, content: object, results: Dict[str, Result], told: object = None) -> None:
     if isinstance(content, str):
         texts = [content]
     else:
@@ -307,44 +312,25 @@ def _user_events(col: Collector, content: object, results: Dict[str, Tuple[bool,
             if not isinstance(b, dict):
                 continue
             if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str):
-                results[b["tool_use_id"]] = (bool(b.get("is_error")), _text(b.get("content")))
+                if col.wants("call"):
+                    results[b["tool_use_id"]] = Result(bool(b.get("is_error")), _text(b.get("content")), _only_started(told))
             elif b.get("type") == "text" and isinstance(b.get("text"), str):
                 texts.append(b["text"])
     col.add(Event("user", " ".join(c for c in (_user_text(t) for t in texts) if c)))
 
 
-def _assistant_events(col: Collector, blocks: list, results: Dict[str, Tuple[bool, str]]) -> None:
+def _assistant_events(col: Collector, blocks: list, results: Dict[str, Result]) -> None:
     texts = []
     for b in reversed(blocks):
         if not isinstance(b, dict):
             continue
         if b.get("type") == "text" and isinstance(b.get("text"), str):
             texts.append(b["text"])
-        elif b.get("type") == "tool_use":
-            _tool_event(col, b, results)
+        elif b.get("type") == "tool_use" and not any(t.strip() for t in texts):   # what stands before a text was not done after it
+            inp, res = b.get("input"), results.get(b["id"]) if isinstance(b.get("id"), str) else None
+            col.add(tool_call(b.get("name"), inp if isinstance(inp, dict) else {}, None if res is None else not res.failed,
+                              res.text if res else "", pending=res is None, started=res.started if res else None))
     texts.reverse()
     event = assistant_event("\n".join(texts))
     if event.text and event.text != "(no content)":
         col.add(event)
-
-
-def _tool_event(col: Collector, b: dict, results: Dict[str, Tuple[bool, str]]) -> None:
-    name = b.get("name")
-    inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-    res = results.get(b.get("id")) if isinstance(b.get("id"), str) else None
-    failed = res is not None and res[0]
-    kind = "command" if name in SHELL_TOOLS else "error"
-    detail = _first_error_line(res[1]) if failed and col.wants(kind) else ""
-    if name in SHELL_TOOLS:
-        cmd = inp.get("command")
-        if isinstance(cmd, str):
-            col.add(Event("command", fold(cmd, 200), None if res is None else not failed, detail))
-        return
-    if failed and (res[1].startswith("[Request interrupted") or "doesn't want to proceed" in res[1]):
-        return
-    if name in EDIT_TOOLS and not failed:
-        path = inp.get("file_path") or inp.get("notebook_path")
-        if isinstance(path, str):
-            col.add(Event("edit", path))
-    elif failed:
-        col.add(Event("error", fold("%s: %s" % (name, detail), 200)))

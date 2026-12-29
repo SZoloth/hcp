@@ -70,6 +70,14 @@ class Prompt(unittest.TestCase):
         self.assertIn("Verify git state first", text)
         self.assertNotIn("conversation", text)
 
+    def test_the_prompt_says_what_the_list_of_calls_is_only_when_there_is_one(self):
+        cp = dict(envelope.build(None, tempfile.gettempdir()), messages=["user: Fix it"])
+        self.assertNotIn(handoff.AFTER, handoff.prompt(cp))
+        cp["after_last_message"] = ["bash: make -> failed: boom"]
+        text = handoff.prompt(cp)
+        self.assertIn(handoff.CONVERSATION + " " + handoff.AFTER + "\n", text)
+        self.assertIn("## Done after that last message\n- bash: make -> failed: boom\n", text)
+
     def test_an_older_checkpoint_still_warns_about_its_blockers(self):
         cp = dict(envelope.build(None, tempfile.gettempdir()), open_blockers=["make failed: boom"])
         text = handoff.prompt(cp, exported=True)

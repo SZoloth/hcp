@@ -39,7 +39,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 from hcp import tail
-from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, error_line, iso_ms, known_window, problem, real_int, user_text
+from hcp.adapters._common import HOSTILE, RATE_LIMIT, as_int, iso_ms, known_window, problem, real_int, tool_call, user_text
 from hcp.model import (Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home,
                        safe_id)
 
@@ -66,11 +66,6 @@ SKIP_PARENT = ("subagentInfo", "parentComposerId")
 # Tools, matched on the lowercased `toolFormerData.name`.
 SHELL_TOOLS = ("run_terminal_cmd_v2", "run_terminal_command_v2", "run_terminal_cmd", "run_terminal_command",
                "bash", "shell")
-EDIT_TOOLS = ("edit_file", "edit_file_v2", "search_replace", "write", "write_file", "create_file",
-              "apply_patch", "multi_edit", "multiedit", "reapply")
-ARG_PATH_KEYS = ("target_file", "file_path", "path", "relative_workspace_path", "filePath", "relativeWorkspacePath",
-                 "targetFile")
-ARG_COMMAND_KEYS = ("command", "cmd")
 ARG_PATCH_KEYS = ("patch", "input", "diff")
 EXIT_KEYS = ("exitCode", "exit_code", "exitCodeV2")
 DETAIL_KEYS = ("error", "stderr", "output", "message")
@@ -291,16 +286,13 @@ def _result(tool: dict) -> dict:
     return v if isinstance(v, dict) else _obj(v)
 
 
-def _edit_paths(args: dict) -> List[str]:
-    for key in ARG_PATH_KEYS:
-        if isinstance(args.get(key), str) and args[key]:
-            return [args[key]]
+def _patched(args: dict) -> str:
+    """The files a patch changes, "" when the arguments hold no patch."""
     for key in ARG_PATCH_KEYS:
-        if isinstance(args.get(key), str):
-            found = _PATCH_FILE.findall(args[key])
-            if found:
-                return [p.strip() for p in found[:5]]
-    return []
+        found = _PATCH_FILE.findall(args[key]) if isinstance(args.get(key), str) else []
+        if found:
+            return ", ".join(p.strip() for p in found)
+    return ""
 
 
 def _window(model: str) -> int:
@@ -638,7 +630,6 @@ class _Scan:
             self.col.add(assistant_event(_text(b)))
 
     def _error(self, message: str, probe: str) -> None:
-        self.col.add(Event("error", fold(message, 200)))
         if not self.replied and not self.limited and RATE_LIMIT.search(probe):
             self.limited, self.note = True, fold(message, 160)
 
@@ -646,32 +637,10 @@ class _Scan:
         name = str(tool.get("name") or "").lower()
         status = str(tool.get("status") or "").lower()
         args, res = _args(tool), _result(tool)
-        if name in SHELL_TOOLS:
-            cmd = next((args[k] for k in ARG_COMMAND_KEYS if isinstance(args.get(k), str)), None)
-            if cmd is None:
-                return
-            code = next((c for c in map(real_int, (res.get(k) for k in EXIT_KEYS)) if c is not None), None)
-            if status in NOT_APPLIED or (code is not None and code != 0):
-                ok: Optional[bool] = False
-            else:
-                ok = True if status in DONE or code == 0 else None
-            detail = _detail(tool, res) if ok is False and self.col.wants("command") else ""
-            self.col.add(Event("command", fold(cmd, 200), ok, detail))
-        elif status in FAILED:
-            detail = _detail(tool, res) if self.col.wants("error") else ""
-            self.col.add(Event("error", fold("%s: %s" % (name, detail) if detail else name, 200)))
-        elif name in EDIT_TOOLS and status not in NOT_APPLIED:
-            for p in reversed(_edit_paths(args)):     # newest first, like the scan
-                self.col.add(Event("edit", p))
-
-
-def _detail(tool: dict, res: dict) -> str:
-    """The most informative line of a failed tool's own error or output, "" when it has none."""
-    for source in (tool.get("error"), *(res.get(k) for k in DETAIL_KEYS)):
-        detail = error_line(source) if isinstance(source, str) else ""
-        if detail:
-            return detail
-    return ""
+        code = next((c for c in map(real_int, (res.get(k) for k in EXIT_KEYS)) if c is not None), None) if name in SHELL_TOOLS else None
+        ok = False if status in NOT_APPLIED or code else True if status in DONE or code == 0 else None
+        output = next((s for s in (tool.get("error"), *(res.get(k) for k in DETAIL_KEYS)) if isinstance(s, str) and s.strip()), "")
+        self.col.add(tool_call(name, args, ok, output or (status if ok is False else ""), pending=ok is None, what=_patched(args)))
 
 
 def _chat_context(composer: dict) -> Optional[int]:

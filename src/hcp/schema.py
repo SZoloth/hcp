@@ -60,6 +60,8 @@ SCHEMA = {
         "messages": {"type": "array", "items": _STR,
                      "description": "the end of the conversation, word for word after scrubbing, oldest first: 'user: ...' or "
                                     "'agent: ...'. The first may be cut at its start, marked with '\u2026 '"},
+        "after_last_message": {**_STRS, "description": "the tool calls the agent made after the newest of messages, oldest first: "
+                                                       "'<tool>: <what> -> <how it ended>'"},
         "goal": {**_SHORT, "description": "the session's first human ask"},
         "recent_intents": {**_STRS, "description": "the human's recent asks, oldest first, harness noise removed; "
                                                    "the ask that equals goal is left out"},

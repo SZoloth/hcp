@@ -10,7 +10,7 @@ import unicodedata
 from typing import Dict, Iterable, List, Pattern, Tuple
 
 from hcp.model import visible
-from hcp.scrub import KINDS
+from hcp.scrub import KINDS, word_start
 
 MAX_BYTES = 1 << 20
 MAX_NAMES = 10000
@@ -19,9 +19,9 @@ _MARKER = re.compile(r"\[REDACTED(?::(?:%s)\]|\]|(?::[a-z_]*)?(?=…|$))" % "|".
 _JOIN = r"[\s._-]*"              # "Dana Whitfield" is also dana.whitfield, dana_whitfield and DanaWhitfield
 # A name stands at the edges of a word. "_" counts as an edge, so a name inside a snake_case file name is
 # found. A name that itself starts or ends with punctuation ("$ecret") needs no edge there,
-# nor does one in a script that puts no space between words. The "n" of a literal "\\n" is not part of a word.
+# nor does one in a script that puts no space between words. The "n" of a literal "\\n" is not part of a word, nor is any other escape.
 _UNSPACED = "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U0003ffff"
-_STARTS = re.compile(r"(?:(?<![^\W_])|(?<=\\[nrt]))\S|[^\w\s]|[%s]" % _UNSPACED)
+_STARTS = re.compile(word_start(r"^\W_") + r"\S|[^\w\s]|[%s]" % _UNSPACED)
 _END = r"(?![^\W_])"
 _END_OR_DIGIT = r"(?![^\W\d_])"   # dana_whitfield2.py. Not for a short name, which could be part of a hex id
 _LONG = 5

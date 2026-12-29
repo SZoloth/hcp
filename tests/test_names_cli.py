@@ -37,6 +37,14 @@ class NamesCase(unittest.TestCase):
         claude_code.append(self.store, {"type": role, "sessionId": "x", "cwd": self.repo, "timestamp": "2026-02-01T00:00:00.000Z",
                                         "message": {"role": role, "content": content}})
 
+    def call(self, name, args, output, failed=False):
+        """A tool call after the newest message, and its result."""
+        self.ran = getattr(self, "ran", 0) + 1
+        base = {"sessionId": "x", "cwd": self.repo, "timestamp": "2026-02-01T00:00:02.000Z"}
+        claude_code.append(self.store, dict(base, type="assistant", message={"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t%d" % self.ran, "name": name, "input": args}]}), dict(base, type="user", message={"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t%d" % self.ran, "is_error": failed, "content": output}]}))
+
     def hcp(self, *args, input=None, **env):
         return run_cli(args, env=dict(self.env, **env), cwd=self.repo, input=input)
 
@@ -71,6 +79,27 @@ class EveryOutput(NamesCase):
             self.assertLessEqual(tokens.count_json(cp), min(budget, schema.MAX_TOKENS))
             self.assertGreaterEqual(cp["redactions_applied"], 3)
             again = self.hcp("checkpoint", "-", "--max-tokens", str(budget), "--names", str(self.list), input=r.stdout)
+            self.assertEqual(json.loads(again.stdout), cp)
+
+    def test_calls_after_the_last_message(self):
+        """In the description, a path, the tool's name, an error, the newest output, and across each place where a line is cut."""
+        pad = "word " * 15
+        calls = [("Bash", {"command": "x", "description": pad + "for Dana Whitfield at 303-555-0142"}, "ok", False),
+                 ("Read", {"file_path": self.repo + "/src/dana_whitfield.py"}, "ok", False),
+                 ("mcp__crm__dana_whitfield", {"query": "Dana Whitfield"}, "ok", False),
+                 ("Bash", {"command": "make"}, "Error: " + pad + "Dana Whitfield (303) 555-0142 dana.whitfield@example.com", True),
+                 ("Bash", {"command": "make"}, "done for Dana Whitfield " + "x" * 48 + " ok 1", False),
+                 ("Bash", {"command": "make"}, "mail dana.whitfield@example.com or 303-555-0142", False)]
+        for call in calls:
+            self.call(*call)
+            for form in ("json", "md"):
+                r = self.hcp("checkpoint", "claude_code", "--format", form, "--names", str(self.list))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertClean(r.stdout)
+            cp = json.loads(self.hcp("checkpoint", "claude_code", "--names", str(self.list)).stdout)
+            self.assertEqual(validate.errors(cp), [])
+            self.assertTrue(cp["after_last_message"])
+            again = self.hcp("checkpoint", "-", "--names", str(self.list), input=json.dumps(cp).encode())
             self.assertEqual(json.loads(again.stdout), cp)
 
     def test_files(self):

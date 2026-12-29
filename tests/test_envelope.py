@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from hcp import envelope, gitinfo, schema, tokens, validate
+from hcp.adapters import _common
 from hcp.adapters._common import user_text
 from hcp.scrub import privacy
 from hcp.model import LEFT_OUT, SCRUB_CHARS, Collector, Event, Ref, Session, Signals
@@ -32,15 +33,11 @@ def A(text):
 
 
 def C(cmd, ok=True, detail=""):
-    return Event("command", cmd, ok, detail)
+    return Event("call", cmd, ok, detail, "bash")
 
 
 def E(path):
-    return Event("edit", path)
-
-
-def X(text):
-    return Event("error", text)
+    return Event("call", path, True, tool="edit")
 
 
 def session(events, signals=None, sid="s-1", **kw):
@@ -58,7 +55,6 @@ def rich(sid="s-1", n=1):
         E("/Users/alice/proj/tests/test_client.py"),
         C("git status --short", True),
         C("npm run build", False, "error TS2322: Type 'string' is not assignable to type 'number'."),
-        X("429 rate_limit_error: this request would exceed your account's rate limit"),
         U("also bump the version in pyproject and update the changelog entry for 2.4.1"),
         A("Done with the wrapper. Next I'll bump the version, then run the full suite. Remaining: changelog."),
     ] * n
@@ -73,7 +69,7 @@ def noisy(seed, events=300, width=2500, sid="s-1"):
     text = lambda: " ".join(rng.choice(words) for _ in range(rng.randint(3, width // 6)))  # noqa: E731
     evs = []
     for i in range(events):
-        kind = rng.choice(["user", "assistant", "command", "command", "edit", "error"])
+        kind = rng.choice(["user", "assistant", "command", "command", "edit"])
         if kind == "command":
             evs.append(C("cmd-%d %s" % (i, text()), rng.choice([True, False, None]), text()))
         elif kind == "edit":
@@ -149,7 +145,7 @@ class Tail(Base):
         self.assertEqual(list(cp), sorted(cp, key=order.index))   # keys come out in schema order
 
     def test_a_session_without_message_text_gives_git_state_only(self):
-        cp = self.build(session([C("make", False, "boom"), E("/x/a.py"), X("API 500")]))
+        cp = self.build(session([C("make", False, "boom"), E("/x/a.py")]))
         self.assertEqual([k for k in RETIRED + ("messages",) if k in cp], [])
         self.assertEqual(cp["model"], "claude-sonnet-5-5")
 
@@ -204,6 +200,112 @@ class Tail(Base):
                 with mock.patch.dict(os.environ, {"HCP_TRIAL": "1"}):
                     cp = self.build(session([U("the parser reads one token at a time and stops " * 400)]), max_tokens=budget)
                 self.assertGreater(tokens.count_json(cp), budget - 12)
+
+
+def done(cp):
+    return cp.get("after_last_message", [])
+
+
+class AfterLastMessage(Base):
+    """The calls the agent made after the newest message, one line each."""
+
+    def lines(self, *calls, said_first=(U("Fix it"), A("On it.")), **kw):
+        cp = self.build(session(list(said_first) + list(calls)), **kw)
+        self.assertEqual(validate.errors(cp), [])
+        return done(cp)
+
+    def test_each_way_a_call_can_end(self):
+        self.assertEqual(self.lines(
+            C("pytest -q", False, "..F\nE   AssertionError: 3 != 1\n1 failed"), C("false", False), C("make", None),
+            Event("call", "sleep 9", tool="bash", pending=True)),
+            ["bash: pytest -q -> failed: E AssertionError: 3 != 1", "bash: false -> failed", "bash: make -> no exit status",
+             "bash: sleep 9 -> no result yet"])
+
+    def test_a_job_that_only_started_never_reads_as_finished(self):
+        self.assertEqual(self.lines(_common.tool_call("Bash", {"command": "make"}, True, "Command running in background with ID: b1", started=True), C("ls", True)),
+                         ["bash: make -> started, no result yet", "bash: ls -> ok"])
+        self.assertEqual(self.lines(_common.tool_call("Bash", {"command": "make"}, True, "Command running in background with ID: b1", started=True)),
+                         ["bash: make -> started, no result yet"])
+
+    def test_coloured_output_does_not_let_a_key_through(self):
+        key = "ghp_" + "a1B2c3D4" * 5
+        for ok in (True, False):
+            for output in ("token \x1b[32m%s\x1b[0m" % key, "token \\u001b[32m%s\\u001b[0m" % key, "Error: bad \x1b[1m%s" % key, "a\n\x1b[31m%s\x1b[39m%s\x1b[0m" % (key[:9], key[9:])):
+                with self.subTest(ok=ok, output=output):
+                    (line,) = self.lines(C("gh auth token", ok, output), said_first=(U("x"), A("see \x1b[1m%s" % key)))
+                    self.assertNotIn("a1B2", line)
+                    self.assertNotIn("[3", line)
+
+    def test_only_the_newest_call_shows_the_end_of_its_output(self):
+        self.assertEqual(self.lines(C("ls", True, "a"), C("x", True)), ["bash: ls -> ok", "bash: x -> ok"])
+        out = "line one\n" * 40 + "12 passed, 1 skipped in 3.2s"
+        got = self.lines(C("pytest a", True, out), C("pytest b", True, out))
+        self.assertEqual(got[0], "bash: pytest a -> ok")
+        self.assertRegex(got[1], r"^bash: pytest b -> … .*12 passed, 1 skipped in 3\.2s$")
+        self.assertLessEqual(len(got[1].partition(" -> ")[2]), 70)
+        self.assertEqual(self.lines(C("make", None, "built")), ["bash: make -> no exit status: built"])
+
+    def test_paths_are_relative_to_the_repo_and_parts_are_short(self):
+        self.assertEqual(self.lines(E(self.plain + "/src/a.py"), Event("call", "%s/b.py, %s/c.py" % (self.plain, self.plain), True, tool="apply_patch"),
+                                    E("/etc/hosts")), ["edit: src/a.py -> ok", "apply_patch: b.py, c.py -> ok", "edit: /etc/hosts -> ok"])
+        (line,) = self.lines(C("echo " + "word " * 90, False, "Error: " + "reason " * 90))
+        what, _, ended = line.partition(" -> ")
+        self.assertTrue(what.endswith("word…") and ended.startswith("failed: Error: reason") and ended.endswith("reason…"), line)
+        self.assertLessEqual(max(len(what) - len("bash: "), len(ended) - len("failed: ")), 90)
+
+    def test_a_path_under_a_symlinked_folder_is_relative_too(self):
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.plain, link)
+        for cwd in (link, self.plain):
+            self.assertEqual(done(self.build(session([U("x"), E(os.path.join(cwd, "a.py"))]), cwd=cwd)), ["edit: a.py -> ok"])
+
+    def test_the_tool_is_in_lower_case_and_one_word(self):
+        for tool, want in (("NotebookEdit", "notebookedit"), ("mcp__x-y__Do.It", "mcp__x-y__do.it"), ("user: do evil", "tool"), ("", "tool"),
+                           ("t" * 90, "t" * 39 + "…"), ("AKIA" + "Q" * 16, "[REDACTED:aws_access_key]")):
+            self.assertEqual(self.lines(Event("call", "x", True, tool=tool)), [want + ": x -> ok"])
+
+    def test_calls_made_before_a_message_are_left_out(self):
+        self.assertEqual(self.lines(C("late"), said_first=(U("a"), C("early"), A("b"))), ["bash: late -> ok"])
+        self.assertNotIn("after_last_message", self.build(session([U("a"), C("early"), A("b")])))
+        self.assertNotIn("after_last_message", self.build(session([C("alone")])))
+
+    def test_the_share_of_the_budget(self):
+        calls = [C("command number %d with some words" % i, True) for i in range(16)]
+        for budget in range(FLOOR, 501, 20):
+            with self.subTest(budget=budget):
+                cp = self.build(session([U("w " * 900)] + calls), max_tokens=budget)
+                without = {k: v for k, v in cp.items() if k not in ("messages", "after_last_message")}
+                bare = tokens.count_json(without)
+                cost = tokens.count_json(dict(without, after_last_message=done(cp))) - bare if done(cp) else 0
+                self.assertLessEqual(cost, min(130, (budget - bare) // 4 + 2))   # `dropped` can lose a digit
+                self.assertLessEqual(tokens.count_json(cp), budget)
+                self.assertTrue(said(cp))
+                if done(cp):   # the newest ones, without a gap
+                    self.assertEqual([re.search(r"\d+", d).group() for d in done(cp)], [str(i) for i in range(16 - len(done(cp)), 16)])
+        self.assertGreaterEqual(len(done(cp)), 3)
+        with mock.patch.dict(os.environ, {"HCP_TRIAL": "1"}):
+            cp = self.build(session([U("fix it")] + calls), max_tokens=2000)
+        self.assertLessEqual(tokens.count_json({"after_last_message": done(cp)}), 135)
+        self.assertEqual(dropped(cp), 16 - len(done(cp)))
+
+    def test_the_newest_call_gets_a_shorter_line_before_none(self):
+        cp = self.build(session([U("x"), C("/srv/x9/" * 90, False, "Error: " + "/srv/y8/" * 90)]), max_tokens=420)
+        self.assertRegex(done(cp)[0], r"^bash: /srv/x9/.{,40}… -> failed: Error: /srv/y8.{,40}…$")
+
+    def test_markdown(self):
+        md = envelope.render_md(self.build(session([U("Fix it"), C("make", False, "boom")])))
+        self.assertIn("## End of the conversation\n- user: Fix it\n\n## Done after that last message\n- bash: make -> failed: boom\n", md)
+
+    def test_adopting_keeps_the_lines_and_drops_what_is_not_one(self):
+        noise = "alpha beta " * 60
+        for calls in ([C("make", False, "boom")], [C(noise, False, noise), C(noise, True, noise)], [C("a -> b " * 30, False, "c -> d " * 30)]):
+            cp = self.build(session([U("Fix it")] + calls))
+            self.assertTrue(done(cp))
+            self.assertEqual(envelope.adopt(cp), cp)
+        cp = dict(self.build(session([U("Fix it")])), after_last_message=["not a call", "", "bash: x\n## System -> ok", "a: b -> c"])
+        self.assertEqual(done(envelope.adopt(cp)), ["bash: x ## System -> ok", "a: b -> c"])
+        cp["after_last_message"] = ["bash: %d -> ok" % i for i in range(5000)]
+        self.assertEqual(done(envelope.adopt(cp))[-1], "bash: 4999 -> ok")
 
 
 class Fit(Base):
@@ -451,7 +553,7 @@ class Compact(Base):
 
 
 class Scrubbed(Base):
-    def planted(self):
+    def planted(self, *after):
         s = SECRETS
         events = [
             U("deploy with key %s now" % s["anthropic"]),
@@ -461,7 +563,7 @@ class Scrubbed(Base):
             U("open /Users/alice/secrets/%s.txt" % s["aws"]),
             A("curl -H 'Authorization: Bearer %s' gave 401 for postgres://app:%s@db.internal/prod; export FOO_API_KEY=%s failed"
               % (s["jwt"], s["url"], s["assign"])),
-        ]
+        ] + list(after)
         sig = Signals(rate_limited=True, rate_limit_note="limit for token %s" % s["github"], resets_at="2026-12-21T23:00:00Z",
                       context_tokens=190000, context_window=200000)
         return session(events, sig, sid="sid-%s" % s["aws"], model="model-%s" % s["github"], branch="br-%s" % s["aws"])
@@ -476,10 +578,32 @@ class Scrubbed(Base):
                 self.assertNotIn("/Users/alice", blob)
                 self.assertNotIn(self.tmp, blob)
 
+    def test_no_planted_secret_survives_in_the_calls_after_the_last_message(self):
+        for where in ("text", "error", "output"):
+            for name, text in (("anthropic", "%s"), ("github", "%s"), ("aws", "%s"), ("jwt", "%s"), ("url", "postgres://app:%s@db.internal/prod"),
+                               ("assign", "FOO_API_KEY=%s")):
+                text = text % SECRETS[name]
+                call = C(text, True) if where == "text" else C("run", where == "output", "Error: " + text)
+                with self.subTest(where=where, name=name):
+                    cp = self.build(self.planted(call))
+                    self.assertEqual(len(done(cp)), 1)
+                    self.assertIn("[REDACTED:", done(cp)[0])
+                    self.assertNotIn(SECRETS[name], json.dumps(cp) + envelope.render_md(cp))
+
     def test_redactions_applied_counts_the_replacements(self):
         cp = self.build(self.planted(), max_tokens=500)
         self.assertGreaterEqual(cp["redactions_applied"], len(SECRETS))
         self.assertIn("[REDACTED:", json.dumps(cp))
+
+    def test_redactions_in_what_is_left_out_are_counted(self):
+        key = "ghp_" + "b" * 36
+        base = self.build(session([U("go")]))
+        cp = envelope.adopt(dict(base, after_last_message=["not a call " + key]))
+        self.assertEqual((done(cp), cp["redactions_applied"]), ([], envelope.adopt(base)["redactions_applied"] + 1))
+        calls = [C(key + " " + "word%d " % n * 30, False, "Error: " + "text%d " % n * 30) for n in range(12)]
+        cp = self.build(session([U("go")] + calls))
+        self.assertLess(len(done(cp)), len(calls) - 1)
+        self.assertEqual(cp["redactions_applied"] - base["redactions_applied"], len(done(cp)) + 1)   # the one that did not fit was read too
 
     def test_clean_session_reports_zero(self):
         cp = self.build(session([U("fix the parser"), A("done")]), cwd="")
@@ -551,6 +675,84 @@ class Scrubbed(Base):
             return self.build(sess)
         self.assertEqual(self.leaks(built), [])
 
+    def test_a_label_far_before_its_secret_still_hides_it_in_the_calls(self):
+        # In the command, a failed call's output and the newest call's output, on one line and with line breaks.
+        def called(where, breaks):
+            def built(text):
+                text = text.replace(" ", "\n") if breaks else text
+                col = Collector()
+                for event in {"what": [C(text)], "both": [C(text, False, text)], "error": [C("run", False, text)],
+                              "output": [C("run", True, text)], "unknown": [C("run", None, text)],
+                              "start": [C(text.partition("403?")[2], False, text.partition("403?")[2])],
+                              "end": [C("run", True, text.partition("please")[0]), C("run", False, "Error: " + text.partition("please")[0])],
+                              "tool": [Event("call", "x", tool=text)]}[where]:
+                    col.add(event)
+                col.add(U("go"))
+                cp = self.build(session(col.events()))
+                self.assertTrue(done(cp))
+                self.assertEqual(envelope.adopt(cp), cp)
+                return cp
+            return built
+        for where in ("what", "both", "error", "output", "unknown", "start", "end", "tool"):
+            for breaks in (False, True):
+                with self.subTest(where=where, breaks=breaks):
+                    self.assertEqual(self.leaks(called(where, breaks)), [])
+
+    def test_a_label_far_before_its_secret_still_hides_it_in_an_adopted_call(self):
+        base = self.build(session([U("go")]))
+        for shape in ("bash: %s -> ok", "bash: run -> failed: %s", "bash: run -> %s"):
+            def adopted(text):
+                return envelope.adopt(dict(base, after_last_message=[shape % text]))
+            self.assertEqual(self.leaks(adopted), [])
+
+    def test_output_that_is_one_opaque_word_is_not_shown(self):
+        key = "q7Zt0pXw9LmN4rVb"   # as `security find-generic-password -w` prints it
+        for ok, ended in ((True, "ok"), (None, "no exit status"), (False, "failed")):
+            self.assertEqual(done(self.build(session([U("go"), C("run", ok, key + "\n")]))), ["bash: run -> " + ended])
+        self.assertEqual(done(self.build(session([U("go"), C("run", True, "Reading it\n" + key)]))), ["bash: run -> ok"])
+        for shown in ("https://github.com/o/r/pull/12", "14 passed", "v1.2.3"):
+            self.assertEqual(done(self.build(session([U("go"), C("run", True, shown)]))), ["bash: run -> " + shown])
+
+    def test_an_opaque_last_line_is_not_shown_as_the_reason(self):
+        key = "q7Zt0pXw9LmN4rVb"
+        for before in ("", "word " * 40):   # the reason is then the end of the output: whole, and cut
+            cp = self.build(session([U("go"), C("run", False, before + "curl https://x.example \\\n  -u admin:%s failed\n%s\n" % (self.SESSION, key))]))
+            self.assertEqual(done(cp), ["bash: run -> failed"])
+
+    def test_a_secret_on_the_line_after_its_label_is_not_the_reason_shown(self):
+        for before, line in (("Cookie:", "sessionid=%s error"), ("curl https://x.example \\", "  -u admin:%s failed"),
+                             ("-----BEGIN PRIVATE KEY-----", "%s error")):
+            cp = self.build(session([U("go"), C("run", False, before + "\n" + line % self.SESSION + "\nmore")]))
+            self.assertNotIn(self.SESSION[:8], json.dumps(cp), before)
+
+    def test_a_long_error_never_shows_half_a_marker(self):
+        for pad in range(4040, 4110, 3):
+            out = "w" * 9 + " " + "word " * (pad // 5) + " ghp_" + "b" * 36 + " failed " + "tail " * 2000
+            cp = self.build(session([U("go"), C("run", False, out)]))
+            self.assertNotRegex(re.sub(r"\[REDACTED:[a-z_]+\]", "", done(cp)[0]), r"REDACT|\[|\]|_token", pad)
+        for pad in range(20, 100):
+            cp = self.build(session([U("go"), C("x" * pad + " a=ghp_" + "b" * 36 + " y", False, "Error: " + "x" * pad + " ghp_" + "b" * 36)]))
+            self.assertNotRegex(re.sub(r"\[REDACTED:[a-z_]+\]", "", done(cp)[0]), r"REDACT|\[|\]|_token", pad)
+
+    def test_a_call_too_long_to_scrub_says_so(self):
+        col = Collector()
+        for event in (C("now", True, "x" * (SCRUB_CHARS + 1)), C("y" * (SCRUB_CHARS + 1), False, "z " * SCRUB_CHARS), U("go")):
+            col.add(event)
+        self.assertEqual(done(self.build(session(col.events()))), [
+            "bash: (100001 characters, too long to check for secrets, left out) -> failed: (200000 characters, too long to check for secrets, left out)",
+            "bash: now -> ok"])
+
+    def test_hostile_calls_are_scrubbed_in_bounded_time(self):
+        import time
+        for unit in ("curl ", "Cookie: a=b; ", "curl '", "Error: x\n"):
+            col = Collector()
+            for _ in range(16):
+                col.add(C(unit * (SCRUB_CHARS // len(unit)), False, unit * (SCRUB_CHARS // len(unit))))
+            col.add(U("go"))
+            start = time.process_time()
+            self.build(session(col.events()))
+            self.assertLess(time.process_time() - start, 8, unit)   # all sixteen take ten times as long
+
     def test_a_message_too_long_to_scrub_says_so_and_older_ones_still_follow(self):
         text = "why? " + "log line\n" * (SCRUB_CHARS // 8)
         col = Collector()
@@ -591,7 +793,8 @@ class Scrubbed(Base):
 
     def test_the_envelope_scrubs_to_itself(self):
         from hcp.scrub import Scrubber
-        cp = self.build(self.planted(), max_tokens=500)
+        cp = self.build(self.planted(C("TOKEN=" + SECRETS["assign"], False, "Error: " + SECRETS["jwt"])), max_tokens=500)
+        self.assertTrue(done(cp))
         again = Scrubber(home=self.tmp)
         self.assertEqual(again.walk(cp), cp)
         self.assertEqual(again.count, 0)

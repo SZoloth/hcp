@@ -11,6 +11,7 @@ from unittest import mock
 from hcp import tail
 from hcp.adapters import claude_code as cc
 from tests.fixtures import claude_code as fx
+from tests.fixtures import calls
 
 CWD = "/Users/alice/secret-project"
 ENV = ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "OPENCODE_DATA_DIR", "HCP_CONTEXT_WINDOW")
@@ -44,7 +45,7 @@ class Base(unittest.TestCase):
         return cc.load(ref, **kw)
 
     def kinds(self, sess, kind):
-        return [e for e in sess.events if e.kind == kind]
+        return calls(sess, kind) if kind in ("command", "edit", "error") else [e for e in sess.events if e.kind == kind]
 
 
 class PlanQuota(Base):
@@ -205,8 +206,8 @@ class LoadTests(Base):
         sess = self.load(path)
         for e in sess.events:
             self.assertNotRegex(e.text + e.detail, "[\x00-\x08\x0e-\x1f\x7f-\x9f]")
-        self.assertIn("evil ]52;c;ZWNobw== [2Jclear", [e.text for e in self.kinds(sess, "user")])
-        self.assertIn("/tmp/[31mred.py", [e.text for e in self.kinds(sess, "edit")])
+        self.assertIn("evil clear", [e.text for e in self.kinds(sess, "user")])
+        self.assertIn("/tmp/red.py", [e.text for e in self.kinds(sess, "edit")])
 
     def test_events_filter_noise_and_match_commands(self):
         sess = self.load(self.write())
@@ -224,8 +225,7 @@ class LoadTests(Base):
         self.assertNotIn("internal reasoning", " ".join(asst))
         cmds = self.kinds(sess, "command")
         self.assertEqual([(c.text, c.ok) for c in cmds],
-                         [("pytest -x tests/test_login.py", False), ("pytest -x tests/test_login.py", False),
-                          ("ruff check .", True)])
+                         [("Run test", False), ("Rerun test", False), ("ruff check .", True)])   # its own description, when it has one
         self.assertTrue(cmds[0].detail.startswith("FAILED tests/test_login.py::test_login - AssertionError: token"))
         self.assertTrue(cmds[1].detail.startswith("FAILED tests/test_login.py::test_login - AssertionError: assert"))
         self.assertEqual(cmds[2].detail, "")
@@ -239,7 +239,7 @@ class LoadTests(Base):
     def test_fixture_ends_in_a_coherent_mid_task_stop(self):
         sess = self.load(self.write(rate_limited=True))
         cmds = self.kinds(sess, "command")
-        pytest_runs = [c for c in cmds if c.text.startswith("pytest")]
+        pytest_runs = [c for c in cmds if c.text in ("Run test", "Rerun test")]
         self.assertTrue(pytest_runs and all(c.ok is False for c in pytest_runs), "the login test never passes")
         self.assertIn("AssertionError", pytest_runs[-1].detail)
         last = self.kinds(sess, "assistant")[-1].text
@@ -273,23 +273,65 @@ class LoadTests(Base):
         fx.append(p, bad, r.result(fx.tool_id(bad), "File does not exist.", True))
         sess = self.load(p)
         self.assertNotIn("/Users/alice/secret-project/nope.py", [e.text for e in self.kinds(sess, "edit")])
-        self.assertEqual(self.kinds(sess, "error")[-1].text, "Edit: File does not exist.")
+        self.assertEqual(self.kinds(sess, "error")[-1].text, "edit: File does not exist.")
 
-    def test_api_error_is_error_event_not_rate_limit(self):
+    def test_api_error_is_not_a_rate_limit(self):
         p = self.write()
         r = fx._Rec(CWD, "s1")
         r.n = 500
         fx.append(p, r.api_error("server_error", "API Error: 500 overloaded"))
         sess = self.load(p)
-        self.assertEqual(self.kinds(sess, "error")[-1].text, "API Error: 500 overloaded")
         self.assertFalse(sess.signals.rate_limited)
 
     def test_want_limits_counts(self):
-        sess = self.load(self.write(), want={"command": 2})
-        self.assertEqual([e.kind for e in sess.events], ["command", "command"])
+        sess = self.load(self.write(), want={"call": 2})
+        self.assertEqual([(e.kind, e.tool) for e in sess.events], [("call", "Bash"), ("call", "Bash")])
+
+    def after(self, *records):
+        p = self.write()
+        fx.append(p, *records)
+        return [(e.tool, e.text, e.ok, e.pending) for e in self.load(p).events if e.kind == "call"]
+
+    def test_reads_and_sub_agents_count_and_a_sidechain_does_not(self):
+        r = fx._Rec(CWD, "s1")
+        r.n = 500
+        read, agent, side = (r.tool("Read", {"file_path": "/w/a.py"}), r.tool("Agent", {"prompt": "Look at every file", "description": "Map the code"}),
+                             dict(r.tool("Bash", {"command": "inside"}), isSidechain=True))
+        self.assertEqual(self.after(read, r.result(fx.tool_id(read), "x"), agent, side), [("Read", "/w/a.py", True, False), ("Agent", "Map the code", None, True)])
+
+    def test_a_job_started_in_the_background_has_only_started(self):
+        r = fx._Rec(CWD, "s1")
+        r.n = 500
+        told = "Command running in background with ID: b1. Output is being written to: /tmp/b1.output"
+        for name, args, extra, error, want in (
+                ("Bash", {"command": "make", "run_in_background": True}, None, False, "started"), ("Agent", {"prompt": "x", "run_in_background": True}, None, False, "started"),
+                ("Agent", {"prompt": "x"}, {"isAsync": True, "status": "async_launched", "agentId": "a1"}, False, "started"),
+                ("Agent", {"prompt": "x"}, {"status": "remote_launched", "taskId": "a1"}, False, "started"),
+                ("Bash", {"command": "make"}, {"stdout": "", "backgroundTaskId": "b1"}, False, "started"),   # moved there after it ran for long
+                ("Agent", {"prompt": "x", "run_in_background": True}, {"status": "completed", "agentId": "a1"}, False, True),
+                ("Bash", {"command": "make"}, {"stdout": told, "stderr": ""}, False, True), ("Bash", {"command": "make", "run_in_background": False}, None, False, True),
+                ("Bash", {"command": "make"}, "Error: x", False, True), ("Bash", {"command": "make", "run_in_background": True}, None, True, False)):
+            with self.subTest(name=name, args=args, extra=extra, error=error):
+                call = r.tool(name, args)
+                result = r.result(fx.tool_id(call), told, error)
+                if extra is not None:
+                    result["toolUseResult"] = extra
+                p = self.write()
+                fx.append(p, call, result)
+                e = [e for e in self.load(p).events if e.kind == "call"][-1]
+                self.assertEqual("started" if e.started else e.ok, want)
+                self.assertEqual((e.started, e.started), (e.pending, e.ok is None))
+        call = r.tool("Bash", {"command": "make", "run_in_background": True})
+        self.assertEqual(self.after(call), [("Bash", "make", None, True)])
+
+    def test_a_call_that_stands_before_the_text_of_its_turn_was_made_before_it(self):
+        r = fx._Rec(CWD, "s1")
+        r.n = 500
+        call = lambda n: {"type": "tool_use", "id": n, "name": "Bash", "input": {"command": n}}  # noqa: E731
+        self.assertEqual(self.after(r.assistant([call("a"), fx.text_block("Then:"), call("b"), call("c")])), [("Bash", "b", None, True), ("Bash", "c", None, True)])
 
     def test_window_closes_at_oldest_kept_user_ask(self):
-        sess = self.load(self.write(), want={"user": 1, "assistant": 0, "command": 50})
+        sess = self.load(self.write(), want={"user": 1, "assistant": 0, "call": 50})
         kinds = [e.kind for e in sess.events]
         self.assertEqual(kinds[0], "user")
         self.assertEqual(kinds.count("user"), 1)

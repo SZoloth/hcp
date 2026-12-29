@@ -54,12 +54,12 @@ class LoadFile(GenericCase):
         self.assertEqual([(e.kind, e.text, e.ok, e.detail) for e in s.events], [
             ("user", "Fix the build", None, ""),
             ("assistant", "Running make.", None, ""),
-            ("command", "make", False, "make: *** [all] Error 2"),
             ("assistant", "Patched it.", None, ""),
-            ("command", "make test", True, ""),
-            ("command", "make lint", None, ""),
             ("user", "thanks a lot", None, ""),
         ])
+        self.assertEqual([(e.tool, e.text, e.ok, e.detail, e.pending) for e in generic.load_file(path, want={"call": 9}).events], [
+            ("command", "make", False, "\n make: *** [all] Error 2\nmore", False), ("command", "make test", True, "", False),
+            ("command", "make lint", None, "", True)])
         self.assertFalse(s.truncated)
         self.assertIsNone(s.signals.context_tokens)
         self.assertFalse(s.signals.rate_limited)

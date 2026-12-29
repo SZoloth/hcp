@@ -2,7 +2,6 @@
   "schema": "hcp.checkpoint.v1",
   "source_harness": "claude_code",
   "session_id": "11111111-1111-4111-8111-111111111111",
-  "model": "claude-sonnet-4-5",
   "repo_root": "~/code/app",
   "branch": "main",
   "head_sha": "34319638",
@@ -12,8 +11,7 @@
     "note": "You've hit your session limit · resets 5pm (UTC)"
   },
   "messages": [
-    "user: /review the auth module",
-    "user: Please fix the failing login test in ~/secret-project/x.py. My token is [REDACTED:anthropic_key] and the key is [REDACTED:github_token].",
+    "user: … and the key is [REDACTED:github_token].",
     "agent: I'll run the failing test first to see the error.",
     "user: Also add a regression test please",
     "user: Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.",
@@ -21,10 +19,14 @@
     "user: Rerun the login test, then run the linter.",
     "agent: Lint passes, but test_login still fails on the token expiry assertion. Next I'll check the token expiry comparison in x.py."
   ],
-  "redactions_applied": 5,
+  "after_last_message": [
+    "read: app.py -> ok",
+    "bash: Rerun the login test -> failed: FAILED tests/test_login.py::test_login - assert 401 == 200"
+  ],
+  "redactions_applied": 6,
   "privacy": "off",
   "provenance": {
-    "dropped": 3
+    "dropped": 6
   },
   "files_touched": [
     "src/auth/handlers/session_1.py",

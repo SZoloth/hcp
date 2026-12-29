@@ -8,10 +8,12 @@ from __future__ import annotations
 import copy
 import os
 import re
-from typing import List, NamedTuple, Optional
+from dataclasses import replace
+from typing import List, NamedTuple, Optional, Union
 
 from hcp import SCHEMA_ID, gitinfo, schema, tokens
-from hcp.model import CRITICAL_PCT, SAID, TAIL_CHARS, WANT, WARN_PCT, Session, fold, one_line, safe_id, said
+from hcp.adapters._common import error_line
+from hcp.model import CRITICAL_PCT, SAID, SCRUB_CHARS, TAIL_CHARS, WANT, WARN_PCT, Event, Session, fold, one_line, safe_id, said, visible
 from hcp.scrub import Scrubber, privacy_on, whole
 
 LONGEST = 2000            # a longer string of a checkpoint file, messages apart, is dropped: cutting it could halve a secret
@@ -23,12 +25,19 @@ FRACTION = re.compile(r"\.\d+(?=Z|[+-]\d\d:?\d\d$)")
 LABELS = {"user": "user: ", "assistant": "agent: "}
 _LABEL = re.compile(r"(?:user|agent): ")
 CUT = "… "   # opens a message whose start was cut
+CALL_TOKENS = 130    # the most that the calls made after the last message may cost, beside a quarter of what the budget has left
+CALL_CHARS = 90      # what a call was for, and why it failed
+OUTPUT_CHARS = 70    # the end of the newest call's output
+TOOL_CHARS = 40
+TOOL_NAME = re.compile(r"[\w.:/@-]{1,128}")
+BARE = re.compile(r"(?=.*\d)(?=.*[A-Za-z])[\w+/=.~-]{12,}")   # a line that is one opaque word: a printed key has no label for a rule to see
+CALL = re.compile(r"(\S+): (.+?) -> (.+)")   # one line of `after_last_message`
 # The full internal shape. An emitted envelope omits every optional field whose value is empty
 # (None, "", [], {}, False or 0), so the budget is spent on data, not on keys.
 EMPTY = {
     "model": "", "captured_at": "", "dirty_files": [], "diff_stat": "",
     "pressure": {"level": "unknown", "context_pct": None, "quota_used_pct": None, "note": "", "resets_at": None},
-    "messages": [],
+    "messages": [], "after_last_message": [],
     "goal": "", "recent_intents": [], "last_assistant_state": "", "files_touched": [], "recent_commands_or_errors": [],
     "open_blockers": [], "next_action": "", "privacy": "", "provenance": {"truncated": False, "dropped": 0},
 }
@@ -97,6 +106,73 @@ def _conversation(session: Optional[Session]) -> List[Message]:
     return [Message(LABELS[e.kind], e.text) for e in events]
 
 
+class Call(NamedTuple):
+    """One tool call. Every part was scrubbed whole and none is cut yet."""
+    tool: str
+    what: str
+    ended: str         # "ok", "failed: ", ...
+    why: str = ""      # follows `ended`, kept from its start
+    output: str = ""   # follows `ended`, kept from its end
+
+
+def _calls(session: Optional[Session], where: str, root: str) -> List[Event]:
+    """The calls made after the newest message, oldest first. git gives `root` without symlinks, so a path under `where` gets
+    that spelling too."""
+    events = session.events if session else []
+    said_at = max((n for n, e in enumerate(events) if e.kind in SAID), default=-1)
+    out = [e for e in events[said_at + 1:] if e.kind == "call"]
+    real = os.path.realpath(where)
+    if where == root or real == where:
+        return out
+    return [replace(e, text=real + e.text[len(where):]) if e.text.startswith(where + os.sep) else e for e in out]
+
+
+def _ends_bare(output: str) -> bool:
+    lines = visible(output).strip().splitlines()
+    return bool(lines) and BARE.fullmatch(lines[-1].strip()) is not None
+
+
+def _error(output: str, scrub: Scrubber, again: Scrubber) -> str:
+    """The line of `output` that says what went wrong, scrubbed. A rule can need the whole text on one line to see a secret, and
+    picking a line needs the line breaks, so the text is scrubbed both ways and a line that they disagree on is not used."""
+    flat = scrub(fold(output))
+    line = error_line(again(output), 0)
+    if not line or not all(part in flat for part in line.split(" | ")):
+        line = "" if _ends_bare(output) else _end(flat, CALL_CHARS)
+    return "" if BARE.fullmatch(line) else line
+
+
+def _read_call(item: Union[Event, str], newest: bool, root: str, scrub: Scrubber, again: Scrubber) -> Optional[Call]:
+    """A call of the session, or a line of another checkpoint; None for a line that is not in the form of one."""
+    if isinstance(item, str):
+        m = CALL.fullmatch(scrub(item))
+        return Call(m.group(1), m.group(2), "", why=m.group(3)) if m else None
+    named = item.tool if TOOL_NAME.fullmatch(item.tool) else "tool"
+    tool, what = scrub(named), scrub(fold(item.text))
+    tool = tool.lower() if tool == named else tool   # only now: in lower case a key would match no rule
+    if root:
+        what = re.sub(r"(^|, )" + re.escape(root) + r"[/\\]", r"\1", what) or what
+    if item.ok is False:
+        why = _error(item.detail, scrub, again)
+        return Call(tool, what, "failed: " if why else "failed", why=why)
+    if item.started:
+        return Call(tool, what, "started, no result yet")
+    if item.pending:
+        return Call(tool, what, "no result yet")
+    ended = "ok" if item.ok else "no exit status"
+    output = scrub(fold(item.detail)) if newest else ""
+    if not output or _ends_bare(item.detail):
+        return Call(tool, what, ended)
+    return Call(tool, what, "" if item.ok else ended + ": ", output=output)
+
+
+def _call_line(call: Call, limit: int, again: Scrubber) -> str:
+    """`call` on one line. A cut can uncover something to scrub, so the line is scrubbed once more."""
+    why = _start(call.why, limit if call.ended else min(3 * limit, 250))   # in a line of another checkpoint `ended` stands in here
+    line = "%s: %s -> %s%s%s" % (_start(call.tool, TOOL_CHARS), _start(call.what, limit), call.ended, why, _end(call.output, min(limit, OUTPUT_CHARS)))
+    return _start(again(line), HARD_STR)
+
+
 # ---- fitting -----------------------------------------------------------------------------------
 
 def _size(cp: dict) -> int:
@@ -116,6 +192,16 @@ def _end(text: str, limit: int, split: bool = True) -> str:
     at = max([at] + [m.end() for m in MARKER.finditer(text) if m.start() < at < m.end()])
     rest = text[at:].lstrip(CUT)
     return CUT + rest if rest else ""
+
+
+def _start(text: str, limit: int) -> str:
+    """The start of `text` in at most `limit` characters. It never ends inside a redaction marker, a phone number or a name."""
+    text = fold(text)
+    cut = fold(text, limit)
+    if cut == text:
+        return text
+    at = len(cut) - 1
+    return text[:min([at] + [m.start() for m in MARKER.finditer(text) if m.start() < at < m.end()])].rstrip() + "…"
 
 
 def _clip(value: object, scrub: Scrubber) -> object:
@@ -148,21 +234,22 @@ def _shed(cp: dict, budget: int) -> None:
         raise SkeletonTooLarge("the checkpoint skeleton alone needs %d tokens, over the %d budget" % (_size(cp), budget))
 
 
-def _fit(cp: dict, messages: List[Message], budget: int, scrub: Scrubber) -> dict:
-    """The scrubbed `cp` with as much of the end of `messages` as `budget` holds.
+def _fit(cp: dict, messages: List[Message], calls: List[Union[Event, str]], budget: int, scrub: Scrubber) -> dict:
+    """The scrubbed `cp` with the newest of `calls`, in the share that is theirs, and as much of the end of `messages` as `budget` then holds.
 
     Each message is scrubbed whole, before any cut: a label can stand far before the secret it announces. Whole messages are
     taken from the newest back. The first that does not fit is cut to its end, and nothing older follows it. Metadata comes back only when every message is in whole. `provenance.dropped` counts what is left out.
     """
     again = Scrubber(home=os.path.expanduser("~"))   # for text already counted
+    root = cp["repo_root"].rstrip("/\\")
+    calls = calls if messages else []   # "after the last message" says nothing without one
     for key in ("dirty_files", "pressure") + tuple(OLDER):
         cp[key] = _clip(cp[key], again)
     extras = {key: cp[key] for key in METADATA if cp[key] and cp[key] != gitinfo.UNREAD}   # that one says what is missing, so it stays
     units = {key: len(v) if isinstance(v, list) else 1 for key, v in extras.items()}
     cp.update({key: copy.copy(EMPTY[key]) for key in extras})
-    cp["provenance"]["dropped"] += sum(units.values()) + len(messages)
+    cp["provenance"]["dropped"] += sum(units.values()) + len(messages) + len(calls)
     _shed(cp, budget)
-    whole_said = cp["provenance"]["dropped"] - len(messages)   # what is left out once every message is in
 
     def put(change: dict, regained: int) -> bool:
         """Make `change` if it fits; `regained` items are then no longer dropped."""
@@ -173,17 +260,42 @@ def _fit(cp: dict, messages: List[Message], budget: int, scrub: Scrubber) -> dic
         cp.update(trial)
         return True
 
+    def count() -> None:
+        """Add what `scrub` replaced to the total, whether or not the text it was in gets carried."""
+        put({"redactions_applied": cp["redactions_applied"] + scrub.count}, 0)
+        scrub.count = 0
+
+    bare = _size(cp)
+    share, read = min(CALL_TOKENS, (budget - bare) // 4), 0
+    for item in reversed(calls):
+        size = len(item) if isinstance(item, str) else len(item.text) + len(item.detail)
+        if read and read + size > SCRUB_CHARS:   # scrubbing takes time, and this bounds it
+            break
+        read += size
+        newer = cp["after_last_message"]
+        call = _read_call(item, not newer, root, scrub, again)
+        count()
+        if call is None:
+            continue
+        for limit in (CALL_CHARS,) if newer else (CALL_CHARS, CALL_CHARS // 2, CALL_CHARS // 4):   # the newest is worth a shorter line
+            change = {"after_last_message": [_call_line(call, limit, again)] + newer}
+            if _size(dict(cp, **change)) - bare <= share and put(change, 1):
+                break
+        else:
+            break
+    whole_said = cp["provenance"]["dropped"] - len(messages)   # what is left out once every message is in
+
     read = 0
     for label, raw in reversed(messages):
         if read >= TAIL_CHARS:   # redactions can shrink a hostile file's messages to nothing: do not scrub all of them
             break
         read += len(raw)
         text = scrub(raw)
-        newer, count = cp["messages"], {"redactions_applied": cp["redactions_applied"] + scrub.count}
-        scrub.count = 0
+        newer = cp["messages"]
+        count()
 
         def carry(part: str) -> dict:
-            return dict(count, messages=[label + part] + newer)
+            return {"messages": [label + part] + newer}
 
         if put(carry(text), 1):
             continue
@@ -211,9 +323,11 @@ def build(session: Optional[Session], cwd: str, *, max_tokens: int = schema.MAX_
           warn_pct: float = WARN_PCT, critical_pct: float = CRITICAL_PCT) -> dict:
     """A scrubbed envelope valid against `schema.SCHEMA`, at most `max_tokens` by `tokens.count_json`."""
     scrub = Scrubber(home=os.path.expanduser("~"))
-    cp = scrub.walk(_assemble(session, cwd, warn_pct, critical_pct))
+    raw = _assemble(session, cwd, warn_pct, critical_pct)
+    calls = _calls(session, os.path.abspath(cwd or (session.ref.cwd if session else "")), raw["repo_root"])
+    cp = scrub.walk(raw)
     cp["redactions_applied"], scrub.count = scrub.count, 0
-    return compact(_fit(cp, _conversation(session), min(max_tokens, schema.ceiling()), scrub))
+    return compact(_fit(cp, _conversation(session), calls, min(max_tokens, schema.ceiling()), scrub))
 
 
 def _only_known(value: object, spec: dict) -> object:
@@ -238,8 +352,9 @@ def adopt(cp: dict, max_tokens: int = schema.MAX_TOKENS) -> dict:
     scrub = Scrubber(home=os.path.expanduser("~"))
     listed = cp.get("messages", [])
     messages = [m for m in map(_message, listed[-2 * WANT["user"]:]) if m.text]
-    out = expand(_only_known({k: v for k, v in cp.items() if k != "messages"}, schema.SCHEMA))
-    out["provenance"]["dropped"] += max(0, len(listed) - 2 * WANT["user"])
+    done = [fold(line) for line in cp.get("after_last_message", [])]
+    out = expand(_only_known({k: v for k, v in cp.items() if k not in ("messages", "after_last_message")}, schema.SCHEMA))
+    out["provenance"]["dropped"] += max(0, len(listed) - 2 * WANT["user"]) + max(0, len(done) - WANT["call"])
     out["dirty_files"] = out["dirty_files"][:gitinfo.MAX_DIRTY]   # first, so a hostile file cannot make the scrubber read a megabyte
     for key, most in OLDER.items():
         if isinstance(out[key], list):
@@ -251,7 +366,7 @@ def adopt(cp: dict, max_tokens: int = schema.MAX_TOKENS) -> dict:
         out["session_id"] = ""
     out["redactions_applied"] += scrub.count
     scrub.count = 0
-    return compact(_fit(out, messages, min(max_tokens, schema.ceiling()), scrub))
+    return compact(_fit(out, messages, done[-WANT["call"]:], min(max_tokens, schema.ceiling()), scrub))
 
 
 # ---- Markdown ----------------------------------------------------------------------------------
@@ -344,6 +459,7 @@ def render_md(cp: dict, notice: bool = True, *, exported: bool = False) -> str:
     note = NOTICE_EXPORTED if exported else NOTICE
     out = [title, ""] + ([note, ""] if notice else []) + [_summary(cp)]
     out += _section("End of the conversation", ["- %s" % m for m in cp["messages"]])
+    out += _section("Done after that last message", ["- %s" % c for c in cp["after_last_message"]])
     out += _section("Goal", ["- %s" % t for t in ([cp["goal"]] if cp["goal"] else []) + cp["recent_intents"]])
     out += _section("Where it stopped", ["- " + cp["last_assistant_state"]] if cp["last_assistant_state"] else [])
     out += _section("Next action", ["- " + cp["next_action"]] if cp["next_action"] else [])

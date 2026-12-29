@@ -364,6 +364,7 @@ class Checkpoint(SandboxCase):
             cp = self.cp("--transcript", path)
             self.assertEqual(validate.errors(cp), [])
             self.assertEqual(cp["messages"], ["user: Add a retry to fetch()", "agent: Adding a retry loop now."])
+            self.assertEqual(cp["after_last_message"], ["command: pytest -q -> failed: 1 failed"])
 
 
 class SessionIds(SandboxCase):

@@ -23,7 +23,7 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "src")]
 
 from hcp import capabilities, schema, tokens  # noqa: E402
-from tests.fixtures import _seed_repo, demo, sandbox_env, seed  # noqa: E402
+from tests.fixtures import _seed_repo, claude_code, demo, sandbox_env, seed  # noqa: E402
 
 
 def hcp(args, env, cwd) -> str:
@@ -38,11 +38,27 @@ def write(name: str, text: str) -> None:
         f.write(text)
 
 
+def work_on(transcript: str, repo: str) -> None:
+    """Put two more calls after the session's last message, before the limit that ended it."""
+    r = claude_code._Rec(repo, "s")
+    read = r.tool("Read", {"file_path": repo + "/app.py"}, 164_000)
+    run = r.tool("Bash", {"command": "pytest -x tests/test_login.py", "description": "Rerun the login test"}, 164_000)
+    calls = [read, r.result(claude_code.tool_id(read), "def login(token):"), run,
+             r.result(claude_code.tool_id(run), "Exit code 1\nFAILED tests/test_login.py::test_login - assert 401 == 200", True)]
+    when = os.path.getmtime(transcript)
+    with open(transcript, "rb") as f:
+        lines = f.read().splitlines(keepends=True)
+    with open(transcript, "wb") as f:
+        f.write(b"".join(lines[:-1] + [claude_code.line(c) for c in calls] + lines[-1:]))
+    os.utime(transcript, (when, when))
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         s = seed(tmp, cursor=True)
         env = dict(os.environ, **sandbox_env(tmp), PYTHONPATH=os.path.join(ROOT, "src"))
         repo = s["repo"]
+        work_on(s["paths"]["claude_code"], repo)
         write("status.txt", hcp(["status"], env, repo))
         write("checkpoint.json", hcp(["checkpoint", "claude_code"], env, repo))
         write("HANDOFF.md", hcp(["checkpoint", "claude_code", "--format", "md"], env, repo))

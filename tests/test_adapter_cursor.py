@@ -11,6 +11,7 @@ from unittest import mock
 from hcp.adapters import cursor
 from hcp.model import Ref
 from tests.fixtures import cursor as fx
+from tests.fixtures import calls
 
 CWD = "/Users/alice/work/proj"
 OTHER = "/Users/alice/work/other"
@@ -44,7 +45,7 @@ class CursorCase(unittest.TestCase):
         return cursor.load(cursor.by_id(sid), **kw)
 
     def kinds(self, session, kind):
-        return [e for e in session.events if e.kind == kind]
+        return calls(session, kind) if kind in ("command", "edit", "error") else [e for e in session.events if e.kind == kind]
 
     def db(self):
         return sqlite3.connect(str(fx.global_db(self.home)))
@@ -298,7 +299,7 @@ class Generations(CursorCase):
                                           "AND key < 'composerConvHeaders;' ORDER BY key")]
         con.close()
         self.assertEqual(keys, ["composerConvHeaders:%s:%06d" % (SID, n) for n in range(2)])
-        s = self.load(want={"user": 3, "assistant": 3, "command": 12})
+        s = self.load(want={"user": 3, "assistant": 3, "call": 12})
         self.assertEqual([e.text[:12] for e in self.kinds(s, "user")], ["Fix the fail", "Also rename ", "Now run the "])
 
     def test_chunks_of_other_chats_are_not_mixed_in(self):
@@ -387,8 +388,9 @@ class Bubbles(CursorCase):
         double = {"name": fx.SHELL, "status": "completed", "params": json.dumps(json.dumps({"command": "twice"}))}
         for i, tool in enumerate((string, dicts, raw_only, corrupt, double)):
             self.append({"type": 2, "text": "", "toolFormerData": tool}, bid="tt%d" % i)
-        cmds = [(c.text, c.ok, c.detail) for c in self.kinds(self.load(), "command")][-3:]
-        self.assertEqual(cmds, [("from string", True, ""), ("from dict", False, "bad"), ("from raw", True, "")])
+        cmds = [(c.text, c.ok, c.detail) for c in self.kinds(self.load(), "command")][-5:]
+        self.assertEqual(cmds, [("from string", True, ""), ("from dict", False, "bad"), ("from raw", True, ""),
+                                ("no arguments", True, ""), ("no arguments", True, "")])
 
     def test_rich_text_fills_in_an_empty_text(self):
         self.write()
@@ -419,7 +421,6 @@ class Bubbles(CursorCase):
                 self.append({"type": 2, "text": "", "errorDetails": err})
                 s = self.load()
                 self.assertEqual(s.signals.rate_limited, limited)
-                self.assertTrue(self.kinds(s, "error"))
 
     def test_error_field_as_string_or_dict(self):
         self.write()
@@ -484,12 +485,6 @@ class Load(CursorCase):
             ("pytest -q", False), ("npm run build", False), ("git status --short", True)])
         self.assertEqual(s.model, fx.MODEL)
         self.assertEqual(s.last_active, "2026-01-05T08:00:11Z")
-
-    def test_events_are_chronological(self):
-        self.write()
-        kinds = [e.kind for e in self.load().events]
-        self.assertEqual(kinds, ["user", "assistant", "command", "command", "user", "assistant", "edit", "edit",
-                                 "command", "user", "assistant"])
 
     def test_command_failure_details(self):
         self.write()
@@ -578,8 +573,8 @@ class Load(CursorCase):
 
     def test_custom_want(self):
         self.write()
-        s = self.load(want={"edit": 1, "error": 0})
-        self.assertEqual([(e.kind, e.text[-12:]) for e in s.events], [("edit", "/src/auth.py")])
+        s = self.load(want={"call": 1})
+        self.assertEqual([(e.kind, e.tool, e.text) for e in s.events], [("call", fx.SHELL, "git status --short")])
 
     def test_rate_limit_active_then_cleared(self):
         self.write(rate_limited=True)
@@ -587,13 +582,11 @@ class Load(CursorCase):
         self.assertTrue(s.signals.rate_limited)
         self.assertEqual(s.signals.rate_limit_note, fx.RATE_LIMIT_MESSAGE)
         self.assertEqual(s.signals.level(), "rate_limited")
-        self.assertEqual(self.kinds(s, "error")[0].text, fx.RATE_LIMIT_MESSAGE)
         self.assertEqual(s.signals.context_tokens, 80_000)
         self.append(fx.assistant("back again", tokens=10))
         s = self.load()
         self.assertFalse(s.signals.rate_limited)
         self.assertEqual(s.signals.context_tokens, 10)
-        self.assertEqual(self.kinds(s, "error")[0].text, fx.RATE_LIMIT_MESSAGE)
 
     def test_a_tool_call_after_the_limit_also_clears_it(self):
         self.write(rate_limited=True)
@@ -627,11 +620,6 @@ class Load(CursorCase):
         s = self.load()
         self.assertFalse(s.signals.rate_limited)
         self.assertEqual(self.kinds(s, "command")[-1].ok, False)
-
-    def test_errors_are_events(self):
-        self.write()
-        self.append(fx.failure("overloaded"))
-        self.assertEqual([e.text for e in self.kinds(self.load(), "error")], ["overloaded"])
 
     def test_failed_non_shell_tool_is_an_error_event(self):
         self.write()
@@ -670,15 +658,6 @@ class Load(CursorCase):
         self.append(fx._tool(fx.SHELL, "d1", "completed", {"command": "npm run build"}, {"output": out, "exitCodeV2": 2}))
         self.assertEqual(self.kinds(self.load(), "command")[-1].detail, "src/a.ts(3,1): error TS2304: Cannot find name 'x'.")
 
-    def test_error_detail_is_built_only_for_events_the_slice_keeps(self):
-        self.write()
-        for n in range(4):
-            self.append(fx._tool(fx.SHELL, "w%d" % n, "error", {"command": "make %d" % n}, "", "boom %d" % n), bid="zzw%d" % n)
-        with mock.patch.object(cursor, "error_line", wraps=cursor.error_line) as spy:
-            s = self.load(want={"command": 2})
-        self.assertEqual([c.detail for c in self.kinds(s, "command")], ["boom 2", "boom 3"])
-        self.assertEqual(spy.call_count, 2)
-
     def test_edit_tools_and_paths(self):
         self.write()
         patch = "*** Begin Patch\n*** Update File: src/a.py\n@@\n-x\n+y\n*** Add File: src/b.py\n+z\n*** End Patch"
@@ -689,8 +668,8 @@ class Load(CursorCase):
         self.append(fx._tool("read_file_v2", "e5", "completed", {"targetFile": "/w/read.py"}), bid="e5")
         self.append(fx._tool("reapply", "e6", "completed", {"target_file": "/w/d.py"}), bid="e6")
         self.append(fx._tool("multi_edit", "e7", "completed", {"relative_workspace_path": "/w/e.py"}), bid="e7")
-        edits = [e.text for e in self.kinds(self.load(want={"edit": 8}), "edit")]
-        self.assertEqual(edits[-5:], ["src/a.py", "src/b.py", "/w/c.py", "/w/d.py", "/w/e.py"])
+        edits = [e.text for e in self.kinds(self.load(), "edit")]
+        self.assertEqual(edits[-4:], ["src/a.py, src/b.py", "/w/c.py", "/w/d.py", "/w/e.py"])
         self.assertNotIn("/w/never.py", edits)
         self.assertNotIn("/w/rejected.py", edits)
         self.assertNotIn("/w/read.py", edits)
@@ -710,7 +689,7 @@ class Load(CursorCase):
             s = self.load()
         self.assertTrue(s.truncated)
         self.assertEqual([e.text[:12] for e in self.kinds(s, "user")], ["Now run the "])
-        self.assertEqual(self.kinds(s, "command"), [])
+        self.assertEqual([e for e in s.events if e.kind == "call"], [])
         self.assertEqual(s.signals.context_tokens, 80_000)
 
     def test_scan_stops_once_the_conversation_window_is_full(self):
@@ -771,7 +750,7 @@ class Load(CursorCase):
 
     def test_goal_needs_the_user_kind(self):
         self.write()
-        for want in ({}, {"assistant": 3, "command": 12}):
+        for want in ({}, {"assistant": 3, "call": 12}):
             with self.subTest(want=want):
                 self.assertEqual(self.load(want=want).goal, "")
         self.assertNotEqual(self.load(want={"user": 1}).goal, "")
@@ -824,7 +803,7 @@ class Load(CursorCase):
 
     def test_byte_budget_truncates(self):
         self.write(pad_bytes=12_000_000)
-        s = self.load(budget=600_000, want={"user": 3, "assistant": 3, "command": 12})
+        s = self.load(budget=600_000, want={"user": 3, "assistant": 3, "call": 12})
         self.assertTrue(s.truncated)
         self.assertLess(s.bytes_scanned, 600_000 + (cursor.BATCH + 1) * fx.PAD_ROW)
         self.assertEqual(len(self.kinds(s, "user")), 2)
@@ -895,9 +874,10 @@ class Load(CursorCase):
         fx.write_turns(self.home, CWD, SID, turns, time.time(), context_pct=30)
         s = self.load()
         self.assertEqual([(e.kind, e.text, e.ok, e.detail) for e in s.events], [
-            ("user", "build it", None, ""), ("assistant", "on it", None, ""), ("command", "make", False, "E: boom"),
-            ("edit", "src/x.py", None, ""), ("command", "make", True, ""), ("error", "model overloaded", None, ""),
+            ("user", "build it", None, ""), ("assistant", "on it", None, ""),
             ("user", "again", None, ""), ("assistant", "done", None, "")])
+        self.assertEqual([(e.text, e.ok, e.detail) for e in self.kinds(s, "command")], [("make", False, "E: boom"), ("make", True, "")])
+        self.assertEqual([e.text for e in self.kinds(s, "edit")], ["src/x.py"])
         self.assertEqual((s.signals.context_tokens, s.signals.context_window), (60_000, 200_000))
         self.assertGreater(s.bytes_scanned, 1_000_000)
 
