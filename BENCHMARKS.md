@@ -87,13 +87,16 @@ The differences go both ways and are within the run-to-run spread.
 
 ### Copying the end of the conversation
 
-Measured on 2026-12-29 on the same M4 with a load average near 3: 0.8.1 and then the current code, 7 runs, medians in milliseconds.
+Measured on 2026-12-28 on the same M4 with a load average near 3: 0.8.1 (`5f473d5`) and then this design (`e92fb55`), 7 runs, medians in milliseconds.
 
 | Transcript | Profile | Scanned (MB), before → after | Checkpoint in-process, before → after | `hcp checkpoint` CLI, before → after |
 |---|---|---|---|---|
 | 1 MB | long | 0.12 → 1.0 | 20.0 → 29.4 | 123.8 → 121.5 |
 | 1 MB | bloated | 0.56 → 1.19 | 21.7 → 28.0 | 128.6 → 119.6 |
 | 1 MB | sparse | 1.0 → 1.0 | 23.0 → 24.1 | 131.3 → 114.8 |
+| 10 MB | long | 0.12 → 1.06 | 20.1 → 29.6 | 126.2 → 120.6 |
+| 10 MB | bloated | 4.06 → 5.0 | 35.9 → 39.6 | 139.2 → 132.1 |
+| 10 MB | sparse | 10.01 → 10.01 | 69.5 → 85.5 | 178.5 → 177.6 |
 | 50 MB | long | 0.12 → 1.0 | 20.0 → 30.5 | 127.6 → 121.2 |
 | 50 MB | bloated | 15.94 → 16.81 | 89.9 → 70.3 | 194.4 → 163.3 |
 | 50 MB | sparse | 32.0 → 32.0 | 185.6 → 239.2 | 313.3 → 332.5 |

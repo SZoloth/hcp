@@ -388,7 +388,7 @@ def protect(names: Iterable[str]) -> None:
     global _NAMES
     names = list(names)
     if names:
-        from hcp.names import Finder   # not at the top: most runs have no names, and status starts cold in 35 ms
+        from hcp.names import Finder   # not at the top: most runs have no names, and status starts cold in about 97 ms
         _NAMES = Finder(names)
     else:
         _NAMES = None
