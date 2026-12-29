@@ -55,7 +55,7 @@ class HelpAndUsage(SandboxCase):
 
     def test_version(self):
         r = self.hcp("--version")
-        self.assertEqual((r.returncode, text(r.stdout)), (0, "hcp 0.8.0\n"))
+        self.assertEqual((r.returncode, text(r.stdout)), (0, "hcp 0.8.1\n"))
 
     def test_bad_calls_exit_2_and_point_to_help(self):
         calls = [
