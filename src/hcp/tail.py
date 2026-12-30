@@ -34,7 +34,10 @@ class TailStats:
     def unread(self, stopped: bool) -> bool:
         """Whether a scan missed part of the transcript: it ran out of budget, or passed a line too long to read.
         `stopped` means that the caller ended it because it had enough."""
-        return self.skipped_long > 0 or self.truncated and not stopped
+        return self.skipped_long > 0 or self.start_unread(stopped)
+
+    def start_unread(self, stopped: bool) -> bool:
+        return self.truncated and not stopped
 
 
 def reverse_lines(path: str, budget: int = DEFAULT_BUDGET, stats: Optional[TailStats] = None) -> Iterator[bytes]:

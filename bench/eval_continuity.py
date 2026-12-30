@@ -6,8 +6,8 @@ Each case in tests/data/continuity_eval.json is a list of harness-neutral turns 
 should learn from the envelope: the session's original ask (goal), its dead ends, its open blockers and
 suspicions, and the next action. For each case this script builds a sandbox HOME with that
 harness's store and a small git repo, renders the turns natively (tests/fixtures/transcript.py),
-then runs the real pipeline in-process: adapter discover, adapter load, envelope.build at the default
-budget.
+then runs the real pipeline in-process: adapter discover, adapter load, envelope.build with the default
+stop.
 
 An expected item is found when every one of its keywords is somewhere in the rendered checkpoint, whichever
 field carries it. The score of a file is its recall: items found over items expected. It says nothing about what else

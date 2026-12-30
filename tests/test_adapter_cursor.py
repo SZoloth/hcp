@@ -346,12 +346,14 @@ class Generations(CursorCase):
         self.assertEqual([e.text for e in self.kinds(s, "assistant")], ["step 227", "step 228", "step 229"])
         self.assertEqual(s.goal, "Port the importer to async")
         self.assertTrue(s.truncated)
+        self.assertTrue(s.start_unread)
 
     def test_chunks_that_all_fit_are_not_truncated(self):
         self.long_chunked_chat()
         s = self.load(want={"user": 6, "assistant": 300})
         self.assertEqual(len(self.kinds(s, "user")), 2)
         self.assertFalse(s.truncated)
+        self.assertFalse(s.start_unread)
         self.assertEqual(s.goal, "Port the importer to async")
 
     def test_chunk_count_is_bounded(self):
@@ -723,7 +725,7 @@ class Load(CursorCase):
             turns += [{"assistant": "step %d" % i}, {"user": "keep going %d" % i}]
         fx.write_turns(self.home, CWD, SID, turns, mtime=1_767_700_000)
         s = self.load(want={"user": 1, "assistant": 1})
-        self.assertEqual([e.text for e in self.kinds(s, "user")], ["keep going 29"])
+        self.assertEqual([e.text for e in self.kinds(s, "user")], ["Port the importer to async", "keep going 29"])   # the oldest one met stays
         self.assertEqual(s.goal, "Port the importer to async")
 
     def test_model_falls_back_to_the_composer_when_no_bubble_names_one(self):

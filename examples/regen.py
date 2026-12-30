@@ -4,7 +4,7 @@
 
 checkpoint.json, HANDOFF.md, handoff-codex.txt and status.txt are verbatim CLI output, and the
 samples in README.md are rewritten from them. The capability table there comes from hcp.capabilities. over-budget.json
-is the checkpoint at --max-tokens 500 with realistic extra items appended until it no longer fits
+is the checkpoint with realistic extra items appended until it no longer fits
 (schema-valid, too big). invalid.json is the checkpoint with `branch` removed and
 `redactions_applied` given the wrong type.
 """
@@ -63,7 +63,7 @@ def main() -> int:
         write("checkpoint.json", hcp(["checkpoint", "claude_code"], env, repo))
         write("HANDOFF.md", hcp(["checkpoint", "claude_code", "--format", "md"], env, repo))
         write("handoff-codex.txt", hcp(["handoff", "claude_code", "--to", "codex", "--format", "cmd"], env, repo))
-        big = json.loads(hcp(["checkpoint", "claude_code", "--max-tokens", "500"], env, repo))
+        big = json.loads(hcp(["checkpoint", "claude_code"], env, repo))
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(os.path.realpath(tmp)) / "home"
         repo = home / "code" / "shop"

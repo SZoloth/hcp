@@ -103,13 +103,37 @@ Measured on 2026-12-28 on the same M4 with a load average near 3: 0.8.1 (`5f473d
 
 An ordinary checkpoint takes about 10 ms longer to build, because the scan reads back through 1 MB of conversation and not to the sixth ask, and the scrubber does more. The command as a whole takes about the same time. `hcp status` starts cold in about 97 ms, against 93 to 96 for 0.8.1. Both are slower than the 36 ms measured for v0.2 on 2026-12-21; what changed since has not been traced.
 
+### Reading on for what the user said, and envelopes past 500 tokens
+
+Measured on 2026-12-29 on the same M4: `main` (`2a6db47`) and this version, in turn, twice. The machine was busy (load average 6 to 16), so these are processor times and not wall times: adapter read plus envelope build, in milliseconds, the lower of two medians of 9 runs. `few` is a new profile: one request at the top of the file, then a long loop of agent messages, commands and edits.
+
+| Transcript | Profile | Scanned (MB), before → after | Checkpoint in-process, before → after |
+|---|---|---|---|
+| 1 MB | long | 1.0 → 1.01 | 20 → 36 |
+| 1 MB | bloated | 1.19 → 1.19 | 20 → 34 |
+| 1 MB | sparse | 1.0 → 1.0 | 15 → 41 |
+| 1 MB | few | 1.0 → 1.01 | 20 → 19 |
+| 10 MB | long | 1.06 → 1.19 | 20 → 37 |
+| 10 MB | bloated | 5.0 → 5.12 | 31 → 46 |
+| 10 MB | sparse | 10.01 → 10.01 | 77 → 76 |
+| 10 MB | few | 1.12 → 10.0 | 74 → 105 |
+| 50 MB | long | 1.0 → 1.06 | 21 → 35 |
+| 50 MB | bloated | 16.81 → 16.94 | 59 → 73 |
+| 50 MB | sparse | 32.0 → 32.0 | 227 → 224 |
+| 50 MB | few | 1.12 → 32.0 | 20 → 131 |
+
+- **`long` and `bloated`** cost about 15 ms more. Their many short requests are now carried up to 1,500 tokens, and each one is scrubbed and counted.
+- **`few`** is read to its start or to the 32 MiB budget, to find what else the user said. Once the scan has the agent's messages, the Claude Code and Codex adapters skip tool calls and their results without parsing them.
+- **`sparse` at 1 MB** costs more because the calls after the last message now have their whole 130 tokens. That lets in one more call, a failed one, and its whole output of about 20 KB is scrubbed.
+- `hcp status` does not read messages and costs the same.
+
 ## Continuity eval
 
 `bench/eval_continuity.py` measures how much of what a resuming agent needs, and `git` cannot give back, a checkpoint carries. `tests/data/continuity_eval.json` pins 25 cases, five per harness (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor). Each case is a messy synthetic session rendered into that harness's native store: abandoned approaches told in prose, open suspicions, failures later fixed next to ones still failing, terse tool logs, and two sparse sessions where the only ask is at byte 0 and about 50 MB of tool traffic follows.
 
 Three more files hold cases whose authors had not seen how a checkpoint is made: `continuity_dev.json` (15), `continuity_blind.json` (20) and `continuity_holdout.json` (20). Only the totals of the holdout file have been looked at.
 
-The eval runs the real adapter and `envelope.build` at the default budget. Each case lists what the checkpoint should tell the next agent:
+The eval runs the real adapter and `envelope.build` with the default stop. Each case lists what the checkpoint should tell the next agent:
 
 - **goal:** the session's original ask.
 - **dead_ends:** approaches and commands that failed, with the reason.
@@ -126,7 +150,7 @@ python3 bench/eval_continuity.py --cases tests/data/continuity_blind.json
 
 ### Word for word replaced rule-picked fields
 
-Up to 0.8.1, rules picked a goal, dead ends, suspicions and a next action out of the session and fitted them to 450 tokens. A checkpoint now copies the end of the conversation word for word, up to 500 tokens. The same scorer over both:
+Up to 0.8.1, rules picked a goal, dead ends, suspicions and a next action out of the session and fitted them to 450 tokens. A checkpoint now copies the end of the conversation word for word, up to 500 tokens. The same scorer over both, before the user's words had a share of their own:
 
 | Items found | Cases | Rule-picked fields (450) | Word for word (500) |
 |---|---|---|---|
@@ -144,16 +168,58 @@ The copy scores lower on the three files the rules were tuned on, and higher on 
 | open_blockers | 37 of 45 | 45 of 45 |
 | next_action | 71 of 76 | 76 of 76 |
 
-- **What it loses.** The original ask falls off the front when the newest messages fill the budget. A command that failed before the last message is missing when nobody mentioned it, because the copy holds what was said and not what was run. In the main file, 17 of the 28 dead ends are stated in no single message, and 17 are missed.
+- **What it lost.** The original ask fell off the front when the newest messages filled the budget; the next section is about that. A command that failed before the last message is missing when nobody mentioned it, because the copy holds what was said and not what was run. In the main file, 17 of the 28 dead ends are stated in no single message, and 17 are missed.
 - **What it gains.** Every open question and every next action is carried, in the session's own words.
 - **What the calls after the last message cost.** The tables above were made before a checkpoint listed them. They take up to 130 tokens from the messages. One item is lost, an original ask in the holdout cases, which now score 53 of 80 (0.663). The other three files score the same. The test floor for the holdout cases went from 0.67 to 0.66 for this. The scorer has no item for what was done after the last message, so it shows this cost and not the gain.
 - **What the scorer cannot show.** These cases are short and synthetic. Recall says nothing about whether a line misleads. With the scorer used before, which also counted wrong entries, the rule-picked fields listed 10 false open questions on the holdout cases beside 5 true ones.
+
+### The user's words before the agent's
+
+A copy filled from the newest message back held mostly the agent's words, because an agent says far more than its user. A checkpoint now takes the user's messages first, in up to half of the space, and then the agent's.
+
+| Items found | Cases | Newest messages first | User's words first |
+|---|---|---|---|
+| Main (`continuity_eval.json`) | 25 | 68 of 86 (0.791) | 69 of 86 (0.802) |
+| Dev | 15 | 47 of 62 (0.758) | 52 of 62 (0.839) |
+| Blind | 20 | 63 of 75 (0.840) | 73 of 75 (0.973) |
+| Holdout | 20 | 53 of 80 (0.663) | 58 of 80 (0.725) |
+
+| Items found | Newest messages first | User's words first |
+|---|---|---|
+| goal | 45 of 80 | 79 of 80 |
+| dead_ends | 65 of 102 | 53 of 102 |
+| open_blockers | 45 of 45 | 44 of 45 |
+| next_action | 76 of 76 | 76 of 76 |
+
+- **What it costs.** The agent's messages have less room, so 12 dead ends and one open question that only the agent stated are no longer carried. Most of the lost dead ends are in the holdout cases, where the score for them fell from 15 of 26 to 6 of 26 while the total rose.
+- **What the scorer cannot show.** It has an item for the original ask and none for what the user added or ruled out later, which the new order also carries.
+
+### Sizes up to 2,000 tokens
+
+A fixed 500 tokens cut the user's newest message or the agent's last reply when they were long. An envelope now aims for 500 and passes it only for the user's words, the agent's last reply and the calls after it, up to 2,000 ([SPEC.md](SPEC.md#42-token-budget)).
+
+| Items found | Cases | User's words first, 500 at most | Aims for 500, 2,000 at most |
+|---|---|---|---|
+| Main (`continuity_eval.json`) | 25 | 69 of 86 (0.802) | 69 of 86 (0.802) |
+| Dev | 15 | 52 of 62 (0.839) | 51 of 62 (0.823) |
+| Blind | 20 | 73 of 75 (0.973) | 73 of 75 (0.973) |
+| Holdout | 20 | 58 of 80 (0.725) | 65 of 80 (0.813) |
+
+| Items found | User's words first, 500 at most | Aims for 500, 2,000 at most |
+|---|---|---|
+| goal | 79 of 80 | 80 of 80 |
+| dead_ends | 53 of 102 | 57 of 102 |
+| open_blockers | 44 of 45 | 45 of 45 |
+| next_action | 76 of 76 | 76 of 76 |
+
+- **What it costs.** Over the 80 cases the median envelope is 492 tokens, nine in ten are at most 520, and the largest is 626. 13 of the 80 pass 500. These sessions are short; one with many requests or a long last reply comes out larger.
+- **What moved.** One dead end in the dev cases is lost: an older reply is now cut in the middle and not at its start.
 
 `tests/test_eval_continuity.py` pins floors for all four files.
 
 ## Token budget calibration
 
-The 500-token ceiling has to hold on the densest tokenizer an envelope is likely to meet. `tests/data/token_calibration.json` holds 94 text samples from this repo and its example envelopes, with real counts from three tokenizers:
+The ceiling has to hold on the densest tokenizer an envelope is likely to meet. `tests/data/token_calibration.json` holds 94 text samples from this repo and its example envelopes, with real counts from three tokenizers:
 
 - Claude, from Anthropic's `count_tokens` API with model `claude-opus-5-6`. All 94 counts equal the ones Claude Opus 5.5 gave. A one-character message's count is subtracted to remove message overhead.
 - `o200k_base` and `cl100k_base`, from `tiktoken`.
@@ -167,4 +233,4 @@ The 500-token ceiling has to hold on the densest tokenizer an envelope is likely
 | HCP estimate ÷ the same max, mean | 1.30 |
 | HCP estimate ÷ Claude, mean over envelope samples | 1.16 (range 1.03 to 1.36) |
 
-So no sample is under-counted, and a 500-token envelope by the HCP count is about 430 Claude tokens. The older Claude tokenizer (Claude Sonnet 4.6) counted the example envelope within 2% of the uncorrected estimator. The current tokenizer is what forces the 1.65 factor. `tests/test_token_calibration.py` fails if any sample is under-counted, or if the envelope mean drifts above 1.35.
+So no sample is under-counted, and 500 tokens by the HCP count are about 430 Claude tokens. The older Claude tokenizer (Claude Sonnet 4.6) counted the example envelope within 2% of the uncorrected estimator. The current tokenizer is what forces the 1.65 factor. `tests/test_token_calibration.py` fails if any sample is under-counted, or if the envelope mean drifts above 1.35.

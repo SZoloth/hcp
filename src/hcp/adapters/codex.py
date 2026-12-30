@@ -8,7 +8,7 @@ import shlex
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, context_window_override, head_goal, iso_ms, json_obj, real_int,
+from hcp.adapters._common import (HOSTILE, USER_NOISE, answer, context_window_override, head_goal, iso_ms, json_obj, real_int,
                                   tool_call, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
@@ -21,9 +21,13 @@ MAX_HEADS = 2000      # interactive rollouts a discovery inspects
 MAX_OPENED = 6000     # rollout heads read in all, headless `codex exec` and sub-agent ones included
 MODEL_GRACE = 64      # lines read past the context figure while the model is still unknown
 
+ASK = "request_user_input"
+NOTE = "user_note: "  # opens what the user typed beside, or instead of, a choice
 SHELL_FUNCTIONS = ("shell", "shell_command", "exec_command", "container.exec", "local_shell")
 
 _STEM = re.compile(r"^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-(.+)$")
+# A line that holds a message, a question or an answer has one of these. One pattern, because each search reads a long line to its end.
+_SAYS = re.compile(rb'"(?:text"|last_agent_message"|user_message"|request_user_input"|answers\\")')
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _STR = rb'"((?:[^"\\]|\\.)*)"'
 _CWD = re.compile(rb'"cwd"\s*:\s*' + _STR)
@@ -230,18 +234,19 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     out = Session(ref=ref, signals=sig)
     outputs: Dict[str, object] = {}
     complete_texts = set()
+    typed = set()   # what Codex recorded as typed, when it opens as harness text does
     assistant_seen = False
     quota_done = False
     have_ctx = False
     window: Optional[int] = None
-    early = False
+    early = settled = False   # settled: only messages matter now, the user's for their words and the agent's for the gap they leave
     grace = 0     # lines read since the context figure was found while the model is still unknown
     meta = _meta(ref.path)
     if meta:
         out.branch = meta["branch"]
     try:
         for line in tail.reverse_lines(ref.path, budget, stats):
-            if b'"payload"' not in line:
+            if b'"payload"' not in line or settled and not _SAYS.search(line):
                 continue
             o = tail.parse(line, stats)
             p = o.get("payload") if o else None
@@ -271,6 +276,8 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                         if event and event.text:
                             complete_texts.add(event.text)
                             col.add(event)
+                    elif ptype == "user_message" and isinstance(p.get("message"), str) and p["message"].lstrip().startswith(USER_NOISE):
+                        typed.add(fold(p["message"]))
                     elif ptype == "error" and isinstance(p.get("message"), str):
                         text = fold(p["message"], 200)
                         if not assistant_seen and not sig.rate_limited and _LIMIT_MSG.search(text):
@@ -280,9 +287,10 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                     if not out.model and isinstance(p.get("model"), str):
                         out.model = p["model"]
                 elif kind == "response_item":
-                    _item(col, p, ptype, outputs, complete_texts)
+                    _item(col, p, ptype, outputs, complete_texts, typed)
                     if ptype == "message" and p.get("role") == "assistant":
                         assistant_seen = True
+                settled = have_ctx and bool(out.model) and not (col.wants("assistant") or col.wants("call"))
                 if col.full() and have_ctx:
                     grace += 1
                     if out.model or grace > MODEL_GRACE:
@@ -296,15 +304,17 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
         sig.context_window = context_window_override() or window or DEFAULT_WINDOW
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
-    out.truncated = stats.unread(early)
+    out.truncated, out.start_unread = stats.unread(early), stats.start_unread(early)
     if col.want.get("user"):
-        out.goal = head_goal(ref.path, _head_user, b'"user"')
+        out.goal = head_goal(ref.path, _head_user, b'"user')
     return out
 
 
 def _head_user(o: dict) -> str:
     """The human text of one record when it is a user message, else ""."""
     p = o.get("payload")
+    if o.get("type") == "event_msg" and isinstance(p, dict) and p.get("type") == "user_message" and isinstance(p.get("message"), str):
+        return user_text(p["message"], typed=True)
     if o.get("type") != "response_item" or not isinstance(p, dict) or p.get("type") != "message" or p.get("role") != "user":
         return ""
     content = p.get("content") if isinstance(p.get("content"), list) else []
@@ -312,13 +322,25 @@ def _head_user(o: dict) -> str:
     return " ".join(t for t in map(user_text, parts) if t)
 
 
-def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], complete_texts: set) -> None:
+def _answers(args: dict, output: object) -> List[Event]:
+    """What the user answered to the questions of one `request_user_input` call. A question that hides its answer is left out."""
+    given = json_obj(json_obj(_output_text(output)).get("answers"))
+    out = []
+    for q in args["questions"] if isinstance(args.get("questions"), list) else []:
+        words = json_obj(given.get(str(q.get("id")))).get("answers") if isinstance(q, dict) and not (q.get("isSecret") or q.get("is_secret")) else None
+        if isinstance(words, list):
+            out.append(answer(q.get("question"), " ".join(w[len(NOTE):] if w.startswith(NOTE) else w for w in words if isinstance(w, str))))
+    return out
+
+
+def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], complete_texts: set, typed: set) -> None:
     cid = p.get("call_id") if isinstance(p.get("call_id"), str) else None
+    answers = _answers(json_obj(p.get("arguments")), outputs.get(cid)) if ptype == "function_call" and p.get("name") == ASK else []
     if ptype == "message":
         content = p.get("content") if isinstance(p.get("content"), list) else []
         parts = [c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str)]
         if p.get("role") == "user":
-            col.add(Event("user", " ".join(t for t in map(user_text, parts) if t)))
+            col.add(Event("user", " ".join(t for t in (user_text(s, bool(typed) and fold(s) in typed) for s in parts) if t)))
         elif p.get("role") == "assistant":
             event = assistant_event("\n".join(parts))
             if event.text and event.text not in complete_texts:
@@ -326,6 +348,9 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
     elif ptype in ("function_call_output", "custom_tool_call_output"):
         if cid is not None:
             outputs[cid] = p.get("output")
+    elif answers:
+        for event in reversed(answers):
+            col.add(event)
     elif not col.wants("call"):
         return
     elif ptype == "function_call":

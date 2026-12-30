@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, NamedTuple, Optional
 
 # A pressure level, from calm to blocked. Order matters: consumers compare indexes.
 LEVELS = ("unknown", "ok", "warn", "critical", "rate_limited")
@@ -13,13 +13,19 @@ WARN_PCT = 75.0
 CRITICAL_PCT = 90.0
 
 # Newest events kept per kind (SPEC section 3.4).
-WANT = {"user": 80, "assistant": 80, "call": 16}
+WANT = {"user": 300, "assistant": 80, "call": 16}
 SAID = ("user", "assistant")   # the kinds that make up the conversation
+GAP = "gap"                    # the kind that stands where messages were left out
 SCRUB_CHARS = 100_000          # a longer message is left out: it is scrubbed whole or not at all, and that takes up to a second here
 LEFT_OUT = "(a message of %d characters, too long to check for secrets, was left out)"
 LONG_CALL = "(%d characters, too long to check for secrets, left out)"
 TURN = "\x1e"                  # starts each "user: " or "agent: " part of a user turn that held an hcp record; fold() removes it from any other text
-TAIL_CHARS = 9000              # enough message text for the largest budget: one estimated token covers at most 4.3 characters
+# Characters of each speaker's text that fill the largest envelope (SPEC section 4.2): one estimated token covers at most 4.3. A long
+# message counts for COUNTED of them, which is what an envelope can carry of it beside others.
+ENOUGH = {"user": 6500, "assistant": 2700}
+COUNTED = {"user": 300, "assistant": 520}
+ANSWER = "user (answer)"       # how a message is labelled that answers a question of the agent's, or refuses a call
+TO = " -> "                    # stands between such a question and the answer
 
 # A session id that may reach an argv or a filename: no leading "-" or ".", no separators.
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
@@ -101,11 +107,13 @@ class Event:
     """One item of a normalized session slice.
 
     kind=user|assistant: text is what was said, on one line and otherwise word for word. A user turn that held
-      a handoff from hcp holds the messages of its record, each after TURN.
+      a handoff from hcp holds the messages of its record, each after TURN. With `answer`, the user said it to a question
+      of the agent's or to a call that they refused, and text is that question, TO and the user's words.
     kind=call: a tool call the agent made. tool is the harness's name for the tool, text says what it was for, on one
       line, and detail is all of its output, line breaks included. ok is True or False when the store says how it ended,
       and None when it does not; pending means that the store holds no result, and started that it holds only the news
       that the job began: a command left running, or a sub-agent sent off.
+    kind=gap: messages stood here that the slice does not hold; text is a Gap's line.
     """
     kind: str
     text: str
@@ -114,6 +122,7 @@ class Event:
     tool: str = ""
     pending: bool = False
     started: bool = False
+    answer: bool = False
 
 
 @dataclass
@@ -126,7 +135,31 @@ class Session:
     last_active: str = ""     # ISO 8601 timestamp of the newest record read, "" if unknown
     bytes_scanned: int = 0
     truncated: bool = False   # part was not read: the scan stopped on its byte budget, or a record was too large to read
+    start_unread: bool = False   # the scan stopped on its byte budget before the start, so it did not meet the first ask
     goal: str = ""            # the session's first human ask, read from the head of the store
+
+
+class Gap(NamedTuple):
+    """Messages left out between two others. The agent's are not counted: only that some are missing."""
+    users: int = 0        # how many of them were the user's
+    more: bool = False    # part of the session was not read, so there can be more
+
+    def __add__(self, other: "Gap") -> "Gap":   # type: ignore[override]
+        return Gap(self.users + other.users, self.more or other.more)
+
+    def line(self) -> str:
+        if not self.users:
+            return "… some messages not read" if self.more else "…"
+        return "… %d%s user message%s left out" % (self.users, " or more" * self.more, "s" * (self.users > 1 or self.more))
+
+
+_GAP = re.compile(r"…(?: some messages not read| (\d{1,6})( or more)? user messages? left out)?")
+
+
+def read_gap(line: str) -> Optional[Gap]:
+    """The Gap whose line this is, None for any other text."""
+    m = _GAP.fullmatch(line)
+    return Gap(int(m.group(1) or 0), bool(m.group(2)) or line.endswith("not read")) if m else None
 
 
 def said(kind: str, text: str) -> List[Event]:
@@ -135,35 +168,55 @@ def said(kind: str, text: str) -> List[Event]:
     first, *carried = text.split(TURN)
     out = [Event(kind, first.strip() if carried else first)]   # a reader joins the parts of a turn with spaces
     for part in carried:
+        if read_gap(part.strip()):
+            out.append(Event(GAP, part.strip()))
+            continue
         label, _, words = part.partition(": ")
-        out.append(Event("user" if label == "user" else "assistant", words.strip()))
-    return [e if len(e.text) <= SCRUB_CHARS else replace(e, text=LEFT_OUT % len(e.text)) for e in out if e.text]
+        out.append(Event("user" if label in ("user", ANSWER) else "assistant", words.strip(), answer=label == ANSWER))
+    return [_whole(e) for e in out if e.text]
+
+
+def _whole(ev: Event) -> Event:
+    return ev if len(ev.text) <= SCRUB_CHARS else replace(ev, text=LEFT_OUT % len(ev.text))
 
 
 class Collector:
     """Gathers events newest-first during a reverse scan and says when it has enough.
 
-    The messages it keeps are the end of the conversation without a gap: once there is TAIL_CHARS of text, or
-    a message had to be left out, no older one is taken from either speaker. Tool calls are kept only until the first
-    message is: those are the calls made after the newest one."""
+    Each speaker has limits of their own, so that an agent that says much does not push out the user, who says little: a number
+    of messages, and ENOUGH text. Past either, no older message of that speaker is taken, and a gap stands where one was
+    left out. The oldest request met stays all the same: in a scan that reaches the start it is the session's first. Tool calls
+    are kept only until the first message is: those are the calls made after the newest one."""
 
     def __init__(self, want: Optional[dict] = None):
         self.want = dict(WANT if want is None else want)
         self._rev: List[Event] = []
         self._n = {k: 0 for k in self.want}
-        self._said = 0   # characters of message text kept
-        self._closed = False   # a message was left out
+        self._chars = {k: 0 for k in SAID}   # of message text kept, as COUNTED
+        self._gap: Optional[Gap] = None      # what was left out since the last message kept
+        self._oldest: Optional[Event] = None   # a request past the limits, the oldest so far
+        self._before: Optional[Gap] = None   # what was left out before that one
 
     def add(self, ev: Event) -> None:
-        if ev.kind in SAID:
+        if ev.answer:
+            self._keep(_whole(ev))
+        elif ev.kind in SAID:
             for part in reversed(said(ev.kind, ev.text)):
                 self._keep(part)
         else:
             self._keep(ev)
 
     def _keep(self, ev: Event) -> None:
+        if ev.kind == GAP:
+            self._miss(read_gap(ev.text) or Gap())
+            return
         if not ev.text or not self.wants(ev.kind):
-            self._closed = self._closed or bool(ev.text and ev.kind in SAID and self.want.get(ev.kind))
+            if ev.text and ev.kind in SAID and self.want.get(ev.kind):
+                if ev.kind == "user" and not ev.answer:
+                    self._miss_oldest()
+                    self._oldest = ev
+                else:
+                    self._miss(Gap(users=int(ev.kind == "user")))
             return
         if ev.kind not in SAID:
             ev = self._bounded(ev)   # first, so that output nothing will read is not cleaned
@@ -171,9 +224,25 @@ class Collector:
         if not ev.text:
             return
         if ev.kind in SAID:
-            self._said += len(ev.text)
+            self._chars[ev.kind] += min(len(ev.text), COUNTED[ev.kind])
+            self._miss_oldest()
+            if self._gap:
+                self._rev.append(Event(GAP, self._gap.line()))
+                self._gap = None
         self._n[ev.kind] += 1
         self._rev.append(ev)
+
+    def _miss(self, gap: Gap) -> None:
+        if self._oldest:
+            self._before = (self._before or Gap()) + gap
+        else:
+            self._gap = (self._gap or Gap()) + gap
+
+    def _miss_oldest(self) -> None:
+        """An older message was met, so the oldest request until now is one of those left out."""
+        if self._oldest:
+            self._gap = (self._gap or Gap()) + Gap(users=1) + (self._before or Gap())
+            self._oldest = self._before = None
 
     def _bounded(self, ev: Event) -> Event:
         """A call without what nothing will read: only a failure, or the newest call, shows any of its output."""
@@ -185,20 +254,19 @@ class Collector:
 
     def wants(self, kind: str) -> bool:
         """Whether an event of `kind` would still be kept, so a caller can skip the work of building one."""
-        if self._n.get(kind, 0) >= self.want.get(kind, 0):
-            return False
-        return not self._tail_done() if kind in SAID else not any(self._n.get(k) for k in SAID)
-
-    def _tail_done(self) -> bool:
-        asked = [k for k in SAID if self.want.get(k)]
-        return self._closed or self._said >= TAIL_CHARS or bool(asked) and all(self._n[k] >= self.want[k] for k in asked)
+        if kind in SAID:
+            return self._n.get(kind, 0) < self.want.get(kind, 0) and self._chars[kind] < ENOUGH[kind]
+        return self._n.get(kind, 0) < self.want.get(kind, 0) and not any(self._n.get(k) for k in SAID)
 
     def full(self) -> bool:
-        """Every kind is saturated, or the conversation is."""
-        return self._tail_done() or all(self._n[k] >= v for k, v in self.want.items())
+        """Neither speaker's messages are wanted any more, and then no call is either."""
+        if any(self.want.get(k) for k in SAID):
+            return not any(self.wants(k) for k in SAID)
+        return all(self._n[k] >= v for k, v in self.want.items())
 
     def events(self) -> List[Event]:
-        return list(reversed(self._rev))
+        older = [self._before, self._oldest and replace(self._oldest, text=visible(self._oldest.text)), self._gap]
+        return [Event(GAP, e.line()) if isinstance(e, Gap) else e for e in older if e] + self._rev[::-1]
 
 
 def assistant_event(text: object) -> Event:

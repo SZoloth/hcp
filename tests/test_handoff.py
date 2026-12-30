@@ -54,7 +54,7 @@ class Prompt(unittest.TestCase):
         self.assertEqual(text.split("\n", 1)[0].count("app"), 0)   # a repo or branch name is text from outside: only in the record
         self.assertIn("# Handoff", text)
         self.assertIn("Verify git state first", text)
-        self.assertIn("copy of the end of the conversation", text)
+        self.assertIn("what the user said and the end of the conversation", text)
         self.assertIn("stop in the middle of a task", text)
         self.assertNotIn("Do not repeat the failed commands", text)   # it lists none
         self.assertLessEqual(tokens.count(text), 690)

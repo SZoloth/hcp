@@ -455,7 +455,7 @@ class Devin(Box):
         self.write("devin", msgs=[dv_fx.user("x")] + [dv_fx.tool("t%d" % i, big) for i in range(100)])
         s = self.load("devin", budget=4 << 20)
         self.assertLess(s.bytes_scanned, 13 << 20)
-        self.assertTrue(s.truncated)
+        self.assertTrue(s.truncated and s.start_unread)
         self.assertEqual(s.goal, "x")
 
     def test_a_message_too_large_to_read_marks_the_session(self):
@@ -629,7 +629,7 @@ class ClineAndRoo(Box):
         s = self.task(cl_fx.reply("", ("b", "execute_command", {"command": "rm -r x"})),
                       cl_fx.user(cl_fx.result("b", "The user denied this operation and provided the following feedback:\n<feedback>\nuse git clean\n</feedback>")))
         self.assertEqual([(e.ok, e.detail) for e in calls(s, "command")], [(False, "The user denied this operation and provided the following feedback:")])
-        self.assertEqual(of(s, "user"), ["Fix it", "use git clean"])
+        self.assertEqual([(e.text, e.answer) for e in s.events if e.kind == "user"], [("Fix it", False), ("execute_command: rm -r x -> use git clean", True)])
 
     def test_context_counts_the_cache_once(self):
         req = {"tokensIn": 1000, "tokensOut": 10, "cacheReads": 500, "cacheWrites": 5}
@@ -701,7 +701,7 @@ class Fuzz(Box):
                 sess = mod.load(ref, want=want)
                 for e in sess.events:
                     self.assertIsInstance(e.text, str)
-                    self.assertLessEqual(sum(x.kind == e.kind for x in sess.events), WANT[e.kind])
+                    self.assertLessEqual(sum(x.kind == e.kind for x in sess.events), WANT.get(e.kind, WANT["user"] + WANT["assistant"]))   # a gap stands between two messages
             self.assertEqual(validate.errors(envelope.build(mod.load(ref), "")), [])
 
     def test_jsonl_stores(self):

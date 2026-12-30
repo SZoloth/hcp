@@ -2,13 +2,15 @@
 
 Usage: python3 bench/bench.py [--sizes 1,10,50] [--runs 7] [--json] [--breakdown] [--src DIR]
 
-Three transcript profiles, each written once per size into a temp store:
+Four transcript profiles, each written once per size into a temp store:
   long      a realistic loop of turns: a user ask, an assistant reply, a shell call with a
-            2-20 KB result, and an edit. The scan stops at the 6th-newest user ask.
+            2-20 KB result, and an edit. The scan stops when it has as much of the user's text as a checkpoint can carry.
   bloated   the same conversation, then 30% of the file in attachment-like lines at EOF,
             a quarter of them over 1 MiB (skipped unparsed).
   sparse    the worst case: one user ask at the start, then only tool traffic. The scan
             cannot fill its window and reads to the 32 MiB budget.
+  few       one user ask at the start, then the loop of `long` without the asks: what an agent left to
+            work alone writes. The scan soon has the agent's messages and reads on for the user's.
 
 For each it reports, as median [min-max] over --runs:
   status_ms       in-process adapter load with want={} (what `hcp status` does per session)
@@ -112,12 +114,13 @@ def write_profile(path: str, profile: str, size: int) -> None:
         w = Writer(f)
         target = int(size * 0.7) if profile == "bloated" else size
         i = 0
-        if profile == "sparse":
+        if profile in ("sparse", "few"):
             w.user("Migrate every module to the new logging API and keep the tests green.")
         while w.size < target:
             i += 1
             if profile != "sparse":
-                w.user("Step %d: fix the failing test in tests/test_%d.py and explain the root cause." % (i, i))
+                if profile != "few":
+                    w.user("Step %d: fix the failing test in tests/test_%d.py and explain the root cause." % (i, i))
                 w.assistant([{"type": "text", "text": "Looking at test %d. Next I'll run the suite." % i}])
             w.tool(rng, i)
             w.edit(i)
@@ -195,7 +198,7 @@ def main() -> int:
         env = dict(os.environ, PYTHONPATH=SRC)
         steps = None
         for size_mb in [int(s) for s in a.sizes.split(",")]:
-            for profile in ("long", "bloated", "sparse"):
+            for profile in ("long", "bloated", "sparse", "few"):
                 path = os.path.join(proj, SID + ".jsonl")
                 write_profile(path, profile, size_mb * MB)
                 ref = claude_code.discover(CWD, 1)[0]

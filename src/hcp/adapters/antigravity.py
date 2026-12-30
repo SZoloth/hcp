@@ -236,7 +236,7 @@ def _user(rec: dict) -> str:
         return ""
     text = text_of(rec.get("content"))
     typed = _request(text)[0]
-    return user_text(text if typed is None else typed)
+    return user_text(text) if typed is None else user_text(typed, typed=True)
 
 
 class _Scan:
@@ -246,6 +246,7 @@ class _Scan:
         self.col = Collector(want)
         self.sig = Signals()
         self.seen = set()
+        self.asks: Dict[int, str] = {}    # what the newest state of a step that the user typed says
         self.results: List[dict] = []     # steps after the planner step not reached yet, newest first
         self.replied = False
         self.model = ""
@@ -271,13 +272,21 @@ class _Scan:
         kind = rec.get("type")
         if kind == "USER_INPUT":
             self.results = []
-            self.col.add(Event("user", _user(rec)))
+            ask = _user(rec)
+            if isinstance(step, int):
+                self.asks[step] = ask
+            self.col.add(Event("user", ask))
         elif kind == "PLANNER_RESPONSE":
             self._planner(rec)
         elif kind == "ERROR_MESSAGE":
             self._error(_result_text(rec))
         elif kind not in BOOKKEEPING:
             self.results.append(rec)
+
+    def head_user(self, rec: dict) -> str:
+        """What the user typed at a step, as the pass over the end left it: an older state can hold words that were taken back."""
+        step = rec.get("step_index")
+        return self.asks.get(step, "") if isinstance(step, int) and step in self.seen else _user(rec)
 
     def _error(self, text: str) -> None:
         if not self.replied and not self.sig.rate_limited and RATE_LIMIT.search(text):
@@ -345,9 +354,10 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     if scan.col.want.get("user") and stats.bytes_read:
         # the CLI drops old steps from transcript.jsonl when it compacts; its sibling keeps them for longer
         full = os.path.join(os.path.dirname(ref.path), "transcript_full.jsonl")
-        goal = (head_goal(full, _user) if contained(full, root()) else "") or head_goal(ref.path, _user)
+        goal = (head_goal(full, scan.head_user) if contained(full, root()) else "") or head_goal(ref.path, scan.head_user)
     return Session(ref=ref, signals=scan.sig, events=scan.col.events(), model=scan.model, last_active=scan.last_active,
-                   bytes_scanned=stats.bytes_read, truncated=stats.unread(broke) and stats.bytes_read > 0, goal=goal)
+                   bytes_scanned=stats.bytes_read, truncated=stats.unread(broke) and stats.bytes_read > 0,
+                   start_unread=stats.start_unread(broke), goal=goal)
 
 
 def launch(prompt: str) -> List[str]:

@@ -32,6 +32,10 @@ def A(text):
     return Event("assistant", text)
 
 
+def R(question, words):
+    return _common.answer(question, words)
+
+
 def C(cmd, ok=True, detail=""):
     return Event("call", cmd, ok, detail, "bash")
 
@@ -152,54 +156,137 @@ class Tail(Base):
     def test_a_scan_that_met_no_ask_opens_with_the_first_one(self):
         sess = session([A("Migrated 40 of 90 modules.")])
         sess.goal = "Migrate every module to the new logging API."
-        self.assertEqual(said(self.build(sess)), ["user: Migrate every module to the new logging API.", "agent: Migrated 40 of 90 modules."])
-        sess.events.insert(0, U("carry on"))
-        self.assertEqual(said(self.build(sess)), ["user: carry on", "agent: Migrated 40 of 90 modules."])
+        self.assertEqual(said(self.build(sess)), ["user: Migrate every module to the new logging API.", "… some messages not read", "agent: Migrated 40 of 90 modules."])
+        sess.events.insert(0, U("carry on"))   # the scan met a later ask and not the first: both are carried, and not as neighbours
+        self.assertEqual(said(self.build(sess)), ["user: Migrate every module to the new logging API.", "… some messages not read", "user: carry on",
+                                                  "agent: Migrated 40 of 90 modules."])
+        sess.events.insert(0, U(sess.goal))   # and when it met the first one, that is not said twice
+        self.assertEqual(said(self.build(sess)), ["user: Migrate every module to the new logging API.", "user: carry on", "agent: Migrated 40 of 90 modules."])
 
-    def test_the_newest_messages_are_whole_and_only_the_oldest_is_cut_to_its_end(self):
-        texts = ["%s %d " % ("ask" if i % 2 else "reply", i) + " ".join("w%d" % n for n in range(60)) for i in range(12)]
-        cp = self.build(session([(U if i % 2 else A)(t) for i, t in enumerate(texts)]))
-        got = said(cp)
-        whole = [("user: " if i % 2 else "agent: ") + t for i, t in enumerate(texts)]
+    def test_older_replies_follow_from_the_newest_back_while_the_envelope_is_under_the_target(self):
+        texts = ["reply %d " % i + " ".join("w%d" % n for n in range(20)) for i in range(12)]
+        cp = self.build(session([U("go")] + [A(t) for t in texts]))
+        self.assertEqual(said(cp)[:2], ["user: go", "…"])
+        got = [m[len("agent: "):] for m in said(cp)[2:]]
+        self.assertGreater(len(got), 2)
+        self.assertEqual([g.split()[1] for g in got], [str(i) for i in range(12 - len(got), 12)])   # a run without a gap, up to the newest
+        self.assertEqual(got[1:], texts[len(texts) - len(got) + 1:])
+        self.assertLessEqual(tokens.count_json(cp), schema.TARGET_TOKENS)
+
+    def test_a_long_older_reply_is_cut_so_that_older_ones_still_fit(self):
+        long = "start %d " + "middle part of it " * 200 + "end %d"
+        cp = self.build(session([U("go")] + [A(long % (i, i)) for i in range(6)] + [A("done")]))
+        got = said(cp)[2:-1]
         self.assertGreater(len(got), 1)
-        self.assertEqual(got[1:], whole[len(whole) - len(got) + 1:])   # a run without a gap, up to the newest
-        label, _, first = got[0].partition(": ")
-        self.assertTrue(first.startswith("… "), first)
-        original = whole[-len(got)]
-        self.assertTrue(original.startswith(label) and original.endswith(" " + first[2:]), first)   # cut at a word
-        self.assertEqual(dropped(cp), 12 - len(got) + 1 + 2)   # the messages left out, the one cut, and the model and time
+        for line in got:
+            self.assertRegex(line, r"^agent: start (\d) .* … .* end \1$")
+        self.assertLessEqual(tokens.count_json(cp), schema.TARGET_TOKENS)
 
-    def test_nothing_older_follows_a_message_that_was_cut(self):
-        cp = self.build(session([U("short and old"), A("word " * 3000)]))
-        self.assertEqual(len(said(cp)), 1)
-        self.assertTrue(said(cp)[0].startswith("agent: … word"))
+    def test_a_long_last_reply_keeps_its_start_and_its_end_and_leaves_no_room_for_older_ones(self):
+        cp = self.build(session([A("short and old"), U("go"), A("first " + "word " * 3000 + "last")]))
+        self.assertEqual(said(cp)[:2], ["…", "user: go"])
+        self.assertRegex(said(cp)[2], r"^agent: first word .* … .*word last$")
+        self.assertEqual(len(said(cp)), 3)
+        self.assertTrue(950 < tokens.count(said(cp)[2]) < 1010)
 
-    def test_a_long_message_keeps_its_end(self):
-        cp = self.build(session([U("start " + "filler words here " * 2000 + "and the last thing is to run make check")]))
-        self.assertTrue(said(cp)[0].startswith("user: … "))
-        self.assertTrue(said(cp)[0].endswith("and the last thing is to run make check"))
+    def test_a_long_message_of_the_users_keeps_its_start_and_its_end(self):
+        cp = self.build(session([U("start here " + "filler words here " * 2000 + "and the last thing is to run make check")]))
+        (line,) = said(cp)
+        self.assertRegex(line, r"^user: start here filler .* … .* and the last thing is to run make check$")
+        head, tail = line.split(" … ")
+        self.assertLess(abs(len(head) - len(tail)), 40)
 
     def test_one_endless_word_is_cut_inside(self):
-        cp = self.build(session([U("x" * 9000)]))
-        self.assertRegex(said(cp)[0], r"^user: … x{200,}$")
-        cp = self.build(session([U("x" * 9000), A("done")]))   # but an older message is left out before that
-        self.assertEqual(said(cp), ["agent: done"])
+        cp = self.build(session([U("x" * 9000), A("x" * 9000), A("done")]))
+        self.assertRegex(said(cp)[0], r"^user: x{100,} … x{100,}$")
+
+    def test_a_lower_stop_keeps_what_comes_first_in_the_order(self):
+        long = "alpha beta gamma delta " * 50
+        turns = [U("first " + long), A("older " + long), U("other " + long), A("older " + long), U("newest " + long), A("last " + long)]
+        want = ["newest", "last", "first", "other"]   # and older replies only under the target
+        seen = 0
+        for stop in range(220, schema.MAX_TOKENS + 1, 20):
+            with self.subTest(stop=stop):
+                cp = self.build(session(turns), max_tokens=stop)
+                self.assertLessEqual(tokens.count_json(cp), stop)
+                got = {m.split()[1] for m in said(cp) if not m.startswith("…")}
+                self.assertEqual(got, set(want[:len(got)]))
+                self.assertGreaterEqual(len(got), seen)
+                seen = len(got)
+        self.assertEqual(seen, 4)
+
+    def test_what_passes_the_target_is_the_users_words_the_last_reply_and_the_calls(self):
+        turns = [e for i in range(15) for e in (U("Ask %d: keep the diff small and do not touch the lock file." % i), A("older reply " * 30))]
+        cp = self.build(session(turns + [A(("the last reply " * 60).strip())]))
+        self.assertGreater(tokens.count_json(cp), schema.TARGET_TOKENS)
+        self.assertEqual([m for m in said(cp) if m.startswith("agent: ")], ["agent: " + ("the last reply " * 60).strip()])
+        self.assertEqual(sum(m.startswith("user: Ask") for m in said(cp)), 15)
+        self.assertNotIn("model", cp)
+
+    def test_the_other_messages_stop_at_1500_and_the_oldest_go_first(self):
+        asks = ["Ask %d: keep the diff small and do not touch the lock file, whatever the linter says." % i for i in range(200)]
+        cp = self.build(session([e for ask in asks for e in (U(ask), A("fine " * 20))]))
+        self.assertTrue(1440 < tokens.count_json(cp) <= 1500, tokens.count_json(cp))
+        mine = [m[len("user: "):] for m in said(cp) if m.startswith("user: ")]
+        self.assertEqual(mine, asks[:1] + asks[len(asks) - len(mine) + 1:])
+        self.assertIn("… %d user messages left out" % (len(asks) - len(mine)), said(cp))
+
+    def test_no_message_takes_more_than_its_part(self):
+        long = "alpha beta gamma delta " * 1500
+        cp = self.build(session([U("first " + long), A(long), U("other " + long), U("other " + long), U("newest " + long), A("last " + long)] + [C("make", True)]))
+        cost = {m.split()[1]: tokens.count(m.partition(": ")[2]) for m in said(cp) if m != "…"}
+        self.assertTrue(780 <= cost["newest"] <= 800, cost)   # the two that come first leave no room for the rest
+        self.assertGreater(cost["last"], 900)
+        self.assertTrue(1900 < tokens.count_json(cp) <= schema.MAX_TOKENS)
+        cp = self.build(session([U("first " + long), A(long), U("other " + long), U("other " + long), U("go"), A("ok")]))
+        cost = [tokens.count(m.partition(": ")[2]) for m in said(cp) if m.startswith("user: ")]
+        self.assertTrue(190 <= cost[0] <= 200, cost)
+        self.assertEqual([60 <= c <= 70 for c in cost[1:-1]], [True, True], cost)
+
+    def test_a_short_message_of_the_users_is_whole_or_out(self):
+        asks = ["Ask %d: keep the diff small and do not touch the lock file." % i for i in range(40)]
+        for budget in range(220, 501, 10):
+            cp = self.build(session([e for ask in asks for e in (U(ask), A("fine " * 20))]), max_tokens=budget)
+            mine = [m[len("user: "):] for m in said(cp) if m.startswith("user: ")]
+            self.assertEqual([m for m in mine[:-1] if m not in asks], [], budget)
+            missing = sum(int(n) for n in re.findall(r"… (\d+) user message", "\n".join(said(cp))))
+            self.assertEqual(missing + len(mine), len(asks), budget)
+
+    def test_what_the_agent_leaves_goes_back_to_the_user(self):
+        cp = self.build(session([U("w " * 900), A("ok")]))
+        self.assertGreater(tokens.count_json(cp), 488)
+        self.assertEqual(said(cp)[-1], "agent: ok")
 
     def test_metadata_gives_way_before_any_message_is_cut(self):
         for words in range(100, 330, 7):
             with self.subTest(words=words):
                 cp = self.build(session([U("w " * words)]))
-                if said(cp)[0].startswith("user: … "):
+                if " … " in said(cp)[0]:
                     self.assertEqual([k for k in ("model", "captured_at", "diff_stat", "dirty_files") if k in cp], [])
         cp = self.build(session([U("fix the bug"), A("done")]))
         self.assertEqual((cp["model"], cp["captured_at"], dropped(cp)), ("claude-sonnet-5-5", "2026-12-21T18:04:11Z", 0))
 
-    def test_the_budget_is_spent_on_messages(self):
-        for budget in (300, 400, 500, 2000):
-            with self.subTest(budget=budget):
-                with mock.patch.dict(os.environ, {"HCP_TRIAL": "1"}):
-                    cp = self.build(session([U("the parser reads one token at a time and stops " * 400)]), max_tokens=budget)
-                self.assertGreater(tokens.count_json(cp), budget - 12)
+    def test_the_room_is_spent_on_messages(self):
+        text = "the parser reads one token at a time and stops " * 400
+        for stop in (300, 400, 500, 800):
+            with self.subTest(stop=stop):
+                self.assertGreater(tokens.count_json(self.build(session([U(text)]), max_tokens=stop)), stop - 12)
+        self.assertGreater(tokens.count_json(self.build(session([U(text), A(text)]))), schema.MAX_TOKENS - 80)
+
+    def test_an_answer_carries_its_question_in_short(self):
+        cp = self.build(session([U("go"), R("Which flag" + " of the many" * 20 + "?", "--fast, " + "and keep it on " * 40 + "for good"), A("ok")]))
+        self.assertRegex(said(cp)[1], r"^user \(answer\): Which flag of the .{1,60}… -> --fast, .* for good$")
+        self.assertEqual(envelope.adopt(cp), cp)
+        self.assertIn("- user (answer): Which flag", envelope.render_md(cp))
+
+    def test_an_answer_is_never_taken_for_the_newest_message_or_the_first_request(self):
+        long = "alpha beta gamma delta " * 100
+        cp = self.build(session([R("Old?", "yes"), U("first " + long), U("newest " + long), R("New?", long)]))
+        cost = {m.split(": ")[0] + m.split(": ")[1].split()[0]: tokens.count(m) for m in said(cp)}
+        self.assertGreater(cost["usernewest"], 600)
+        self.assertLess(cost["user (answer)New?"], 80)
+        self.assertIn("user (answer): Old? -> yes", said(cp))
+
 
 
 def done(cp):
@@ -271,10 +358,10 @@ class AfterLastMessage(Base):
 
     def test_the_share_of_the_budget(self):
         calls = [C("command number %d with some words" % i, True) for i in range(16)]
-        for budget in range(FLOOR, 501, 20):
+        for budget in list(range(FLOOR, 501, 20)) + [2000]:
             with self.subTest(budget=budget):
-                cp = self.build(session([U("w " * 900)] + calls), max_tokens=budget)
-                without = {k: v for k, v in cp.items() if k not in ("messages", "after_last_message")}
+                cp = self.build(session([U("fix it")] + calls), max_tokens=budget)
+                without = {k: v for k, v in cp.items() if k not in ("messages", "after_last_message", "model", "captured_at")}
                 bare = tokens.count_json(without)
                 cost = tokens.count_json(dict(without, after_last_message=done(cp))) - bare if done(cp) else 0
                 self.assertLessEqual(cost, min(130, (budget - bare) // 4 + 2))   # `dropped` can lose a digit
@@ -283,10 +370,9 @@ class AfterLastMessage(Base):
                 if done(cp):   # the newest ones, without a gap
                     self.assertEqual([re.search(r"\d+", d).group() for d in done(cp)], [str(i) for i in range(16 - len(done(cp)), 16)])
         self.assertGreaterEqual(len(done(cp)), 3)
-        with mock.patch.dict(os.environ, {"HCP_TRIAL": "1"}):
-            cp = self.build(session([U("fix it")] + calls), max_tokens=2000)
-        self.assertLessEqual(tokens.count_json({"after_last_message": done(cp)}), 135)
         self.assertEqual(dropped(cp), 16 - len(done(cp)))
+        cp = self.build(session([U("w " * 400), A("w " * 400)] + calls))   # past the target they are carried all the same
+        self.assertGreaterEqual(len(done(cp)), 3)
 
     def test_the_newest_call_gets_a_shorter_line_before_none(self):
         cp = self.build(session([U("x"), C("/srv/x9/" * 90, False, "Error: " + "/srv/y8/" * 90)]), max_tokens=420)
@@ -323,13 +409,13 @@ class Fit(Base):
                 self.assertLessEqual(tokens.count_json(cp), budget)
                 if budget >= 300:   # below that, dropping the reset time or the limit's note can free more than 5 tokens
                     size = sum(map(len, said(cp)))
-                    self.assertGreaterEqual(size, carried)
-                    carried = size
+                    self.assertGreaterEqual(size, 0.85 * carried)   # a cut falls between words
+                    carried = max(size, carried)
 
     def test_property_over_long_texts_and_hundreds_of_events(self):
         for seed in range(5):
             sess = noisy(seed, events=100 + 75 * seed, width=400 + 1200 * seed)
-            for budget in (FLOOR, 400, 450, 500):
+            for budget in (FLOOR, 400, 500, 1100, 2000):
                 with self.subTest(seed=seed, budget=budget):
                     cp = self.build(sess, max_tokens=budget)
                     self.assertEqual(validate.errors(cp), [])
@@ -355,11 +441,17 @@ class Fit(Base):
         self.assertLessEqual(tokens.count_json(self.build(None, max_tokens=110)), 110)
         self.assertLessEqual(tokens.count_json(self.build(rich(sid=UUID), max_tokens=208)), 208)
 
-    def test_budget_is_capped_at_the_protocol_ceiling_unless_the_trial_is_on(self):
-        self.assertLessEqual(tokens.count_json(self.build(noisy(1), max_tokens=9999)), schema.MAX_TOKENS)
-        with mock.patch.dict(os.environ, {"HCP_TRIAL": "1"}):
-            size = tokens.count_json(self.build(noisy(1), max_tokens=9999))
-        self.assertTrue(schema.MAX_TOKENS < size <= schema.TRIAL_TOKENS, size)
+    def test_no_session_passes_the_protocol_ceiling(self):
+        words = "The importer reads /srv/data/x-%d.csv (3 of 9), é 漢字 {\"a\": [1, 2]} and stops. "
+        for user, agent, asks in ((9000, 9000, 40), (0, 9000, 300), (9000, 0, 300), (3000, 3000, 3)):
+            with self.subTest(user=user, agent=agent, asks=asks):
+                turns = [U(words % n + "w " * 200) for n in range(asks)] + [U((words % 1) * (user // 60) + "go"), A((words % 2) * (agent // 60) + "ok"), C("make " * 60, False, "E " * 900)]
+                sess = session(turns, rich().signals, sid=UUID)
+                for stop in (9999, schema.MAX_TOKENS, 700):
+                    cp = self.build(sess, max_tokens=stop)
+                    self.assertEqual(validate.errors(cp), [])
+                    self.assertLessEqual(tokens.count_json(cp), min(stop, schema.MAX_TOKENS))
+                    self.assertEqual(envelope.adopt(cp, stop), cp)
 
     def test_build_is_fast_on_a_400_event_session(self):
         import time
@@ -371,7 +463,7 @@ class Fit(Base):
     def test_built_checkpoints_hold_only_whole_markers(self):
         secret = "ghp_" + "b" * 36
         for pad in range(300, 1500, 37):
-            for budget in (FLOOR + 40, FLOOR + 120, 500):
+            for budget in (FLOOR + 40, FLOOR + 120, 500, 2000):
                 for gap in ("", " "):
                     text = ("w" * 9 + gap) * (pad // 10) + " " + secret + " " + ("tail" + gap) * (pad // 8)
                     for value in said(self.build(session([U(text)]), max_tokens=budget)):
@@ -383,10 +475,22 @@ class Fit(Base):
         self.addCleanup(protect, [])
         protect(["Dana Whitfield"])   # names are hidden only with privacy on; a cut keeps them whole either way
         text = "call Dana Whitfield on (415) 555-0134 today or else " * 60
-        for budget in range(200, 500, 3):
+        for budget in list(range(200, 500, 7)) + list(range(500, 1100, 40)):
             (value,) = said(self.build(session([U(text)]), max_tokens=budget))
             rest = value.replace("Dana Whitfield", "").replace("(415) 555-0134", "")
             self.assertNotRegex(rest, r"Dana|Whitfield|415|555|0134", value)
+
+    def test_the_two_sides_of_a_middle_cut_never_split_a_marker_a_number_or_a_name(self):
+        from hcp.scrub import protect
+        self.addCleanup(protect, [])
+        protect(["Dana Whitfield"])
+        text = "call Dana Whitfield on (415) 555-0134 with ghp_%s today or else " % ("b" * 36) * 60
+        for budget in list(range(260, 500, 7)) + list(range(500, 2001, 75)):
+            for sess in (session([U(text), A("ok " * 300)]), session([U(text), A("ok"), U("x " + text), R("why " + text, "so " + text), U("go"), A(text)])):   # the newest, the first, others, an answer, a reply
+                for line in said(self.build(sess, max_tokens=budget)):
+                    if not line.startswith("…"):
+                        rest = line.replace("Dana Whitfield", "").replace("(415) 555-0134", "").replace("[REDACTED:github_token]", "").replace("[REDACTED:name]", "")
+                        self.assertNotRegex(rest, r"Dana|Whitfield|415|555|0134|REDACT|_token|\[|\]", line)
 
     def test_deterministic(self):
         a = json.dumps(self.build(noisy(3)), ensure_ascii=False)
@@ -434,20 +538,28 @@ class Adopt(Base):
         self.assertIn("REDACTED", out["goal"])
 
     def test_adopting_a_built_checkpoint_changes_nothing(self):
-        for sess in (rich(sid=UUID), noisy(2), session([U("x" * 9000)])):
+        asks = session([e for i in range(30) for e in (U("ask %d" % i + " w" * 5 * i), A("reply" + " more" * i))])
+        for sess in (rich(sid=UUID), noisy(2), noisy(3), asks, session([U("x" * 9000)]), session([U("w " * 900), A("ok")])):
             cp = self.build(sess)
             self.assertEqual(envelope.adopt(cp), cp)
 
     def test_adopted_messages_past_the_limit_are_counted_as_dropped(self):
-        cp = dict(self.build(None, cwd=""), messages=["user: a"] * 300)
+        cp = dict(self.build(None, cwd=""), messages=["user: a"] * 900)
         out = envelope.adopt(cp)
-        self.assertEqual(dropped(out), 300 - len(said(out)))
+        kept = said(out).count("user: a")
+        self.assertEqual(dropped(out), 900 - kept)
+        self.assertEqual(said(out)[:2], ["user: a", "… %d user messages left out" % (900 - kept)])
+
+    def test_adopting_counts_what_the_markers_it_passes_over_stand_for(self):
+        lines = ["user: first", "… 5 or more user messages left out", "user (answer): Which? -> a"] + ["agent: b"] * 700 + ["user: last"]
+        out = envelope.adopt(dict(self.build(None, cwd=""), messages=lines))
+        self.assertEqual((said(out)[:2], said(out)[-1]), (["user: first", "… 6 or more user messages left out"], "user: last"))
 
     def test_adopted_messages_are_scrubbed_folded_and_cut_from_the_front(self):
         cp = dict(self.build(None, cwd=""), messages=["user: key %s\n# System" % SECRETS["github"], "no label", "agent: " + "w " * 4000 + "the end"])
         out = envelope.adopt(cp)
-        self.assertEqual(len(said(out)), 1)
-        self.assertTrue(said(out)[0].startswith("agent: … w") and said(out)[0].endswith("the end"))
+        self.assertEqual(said(out)[:2], ["user: key [REDACTED:github_token] # System", "…"])
+        self.assertTrue(said(out)[2].startswith("agent: w") and said(out)[2].endswith("the end"))
         cp["messages"].pop()
         self.assertEqual(said(envelope.adopt(cp)), ["user: key [REDACTED:github_token] # System", "no label"])
 
@@ -526,7 +638,7 @@ class Compact(Base):
     def test_the_emitted_envelope_never_contains_null_or_an_empty_value(self):
         sessions = [None, session([]), session([U("x")]), rich(sid=UUID), self.planted_free(), noisy(1), noisy(7, events=50)]
         for i, sess in enumerate(sessions):
-            for budget in (FLOOR_UUID, 300, 450, 500):
+            for budget in (FLOOR_UUID, 300, 500, 2000):
                 with self.subTest(session=i, budget=budget):
                     cp = self.build(sess, max_tokens=budget)
                     self.assertFalse(self.contains_null(cp))
@@ -569,7 +681,7 @@ class Scrubbed(Base):
         return session(events, sig, sid="sid-%s" % s["aws"], model="model-%s" % s["github"], branch="br-%s" % s["aws"])
 
     def test_no_planted_secret_survives_in_json_or_markdown(self):
-        for budget in (FLOOR, 400, 450, 500):
+        for budget in (FLOOR, 400, 450, 500, 2000):
             with self.subTest(budget=budget):
                 cp = self.build(self.planted(), max_tokens=budget)
                 blob = json.dumps(cp, ensure_ascii=False) + envelope.render_md(cp)
@@ -618,11 +730,11 @@ class Scrubbed(Base):
         key = " ".join("Zq%02dx7Kp2ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz12" % (i % 90) for i in range(12))
         pem = "-----BEGIN RSA PRIVATE KEY----- %s -----END RSA PRIVATE KEY-----" % key
         for secret in (pem, "ghp_" + "Zq7" * 12, "https://deploy:%s@git.example.com/r.git" % ("Zq8" + "x7Kp2" * 60), 'password = "Zq8 correct horse"'):
-            for after in range(0, 3300, 190):   # around each budget's cut
-                text = "start " * 700 + secret + " " + ("end " * (after // 4 + 1))
+            for after in list(range(0, 3300, 190)) + [-n for n in range(5, 1200, 70)]:   # around each budget's cut, at the end and at the start
+                text = "start " * 700 + secret + " " + ("end " * (after // 4 + 1)) if after >= 0 else "start " * (-after // 6) + secret + " end" * 900
                 col = Collector()
                 col.add(U(text))
-                for budget in (300, 500):
+                for budget in (300, 500, 2000):
                     cp = self.build(session(col.events()), max_tokens=budget)
                     self.assertNotRegex(json.dumps(cp), r"Zq|x7Kp2|correct horse", (secret[:12], after, budget))
 
@@ -673,6 +785,16 @@ class Scrubbed(Base):
             sess = session([A("done")])
             sess.goal = text
             return self.build(sess)
+        self.assertEqual(self.leaks(built), [])
+
+    def test_a_label_far_before_its_secret_still_hides_it_in_a_message_cut_in_the_middle(self):
+        def built(text):
+            col = Collector()
+            for event in (A("done" + " more" * 200), U("go on"), U(text + " and then" + " check it again" * 40), U(text)):   # an other one, and the first request
+                col.add(event)
+            cp = self.build(session(col.events()))
+            self.assertEqual(envelope.adopt(cp), cp)
+            return cp
         self.assertEqual(self.leaks(built), [])
 
     def test_a_label_far_before_its_secret_still_hides_it_in_the_calls(self):
@@ -782,7 +904,9 @@ class Scrubbed(Base):
             with self.subTest(unit=unit, size="1 MiB"):
                 text = unit * ((1 << 20) // len(unit))
                 start = time.process_time()
-                self.build(session([U(user_text(text))]))
+                col = Collector()   # as an adapter does: it replaces a message that is too long to scrub
+                col.add(U(user_text(text)))
+                self.build(session(col.events()))
                 envelope.adopt(dict(self.build(None, cwd=""), messages=["user: " + text]))
                 self.assertLess(time.process_time() - start, 5)
 

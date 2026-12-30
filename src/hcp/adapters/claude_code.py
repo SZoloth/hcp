@@ -9,8 +9,8 @@ from functools import lru_cache
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, LARGE_CLAUDE_WINDOW, as_int, context_window_override, head_goal,
-                                  iso_ms, model_window, session_files, tool_call, unquote_json, user_text)
+from hcp.adapters._common import (HOSTILE, LARGE_CLAUDE_WINDOW, answer, as_int, context_window_override, head_goal,
+                                  iso_ms, model_window, refusal, session_files, tool_call, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, epoch, fold, home, safe_id
 
 NAME = "claude_code"
@@ -24,8 +24,16 @@ USAGE_VALUE_LIMIT = 64 << 10
 USAGE_FRESH_S = 3600    # older than this, the saved usage says nothing about now
 CWD_SCAN = 256 << 10    # the second, wider head read for a transcript whose first records are large
 
+ASK = "AskUserQuestion"
+SAID_NO = "the user said:\n"    # ends Claude Code's own words in the result of a call that the user refused with a reply
+NO_ANSWER = "[No preference]"
+TYPED = ("typed", "queued", "suggestion_accepted")   # the `promptSource` of what came from the prompt box
+# The `origin.kind` of a user record that a program wrote: another agent, or Claude Code itself.
+NOT_TYPED = ("task-notification", "peer", "coordinator", "observer", "observer-activity", "auto-continuation")
 LAUNCHED = ("async_launched", "remote_launched")   # the `status` of an agent that was sent off and not waited for
 
+# A line that holds a text, an answer, a refusal or a queued message has one of these. One pattern, because each search reads a long line to its end.
+_SAYS = re.compile(rb'"(?:text|answers|toolDenialKind|queued_command)"')
 _CWD = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _CMD_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 _CMD_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
@@ -138,13 +146,13 @@ def _text(content: object) -> str:
     return "\n".join(parts)
 
 
-def _user_text(text: str) -> str:
+def _user_text(text: str, typed: bool = False) -> str:
     t = text.strip()
     name = _CMD_NAME.search(t) if t.startswith("<command-") else None
     if name:
         args = _CMD_ARGS.search(t)
         return fold(name.group(1) + " " + (args.group(1) if args else ""))
-    return user_text(t)
+    return user_text(t, typed)
 
 
 def _saved(data: bytes, key: bytes) -> dict:
@@ -205,18 +213,23 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     sig = Signals()
     out = Session(ref=ref, signals=sig)
     results: Dict[str, Result] = {}
+    replies: Dict[str, object] = {}     # `_reply` by the id of a call that the scan has yet to meet
     limit_state: Optional[bool] = None   # None: no assistant turn seen yet; True: newest is a rate limit
     have_ctx = compacted = False
     saw_1m = False
-    early = False
+    early = settled = False   # settled: only messages matter now, the user's for their words and the agent's for the gap they leave
     try:
         for line in tail.reverse_lines(ref.path, budget, stats):
-            if b'"user"' not in line and b'"assistant"' not in line and b'"compact_boundary"' not in line:
+            if b'"user"' not in line and b'"assistant"' not in line and b'"compact_boundary"' not in line and b'"queued_command"' not in line:
+                continue
+            if (settled and (b'"user"' not in line or b'"tool_use_id"' in line) and not _SAYS.search(line)   # a call, or its result
+                    and not any(i.encode("utf-8", "replace") in line for i in replies)):
                 continue
             o = tail.parse(line, stats)
             if o is None or o.get("isSidechain"):
                 continue
             try:
+                o = _queued(o)
                 kind = o.get("type")
                 msg = o.get("message") if isinstance(o.get("message"), dict) else {}
                 if kind == "system" and o.get("subtype") == "compact_boundary" and not have_ctx:
@@ -254,11 +267,12 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                                 sig.context_tokens, have_ctx = total, True
                         if have_ctx and not out.model:
                             out.model = model
-                        _assistant_events(col, blocks, results)
+                        _assistant_events(col, blocks, results, replies)
                 else:
-                    if not (o.get("isMeta") or o.get("isCompactSummary")):
-                        _user_events(col, content, results, o.get("toolUseResult"))
-                if col.full() and have_ctx and (out.model or not compacted) and limit_state is not None:
+                    if not _injected(o):
+                        _user_events(col, o, content, results, replies)
+                settled = have_ctx and bool(out.model or not compacted) and limit_state is not None and not (col.wants("assistant") or col.wants("call"))
+                if settled and col.full():
                     early = True
                     break
             except HOSTILE:
@@ -274,15 +288,38 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
     _quota(sig)
     out.events = col.events()
     out.bytes_scanned = stats.bytes_read
-    out.truncated = stats.unread(early)
+    out.truncated, out.start_unread = stats.unread(early), stats.start_unread(early)
     if col.want.get("user"):
         out.goal = head_goal(ref.path, _head_user, b'"user"')
     return out
 
 
+def _queued(o: dict) -> dict:
+    """A message typed while the agent was working is stored as an attachment. It becomes the user record it would have been."""
+    a = o.get("attachment")
+    if o.get("type") != "attachment" or not isinstance(a, dict) or a.get("type") != "queued_command" or a.get("commandMode") != "prompt":
+        return o
+    return {"type": "user", "timestamp": o.get("timestamp"), "gitBranch": o.get("gitBranch"), "isMeta": a.get("isMeta"), "origin": a.get("origin"),
+            "message": {"content": a.get("prompt")}}
+
+
+def _injected(o: dict) -> bool:
+    """Whether Claude Code says that a program wrote this user record: a skill's text, a summary, the news that a sub-agent ended, or
+    another agent's message. What a program typed into the prompt is recorded as typed, so it cannot be told from the user's own words."""
+    return bool(o.get("isMeta") or o.get("isCompactSummary") or _origin(o) in NOT_TYPED)
+
+
+def _origin(o: dict) -> object:
+    return o["origin"].get("kind") if isinstance(o.get("origin"), dict) else None
+
+
+def _typed(o: dict) -> bool:
+    return o.get("promptSource") in TYPED or _origin(o) == "human"
+
+
 def _head_user(o: dict) -> str:
     """The human text of one record when it is a real user turn, else ""."""
-    if o.get("type") != "user" or o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary"):
+    if o.get("type") != "user" or o.get("isSidechain") or _injected(o):
         return ""
     msg = o.get("message") if isinstance(o.get("message"), dict) else {}
     content = msg.get("content")
@@ -291,7 +328,35 @@ def _head_user(o: dict) -> str:
     else:
         texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text"
                  and isinstance(b.get("text"), str)] if isinstance(content, list) else []
-    return " ".join(c for c in (_user_text(t) for t in texts) if c)
+    return " ".join(c for c in (_user_text(t, _typed(o)) for t in texts) if c)
+
+
+def _reply(o: dict, block: dict) -> object:
+    """What the user said in the result of a call, by Claude Code's own record of it: the outcome of a question prompt, or the words
+    typed when refusing the call. None when it holds neither. Whether the call was a question shows only once the scan meets it."""
+    told = o.get("toolUseResult")
+    if isinstance(told, dict) and isinstance(told.get("answers"), dict):
+        return told
+    if block.get("is_error") and o.get("toolDenialKind") == "user-rejected":
+        return _text(block.get("content")).partition(SAID_NO)[2].strip() or None
+    return None
+
+
+def _answers(told: dict) -> List[Event]:
+    """The answers of one question prompt, in order. A question that was skipped, or that timed out, has none."""
+    if told.get("afkTimeoutMs"):
+        return []
+    notes = told.get("annotations") if isinstance(told.get("annotations"), dict) else {}
+    out = []
+    for question, chosen in told["answers"].items():
+        note = notes.get(question) if isinstance(notes.get(question), dict) else {}
+        words = [chosen] if isinstance(chosen, str) and chosen != NO_ANSWER and not note.get("unanswered") else []
+        words += [note["notes"]] if isinstance(note.get("notes"), str) else []
+        out.append(answer(question, " ".join(words)))
+    if isinstance(told.get("response"), str):
+        asked = told["questions"] if isinstance(told.get("questions"), list) else []
+        out.append(answer(" ".join(q["question"] for q in asked if isinstance(q, dict) and isinstance(q.get("question"), str)), told["response"]))
+    return out
 
 
 def _only_started(told: object) -> Optional[bool]:
@@ -303,7 +368,7 @@ def _only_started(told: object) -> Optional[bool]:
     return False if told.get("status") == "completed" else None
 
 
-def _user_events(col: Collector, content: object, results: Dict[str, Result], told: object = None) -> None:
+def _user_events(col: Collector, o: dict, content: object, results: Dict[str, Result], replies: Dict[str, object]) -> None:
     if isinstance(content, str):
         texts = [content]
     else:
@@ -312,23 +377,35 @@ def _user_events(col: Collector, content: object, results: Dict[str, Result], to
             if not isinstance(b, dict):
                 continue
             if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str):
+                said = _reply(o, b)
+                if said:
+                    replies[b["tool_use_id"]] = said
                 if col.wants("call"):
-                    results[b["tool_use_id"]] = Result(bool(b.get("is_error")), _text(b.get("content")), _only_started(told))
+                    results[b["tool_use_id"]] = Result(bool(b.get("is_error")), _text(b.get("content")), _only_started(o.get("toolUseResult")))
             elif b.get("type") == "text" and isinstance(b.get("text"), str):
                 texts.append(b["text"])
-    col.add(Event("user", " ".join(c for c in (_user_text(t) for t in texts) if c)))
+    col.add(Event("user", " ".join(c for c in (_user_text(t, _typed(o)) for t in texts) if c)))
 
 
-def _assistant_events(col: Collector, blocks: list, results: Dict[str, Result]) -> None:
+def _assistant_events(col: Collector, blocks: list, results: Dict[str, Result], replies: Dict[str, object]) -> None:
     texts = []
     for b in reversed(blocks):
         if not isinstance(b, dict):
             continue
         if b.get("type") == "text" and isinstance(b.get("text"), str):
             texts.append(b["text"])
-        elif b.get("type") == "tool_use" and not any(t.strip() for t in texts):   # what stands before a text was not done after it
-            inp, res = b.get("input"), results.get(b["id"]) if isinstance(b.get("id"), str) else None
-            col.add(tool_call(b.get("name"), inp if isinstance(inp, dict) else {}, None if res is None else not res.failed,
+        elif b.get("type") == "tool_use":
+            cid, inp = b.get("id") if isinstance(b.get("id"), str) else "", b["input"] if isinstance(b.get("input"), dict) else {}
+            reply = replies.pop(cid, None)
+            if isinstance(reply, str):
+                col.add(refusal(b.get("name"), inp, reply))
+            elif isinstance(reply, dict) and b.get("name") == ASK:   # any other tool can return an object with "answers"
+                for event in reversed(_answers(reply)):
+                    col.add(event)
+            if any(t.strip() for t in texts):   # what stands before a text was not done after it
+                continue
+            res = results.get(cid)
+            col.add(tool_call(b.get("name"), inp, None if res is None else not res.failed,
                               res.text if res else "", pending=res is None, started=res.started if res else None))
     texts.reverse()
     event = assistant_event("\n".join(texts))

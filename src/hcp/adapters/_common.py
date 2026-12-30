@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from hcp import tail
-from hcp.model import TURN, Event, env_path, fold, home
+from hcp.model import TO, TURN, Event, env_path, fold, home
 
 # What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
 HOSTILE = (TypeError, AttributeError, ValueError, KeyError, RecursionError)
@@ -143,6 +143,9 @@ def app_config_dir() -> str:
 
 
 USER_NOISE = ("<", "Caveat:", "This session is being continued", "[Request interrupted", "# AGENTS.md instructions")
+# What opens as harness text even in a record that the harness marks as typed: its own wrappers and notes.
+_WRAPPER = re.compile(r"\[Request interrupted|</?(?:command-|local-command-|bash-|skill-format|tick\b|task-notification|remote-review|system-|user-prompt-|ide_|"
+                      r"teammate-message|agent-message|cross-session-|channel\b|slack-|environment_|user_instructions|user_shell_|turn_aborted|INSTRUCTIONS)")
 RATE_LIMIT = re.compile(r"\b429\b|RESOURCE_EXHAUSTED|quota|rate[\s_-]?limit|too many requests", re.I)
 TEXT_TYPES = (None, "text", "input_text", "output_text")
 
@@ -176,11 +179,13 @@ def _drop_reminders(text: str) -> str:
         at = end + len("</system-reminder>")
 
 
-def user_text(text: str) -> str:
+def user_text(text: str, typed: bool = False) -> str:
     """What the human typed, on one line; "" when `text` is empty or harness-injected. A handoff that hcp wrote gives the
-    messages of its record instead, each after TURN, and then what the human typed around it."""
+    messages of its record instead, each after TURN, and then what the human typed around it. `typed` says that the harness
+    recorded the text as typed input, so that a tag which opens it is something the user pasted."""
     t = _drop_reminders(text or "").strip()
-    if not t or t.startswith(USER_NOISE) and not t.startswith("<hcp-record-"):   # someone can copy a prompt from its tag on
+    noise = _WRAPPER.match(t) if typed else t.startswith(USER_NOISE)
+    if not t or noise and not t.startswith("<hcp-record-"):   # someone can copy a prompt from its tag on
         return ""
     if "<hcp-record-" not in t and "# Handoff: " not in t:
         return fold(t)
@@ -196,6 +201,16 @@ def user_text(text: str) -> str:
         return fold(t)
     parts.append("user: " + fold(t))   # last, because it also holds what a caller joins on
     return TURN.join(parts) if any(p not in ("", "user: ") for p in parts) else ""
+
+
+def answer(question: object, reply: object) -> Event:
+    """What the user said to a question of the agent's, or when refusing the call that `question` names."""
+    asked, words = fold(question).replace(TO, " → "), fold(reply)
+    return Event("user", asked + TO + words if asked and words else words, answer=True)
+
+
+def refusal(tool: object, args: dict, reply: object) -> Event:
+    return answer("%s: %s" % (tool or "tool", tool_call(tool, args).text), reply)   # its case is kept, for the scrubber to read
 
 
 # The line that names a failure, strongest first: a tool's own error or failure marker, then any line

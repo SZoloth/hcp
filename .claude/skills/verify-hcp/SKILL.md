@@ -32,7 +32,7 @@ Each command is what a user types. Run them from `$SANDBOX/repo`.
 | Feature | Command | Pass when |
 |---|---|---|
 | status | `hcpx status --json` | every seeded harness is listed with `context_pct` and a `level`; exit 1 when any is `warn`+ |
-| checkpoint | `hcpx checkpoint claude_code --format json` | `hcpx inspect` on it exits 0 and reports ≤ 500 tokens; no planted secret or `/Users/alice` appears |
+| checkpoint | `hcpx checkpoint claude_code --format json` | `hcpx inspect` on it exits 0 and reports ≤ 2000 tokens; no planted secret or `/Users/alice` appears |
 | handoff | `hcpx handoff claude_code --to codex --format cmd` | prints a `codex` command line whose prompt carries the checkpoint |
 | providers | `hcpx handoff devin --to cline --format cmd` after adding the stores (see `features/providers.md`) | prints a `cline -i` command line whose prompt carries the checkpoint |
 | watch | `hcpx watch --once --warn-pct 1` | writes `.hcp/latest.json` and `.hcp/HANDOFF.md` in the repo |
