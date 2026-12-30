@@ -28,8 +28,9 @@ USER, REPLY, AGENT = "user: ", ANSWER + ": ", "agent: "
 _LABEL = re.compile("|".join(map(re.escape, (USER, REPLY, AGENT))))
 CUT = "… "   # stands where the middle of a message was cut, or opens an output whose start was
 # The most tokens of one message, by its place in the order that `_fit` fills an envelope in.
-NEWEST_TOKENS, LAST_REPLY_TOKENS, FIRST_TOKENS, OTHER_TOKENS, OLDER_REPLY_TOKENS = 800, 1000, 200, 70, 120
-OTHERS_END = 1500    # the size of an envelope at which the user's other messages stop
+NEWEST_TOKENS, LAST_REPLY_TOKENS, FIRST_TOKENS, OTHER_TOKENS, OLDER_REPLY_TOKENS = 800, 1000, 800, 70, 120
+FIRST_AT_LEAST = 200     # what the first request may take before the user's other messages have their room
+OTHERS_ROOM = 300        # the room that a longer first request leaves for them
 SHORT = 160          # characters: another message for which there is no room is cut only when it is longer, and prose to no less than half of this
 LEAST_CUT = 8        # characters: no cut of a message is shorter
 LABEL_TOKENS = 20    # more than what a message costs beside its text
@@ -303,7 +304,7 @@ class _Talk:
         answer is then shortened."""
         if n not in self._clean:
             self._read += len(self.items[n].text) * (n not in self.main)
-            text = self.scrub(self.items[n].text)
+            text = self.scrub(self.items[n].text).strip()
             if self.items[n].label == REPLY and TO in text:
                 question, _, words = text.partition(TO)
                 text = _start(question, QUESTION_CHARS) + TO + self._unlabelled(question, words)
@@ -445,8 +446,10 @@ def _fit(cp: dict, items: List[Said], calls: List[Union[Event, str]], stop: int,
         add(talk.newest, NEWEST_TOKENS, stop)
         add(talk.last_reply, LAST_REPLY_TOKENS, stop)
         any(talk.chosen and put({"after_last_message": done[-n:]}, n) for n in range(len(done), 0, -1))
+        add(talk.first, FIRST_AT_LEAST, stop)
+        add(talk.first, FIRST_TOKENS, stop - OTHERS_ROOM)
+        add(talk.others, OTHER_TOKENS, stop)
         add(talk.first, FIRST_TOKENS, stop)
-        add(talk.others, OTHER_TOKENS, min(OTHERS_END, stop))
         add(talk.older_replies, OLDER_REPLY_TOKENS, target)
         add([n for n in talk.first + talk.others + talk.older_replies if n in talk.chosen], stop, target)   # what is left, to what was cut
     if len(talk.chosen) < messages or any(text != talk.clean(n) for n, text in talk.chosen.items()):

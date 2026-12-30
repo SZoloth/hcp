@@ -223,10 +223,10 @@ class Tail(Base):
         self.assertEqual(sum(m.startswith("user: Ask") for m in said(cp)), 15)
         self.assertNotIn("model", cp)
 
-    def test_the_other_messages_stop_at_1500_and_the_oldest_go_first(self):
+    def test_the_other_messages_stop_at_the_ceiling_and_the_oldest_go_first(self):
         asks = ["Ask %d: keep the diff small and do not touch the lock file, whatever the linter says." % i for i in range(200)]
         cp = self.build(session([e for ask in asks for e in (U(ask), A("fine " * 20))]))
-        self.assertTrue(1440 < tokens.count_json(cp) <= 1500, tokens.count_json(cp))
+        self.assertTrue(schema.MAX_TOKENS - 60 < tokens.count_json(cp) <= schema.MAX_TOKENS, tokens.count_json(cp))
         mine = [m[len("user: "):] for m in said(cp) if m.startswith("user: ")]
         self.assertEqual(mine, asks[:1] + asks[len(asks) - len(mine) + 1:])
         self.assertIn("… %d user messages left out" % (len(asks) - len(mine)), said(cp))
@@ -240,7 +240,7 @@ class Tail(Base):
         self.assertTrue(1900 < tokens.count_json(cp) <= schema.MAX_TOKENS)
         cp = self.build(session([U("first " + long), A(long), U("other " + long), U("other " + long), U("go"), A("ok")]))
         cost = [tokens.count(m.partition(": ")[2]) for m in said(cp) if m.startswith("user: ")]
-        self.assertTrue(190 <= cost[0] <= 200, cost)
+        self.assertTrue(780 <= cost[0] <= 800, cost)
         self.assertEqual([60 <= c <= 70 for c in cost[1:-1]], [True, True], cost)
 
     def test_a_short_message_of_the_users_is_whole_or_out(self):
