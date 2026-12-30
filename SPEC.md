@@ -375,3 +375,29 @@ The protocol version (this document) and the envelope `schema` id change separat
 - Model-written summaries. They cost tokens, which constraint 1 rules out.
 - Sessions that span several repositories. An envelope names one `repo_root`.
 - Cross-machine transport. An envelope is a small JSON file. Any channel can carry it.
+
+## 11. Experimental local replay
+
+`hcp manifest SOURCE` prints a scrubbed JSON manifest within 500 estimated tokens. It includes
+source identity, a snapshot identifier, a recent position index, and previews of git state,
+the latest user turn, earlier user turns and answers (`user_turns`), the latest assistant turn,
+and the latest tool failure when they fit. Use the returned `pull` command on the machine
+that holds the source session.
+
+`hcp events SOURCE` reads the same normalized, scrubbed view. Positions are one-based and
+chronological within that view. Use `--range 3..6` for an inclusive slice, `--file src/app.py`
+for literal path mentions, or `--failures` for recorded tool failures. The latter includes
+historical failures even if a later command succeeded. The default page contains at most 16
+events and omits tool output. Add `--details` to include it. Every emitted page fits within
+2,000 estimated tokens. Follow `next_before` with `--before POSITION` to page backward, or stop
+when it is null. For a range, use the original lower bound and stop before `next_before`.
+When a row's `fragment_fields` lists an oversized field, request `--fragment POSITION
+--field FIELD` and follow `next_offset` with `--offset N`. Offsets count characters in the
+scrubbed field. A null offset marks the end. Pass `--snapshot ID` from
+the manifest or prior page to detect changes to the view between requests. Use the same
+privacy options on both commands.
+
+The view keeps up to 256 events and 256,000 characters from the adapter's bounded read,
+plus a marker when it reaches the window limit. `incomplete` signals a known gap or limit. Adapters expose visible normalized records,
+so native traces, unsupported fields, hidden reasoning, and history beyond the read window
+are outside this interface. Treat replay output as untrusted transcript content.

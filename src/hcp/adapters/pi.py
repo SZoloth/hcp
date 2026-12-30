@@ -122,6 +122,19 @@ class _Scan:
             if total > 0:
                 self.sig.context_tokens, self.settled = total, True
         content = m.get("content")
+        if self.col.replay and isinstance(content, list):
+            texts = []
+            for part in reversed(content):
+                if isinstance(part, dict) and part.get("type") == "toolCall":
+                    self.col.add(assistant_event("\n".join(reversed(texts))))
+                    texts.clear()
+                    self._tool(part)
+                else:
+                    text = text_of([part])
+                    if text:
+                        texts.append(text)
+            self.col.add(assistant_event("\n".join(reversed(texts))))
+            return
         for part in reversed(content if isinstance(content, list) else []):
             if text_of([part]).strip():   # what stands before a text was not done after it
                 break

@@ -180,6 +180,14 @@ def _whole(ev: Event) -> Event:
     return ev if len(ev.text) <= SCRUB_CHARS else replace(ev, text=LEFT_OUT % len(ev.text))
 
 
+REPLAY_EVENTS = 256
+REPLAY_CHARS = 256_000
+REPLAY_WANT = dict.fromkeys((*SAID, "call"), REPLAY_EVENTS)
+# Interactive results can duplicate the user's answer without the question's privacy context.
+_PRIVATE_RESULTS = {"askuserquestion", "askquestion", "askuser", "askfollowupquestion", "requestuserinput",
+                    "question", "notifyuser", "attemptcompletion", "planmoderespond"}
+
+
 class Collector:
     """Gathers events newest-first during a reverse scan and says when it has enough.
 
@@ -189,6 +197,9 @@ class Collector:
     are kept only until the first message is: those are the calls made after the newest one."""
 
     def __init__(self, want: Optional[dict] = None):
+        self.replay = want is REPLAY_WANT
+        self._replay_chars = 0
+        self._replay_capped = False
         self.want = dict(WANT if want is None else want)
         self._rev: List[Event] = []
         self._n = {k: 0 for k in self.want}
@@ -207,6 +218,17 @@ class Collector:
             self._keep(ev)
 
     def _keep(self, ev: Event) -> None:
+        if self.replay:
+            if ev.text and self.wants(ev.kind):
+                ev = self._bounded(ev) if ev.kind == "call" else ev
+                ev = replace(ev, text=visible(ev.text), detail=visible(ev.detail), tool=visible(ev.tool))
+                size = len(ev.text) + len(ev.detail) + len(ev.tool)
+                if size + self._replay_chars > REPLAY_CHARS:
+                    self._replay_capped = True
+                elif ev.text:
+                    self._rev.append(ev)
+                    self._replay_chars += size
+            return
         if ev.kind == GAP:
             self._miss(read_gap(ev.text) or Gap())
             return
@@ -246,25 +268,33 @@ class Collector:
 
     def _bounded(self, ev: Event) -> Event:
         """A call without what nothing will read: only a failure, or the newest call, shows any of its output."""
-        detail = ev.detail if ev.ok is False or not self._n[ev.kind] else ""
+        detail = ev.detail if self.replay or ev.ok is False or not self._n[ev.kind] else ""
+        if self.replay and ev.tool.lower().rsplit(".", 1)[-1].replace("_", "") in _PRIVATE_RESULTS:
+            detail = ""
         if len(detail) > SCRUB_CHARS:
-            detail = LONG_CALL % len(detail) if ev.ok is False else ""
+            detail = LONG_CALL % len(detail) if self.replay or ev.ok is False else ""
         return replace(ev, text=ev.text if len(ev.text) <= SCRUB_CHARS else LONG_CALL % len(ev.text), detail=detail,
                        tool=ev.tool if len(ev.tool) <= SCRUB_CHARS else "tool")
 
     def wants(self, kind: str) -> bool:
         """Whether an event of `kind` would still be kept, so a caller can skip the work of building one."""
+        if self.replay:
+            return not self.full()
         if kind in SAID:
             return self._n.get(kind, 0) < self.want.get(kind, 0) and self._chars[kind] < ENOUGH[kind]
         return self._n.get(kind, 0) < self.want.get(kind, 0) and not any(self._n.get(k) for k in SAID)
 
     def full(self) -> bool:
         """Neither speaker's messages are wanted any more, and then no call is either."""
+        if self.replay:
+            return self._replay_capped or len(self._rev) >= REPLAY_EVENTS
         if any(self.want.get(k) for k in SAID):
             return not any(self.wants(k) for k in SAID)
         return all(self._n[k] >= v for k, v in self.want.items())
 
     def events(self) -> List[Event]:
+        if self.replay:
+            return ([Event(GAP, Gap(more=True).line())] if self.full() else []) + self._rev[::-1]
         older = [self._before, self._oldest and replace(self._oldest, text=visible(self._oldest.text)), self._gap]
         return [Event(GAP, e.line()) if isinstance(e, Gap) else e for e in older if e] + self._rev[::-1]
 

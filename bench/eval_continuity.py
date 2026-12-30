@@ -31,7 +31,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -92,8 +92,8 @@ def make_repo(repo: Path, home: Path, dirty: List[str]) -> None:
             f.write("changed\n")
 
 
-def checkpoint(case: dict) -> dict:
-    """The envelope the real pipeline builds for `case`."""
+def with_ref(case: dict, run: Callable):
+    """Run a presenter against a native fixture in its sandbox."""
     with tempfile.TemporaryDirectory(prefix="hcp-eval-") as d, sandbox(d) as env:
         home = Path(env["HOME"])
         repo = home / "code" / "app"
@@ -104,8 +104,12 @@ def checkpoint(case: dict) -> dict:
         refs = [r for r in adapter.discover(str(repo), limit=10) if r.session_id == sid]
         if not refs:
             raise RuntimeError("the adapter did not discover the rendered session")
-        session = adapter.load(refs[0])
-        return envelope.build(session, str(repo), max_tokens=MAX_TOKENS)
+        return run(adapter, refs[0], str(repo))
+
+
+def checkpoint(case: dict) -> dict:
+    """The envelope the real pipeline builds for `case`."""
+    return with_ref(case, lambda adapter, ref, repo: envelope.build(adapter.load(ref), repo, max_tokens=MAX_TOKENS))
 
 
 # ---- scoring -----------------------------------------------------------------------------------
@@ -117,7 +121,10 @@ def matches(text: str, keywords: List[str]) -> bool:
 
 def score(case: dict, cp: dict) -> dict:
     """Items found and expected per field, and one note per miss, for one envelope."""
-    text = envelope.render_md(cp)
+    return score_text(case, envelope.render_md(cp))
+
+
+def score_text(case: dict, text: str) -> dict:
     counts, notes = {}, []
     for field in FIELDS:
         want = case["expect"][field]

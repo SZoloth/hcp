@@ -275,6 +275,17 @@ def _shed(cp: dict, target: int, stop: int) -> None:
         raise SkeletonTooLarge("the checkpoint skeleton alone needs %d tokens, over the limit of %d" % (_size(cp), stop))
 
 
+def scrub_answer(text: str, scrub: Scrubber) -> str:
+    """Redact a secret whose only label is the question that asked for it."""
+    question, arrow, words = text.partition(TO)
+    if not arrow or not _ASKS_SECRET.search(question):
+        return text
+    alone = _ASKS_PASSWORD.search(question) and " " not in words and not MARKER.search(words)
+    words, count = (HIDDEN, 1) if alone else _OPAQUE.subn(HIDDEN, words)
+    scrub.count += count
+    return question + arrow + words
+
+
 class _Talk:
     """The messages of a checkpoint while it is filled: which are in, each whole or cut."""
 
@@ -305,18 +316,10 @@ class _Talk:
             self._read += len(self.items[n].text) * (n not in self.main)
             text = self.scrub(self.items[n].text)
             if self.items[n].label == REPLY and TO in text:
-                question, _, words = text.partition(TO)
-                text = _start(question, QUESTION_CHARS) + TO + self._unlabelled(question, words)
+                question, _, words = scrub_answer(text, self.scrub).partition(TO)
+                text = _start(question, QUESTION_CHARS) + TO + words
             self._clean[n] = text
         return self._clean[n]
-
-    def _unlabelled(self, question: str, words: str) -> str:
-        if not _ASKS_SECRET.search(question):
-            return words
-        alone = _ASKS_PASSWORD.search(question) and " " not in words and not MARKER.search(words)
-        words, n = (HIDDEN, 1) if alone else _OPAQUE.subn(HIDDEN, words)
-        self.scrub.count += n
-        return words
 
     def lines(self, changed: Dict[int, str]) -> List[str]:
         """The messages that are in once `changed` is, oldest first, with one marker wherever some are missing."""

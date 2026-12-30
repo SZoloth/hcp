@@ -395,6 +395,9 @@ def _assistant_events(col: Collector, blocks: list, results: Dict[str, Result], 
         if b.get("type") == "text" and isinstance(b.get("text"), str):
             texts.append(b["text"])
         elif b.get("type") == "tool_use":
+            if col.replay and texts:
+                col.add(assistant_event("\n".join(reversed(texts))))
+                texts.clear()
             cid, inp = b.get("id") if isinstance(b.get("id"), str) else "", b["input"] if isinstance(b.get("input"), dict) else {}
             reply = replies.pop(cid, None)
             if isinstance(reply, str):
@@ -406,7 +409,8 @@ def _assistant_events(col: Collector, blocks: list, results: Dict[str, Result], 
                 continue
             res = results.get(cid)
             col.add(tool_call(b.get("name"), inp, None if res is None else not res.failed,
-                              res.text if res else "", pending=res is None, started=res.started if res else None))
+                              res.text if res and not (col.replay and reply is not None) else "",
+                              pending=res is None, started=res.started if res else None))
     texts.reverse()
     event = assistant_event("\n".join(texts))
     if event.text and event.text != "(no content)":

@@ -354,6 +354,20 @@ class _Scan:
                      + as_int(cache.get("read")) + as_int(cache.get("write")))
             if total:
                 self.ctx = total
+        if self.col.replay:
+            texts = []
+            has_parts = any(_text_parts(parts))
+            for p in reversed(parts):
+                if p.get("type") == "tool" or isinstance(p.get("state"), dict):
+                    self.col.add(assistant_event("\n".join(reversed(texts))))
+                    texts.clear()
+                    for event in reversed(_answers(p)):
+                        self.col.add(event)
+                    self._tool(p)
+                else:
+                    texts.extend(reversed(_text_parts([p])))
+            self.col.add(assistant_event("\n".join(reversed(texts)) if has_parts else text_of(data.get("content"))))
+            return
         spoke = False
         for p in reversed(parts):
             spoke = spoke or any(t.strip() for t in _text_parts([p]))

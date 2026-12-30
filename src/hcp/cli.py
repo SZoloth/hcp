@@ -151,6 +151,24 @@ def _build_parser() -> argparse.ArgumentParser:
     thresholds(sp, active=False)
     personal(sp)
 
+    sp = add("manifest", "summarize a session and index its recent events for local replay")
+    sp.add_argument("source", metavar="SOURCE", help="harness name, session id, or auto")
+    personal(sp)
+
+    sp = add("events", "pull scrubbed events from the same local session store")
+    sp.add_argument("source", metavar="SOURCE", help="harness name, session id, or auto")
+    selector = sp.add_mutually_exclusive_group()
+    selector.add_argument("--range", metavar="A..B", help="inclusive one-based positions in the replay window")
+    selector.add_argument("--file", metavar="PATH", help="events mentioning this path")
+    selector.add_argument("--failures", action="store_true", help="only tool calls with a recorded failure")
+    selector.add_argument("--fragment", metavar="POSITION", type=int, help="page through a single event field")
+    sp.add_argument("--field", choices=("text", "detail", "tool"), help="field to read with --fragment")
+    sp.add_argument("--offset", metavar="N", type=int, help="start at this character offset with --fragment")
+    sp.add_argument("--details", action="store_true", help="include scrubbed tool output in the page")
+    sp.add_argument("--snapshot", metavar="ID", help="require this manifest's snapshot id")
+    sp.add_argument("--before", metavar="POSITION", type=int, help="only return positions older than this")
+    personal(sp)
+
     sp = add("handoff", "print what continues a session in another harness")
     sp.add_argument("source", nargs="?", default="auto", metavar="SOURCE",
                     help="harness name, session id, checkpoint FILE.json or auto (default auto)")
@@ -330,7 +348,7 @@ def cmd_status(a: argparse.Namespace) -> int:
     return 1 if any(core.is_pressure(r) for r in rows) else 0
 
 
-def _find_session(source: Optional[str], cwd: str, needed: bool = False):
+def _find_session(source: Optional[str], cwd: str, needed: bool = False, want: Optional[dict] = None):
     """(session, its directory). With none to be found, `auto` gives (None, cwd) for a git-only checkpoint, unless one is `needed`."""
     ref = core.resolve(source, cwd)
     named = adapters.get(source or "")
@@ -349,12 +367,50 @@ def _find_session(source: Optional[str], cwd: str, needed: bool = False):
             raise NoSession("no session and no git repo at %s; run 'hcp status --all' to list sessions" % cwd)
         _err("hcp: no session found for %s; emitting a git-only checkpoint" % cwd)
         return None, os.path.realpath(cwd)
-    session = adapters.get(ref.harness).load(ref)
+    session = adapters.get(ref.harness).load(ref, want=want)
     unread = [p for p in _common.PROBLEMS if p.startswith(ref.harness + ":")]
     if unread and not session.events:
         raise StoreFailed("cannot read session %s (%s)" % (ref.session_id, "; ".join(unread)))
     session.signals = core.live_signals(session.signals, ref.mtime, time.time())   # same expiry rule as status
     return session, (ref.cwd if ref.cwd and os.path.isdir(ref.cwd) else os.path.realpath(cwd))
+
+
+def cmd_replay(a: argparse.Namespace) -> int:
+    from hcp import replay
+    from hcp.model import REPLAY_WANT
+
+    if a.cmd == "events":
+        try:
+            selection = replay.parse_range(a.range)
+            if a.before is not None and (selection or a.before < 1):
+                raise ValueError("--before must be positive and cannot be used with --range")
+            if a.fragment is None and (a.field is not None or a.offset is not None):
+                raise ValueError("--field and --offset require --fragment")
+            if a.fragment is not None and (a.fragment < 1 or (a.offset or 0) < 0 or a.before is not None or a.details):
+                raise ValueError("--fragment needs a positive position and nonnegative offset, with no --before or --details")
+            if a.file is not None and (not a.file.strip() or len(a.file) > 4096):
+                raise ValueError("--file must be a nonempty path of at most 4096 characters")
+        except ValueError as e:
+            raise UsageError(str(e))
+    session, where = _find_session(a.source, _cwd(a), needed=True, want=REPLAY_WANT)
+    view = replay.View(session)
+    if a.cmd == "manifest":
+        _out(replay.dumps(view.manifest(where)))
+        return 0
+    if a.snapshot is not None and a.snapshot != view.snapshot:
+        raise NoSession("the replay window or privacy settings changed; refresh the manifest with the same privacy options")
+    end = selection[1] if selection else a.fragment
+    if end is not None and end > len(view.rows):
+        raise NoSession("the request is outside positions 1..%d" % len(view.rows) if view.rows else "the replay window is empty")
+    if a.fragment is not None:
+        try:
+            fragment = view.fragment(a.fragment, a.field or "text", a.offset or 0)
+        except ValueError as e:
+            raise UsageError(str(e))
+        _out(replay.dumps(fragment))
+        return 0
+    _out(replay.dumps(view.page(selection, a.file, a.failures, a.before, where, a.details)))
+    return 0
 
 
 def _exported(path: str, max_tokens: int) -> dict:
@@ -590,7 +646,7 @@ def cmd_guide(a: argparse.Namespace) -> int:
     return 0
 
 
-COMMANDS = {"status": cmd_status, "checkpoint": cmd_checkpoint, "handoff": cmd_handoff, "watch": cmd_watch,
+COMMANDS = {"manifest": cmd_replay, "events": cmd_replay, "status": cmd_status, "checkpoint": cmd_checkpoint, "handoff": cmd_handoff, "watch": cmd_watch,
             "inspect": cmd_inspect, "schema": cmd_schema, "guide": cmd_guide}
 
 
