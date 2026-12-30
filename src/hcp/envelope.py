@@ -381,9 +381,9 @@ def _fit(cp: dict, items: List[Said], calls: List[Union[Event, str]], stop: int,
         """Take message `n`, or as much of its start and end as `most` tokens and an envelope of `limit` hold. False when it is not in."""
         text, had = talk.clean(n), talk.chosen.get(n, "")
         count()
-        if had == text or tokens.count(text) <= most and carry(n, text, 1, limit):
-            return True
         minor, cost = n not in talk.main, tokens.count(text)
+        if had == text or cost <= most and carry(n, text, 1, limit):
+            return True
         if minor and cost <= most and len(text) < SHORT:   # only the envelope has no room for it
             return False
 

@@ -904,7 +904,9 @@ class Scrubbed(Base):
             with self.subTest(unit=unit, size="1 MiB"):
                 text = unit * ((1 << 20) // len(unit))
                 start = time.process_time()
-                self.build(session([U(user_text(text))]))
+                col = Collector()   # as an adapter does: it replaces a message that is too long to scrub
+                col.add(U(user_text(text)))
+                self.build(session(col.events()))
                 envelope.adopt(dict(self.build(None, cwd=""), messages=["user: " + text]))
                 self.assertLess(time.process_time() - start, 5)
 
