@@ -202,6 +202,7 @@ claude_code, session 11111111-1111-4111-8111-111111111111 | pressure rate_limite
 | Command | What it does | Exit codes |
 |---|---|---|
 | `hcp status [--all] [--json] [--harness NAME] [--active-hours 24]` | Context fill, plan quota, and rate-limit state per session; `--all` adds each session's project | 0 calm, 1 a live session is at `warn` or worse |
+| `hcp pack [SOURCE] [--format json\|md] [--out FILE] [--max-tokens N] [--transcript FILE]` | Opt-in, up to 2,000 tokens: your turns first, then the agent's replies, each whole or not at all, the shell commands that failed and were not seen to pass later, and the files whose edits were reversed exactly ([SPEC.md](SPEC.md#47-packs)) | 0, or 1 when there is no session |
 | `hcp checkpoint [SOURCE] [--format json\|md] [--out FILE] [--max-tokens N]` | Scrubbed envelope for a harness, a session id or id prefix, a checkpoint file (`FILE.json`, or `-` for stdin), or the newest session (`auto`) | 0, or 1 when there is no session (`auto` still gives git state inside a repo) |
 | `hcp handoff [SOURCE] --to TARGET [--format prompt\|cmd\|json] [--clipboard]` | Resume prompt and launch command. SOURCE is as above, `auto` by default; TARGET is a name or alias from [the list of agents](#supported-agents); `hcp handoff --help` lists them too | 0, 1 with no session to hand off (nothing is printed on stdout), 2 for an unknown target or `--format cmd` to one without a launch command |
 | `hcp watch [--once \| --interval 5] [--warn-pct 75] [--active-hours 24]` | Writes `.hcp/latest.json` and `.hcp/HANDOFF.md` for the newest live session at `warn` or worse | `--once`: 1 when it wrote |
@@ -232,7 +233,7 @@ hcp handoff claude_code --to codex --names ~/.config/hcp/names.txt
 export HCP_NAMES=~/.config/hcp/names.txt    # or set it once, instead of passing the flag
 ```
 
-`status`, `checkpoint`, `handoff` and `watch` take both settings.
+`status`, `checkpoint`, `pack`, `handoff` and `watch` take both settings.
 
 - **Names** become `[REDACTED:name]` in any letter case and however their words are joined: `Dana Whitfield` also covers `dana.whitfield`, `DanaWhitfield` and `src/dana_whitfield_refund.py`. A file whose path held a name is therefore listed under a path that does not exist. Only the names as you list them are covered, so add `Dana` on its own line if the first name alone should go too. If the list is missing, empty or broken, `hcp` exits 2 and prints no session text.
 - **Phone numbers** become `[REDACTED:phone]`: North American numbers written in groups (`303-555-0142`, `(303) 555-0142`), and international ones that start with `+`. Ten digits in a row stay, because in a session they are usually a timestamp or an id, unless they follow `+1` or a label such as `phone:`.

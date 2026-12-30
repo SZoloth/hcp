@@ -289,6 +289,17 @@ Before 0.6, the reference producer picked fields from the session by rule: `goal
 
 An exporter that fills `open_blockers` SHOULD label what the session stated with `dead end: `, `suspect: ` or `to check: `, and a consumer MAY split on those prefixes. An entry without one is a failed command or an error.
 
+### 4.7 Packs
+
+`hcp pack` is an opt-in output of the reference reader and not part of the protocol. Its schema id is `hcp.pack.v1`. It is not a checkpoint: `hcp handoff` and `hcp inspect` do not take it, and nothing in it changes what a checkpoint holds. It costs at most 2,000 estimated tokens and is scrubbed by section 4.3.
+
+- **`messages`** has the form of section 4.4 and is filled in another order: the user's turns first, then the agent's, newest first. An agent's turn is whole or absent. When the user's turns do not all fit whole, the newest gets up to half of their room and the rest are cut in the middle to one length, no less than 160 characters. Only when that does not fit either are the oldest left out, after the first request, and counted in a marker. Room for the agent's last reply is kept when it has 800 tokens or fewer, unless that would push out a turn of the user's.
+- **`failed_commands`** lists the shell commands that failed, newest first, and that no later run is known to have passed. A run counts only when the store records that the command ran and how it ended: a refused, blocked, interrupted or background call is no evidence, and neither is a script that ran several commands under one exit code. Only the same command, character for character, in the same directory and with the same arguments, apart from a note, a time limit or a sandbox permission, clears a failure.
+- **`reversed_edits`** lists files with an edit that a later one undid exactly: both worked, and the second replaced the new text with the old. An edit that was made again after that is not listed. Text put back in another way, such as `git checkout`, is not seen. The entry gives the path and a count, and never the text of the file, because a piece of a file can hold a secret without its label.
+- **`evidence`** says what these rest on: how many calls were read and the limit of 400, whether that was all of them, how many commands failed or passed later, how many are listed, and how many turns are whole, cut or missing. The two lists take at most 400 tokens, or a quarter of the pack.
+
+Aider records no exit status, so its packs list no failure. Most adapters record the text of an edit only for tools that replace a string; `codex` patches are read hunk by hunk.
+
 ## 5. Layer 3: handoff adapters
 
 A handoff turns one envelope into what a target harness needs to continue.

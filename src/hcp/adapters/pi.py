@@ -16,6 +16,7 @@ from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, 
 
 NAME = "pi"
 LABEL = "Pi"
+_EXIT = re.compile(r"Command exited with code -?\d+\s*\Z")   # what Pi puts after the output of a command that failed
 ENV = ("PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR")
 
 
@@ -123,7 +124,7 @@ class _Scan:
                 self.sig.context_tokens, self.settled = total, True
         content = m.get("content")
         for part in reversed(content if isinstance(content, list) else []):
-            if text_of([part]).strip():   # what stands before a text was not done after it
+            if text_of([part]).strip() and not self.col.calls_only:   # what stands before a text was not done after it
                 break
             if isinstance(part, dict) and part.get("type") == "toolCall":
                 self._tool(part)
@@ -133,7 +134,8 @@ class _Scan:
         args = call.get("arguments")
         result = self.results.get(call["id"]) if isinstance(call.get("id"), str) else None
         self.col.add(tool_call(call.get("name"), args if isinstance(args, dict) else {}, None if result is None else result.get("isError") is not True,
-                               text_of(result.get("content")) if result else "", pending=result is None))
+                               text_of(result.get("content")) if result else "", pending=result is None,
+                               ran=call.get("name") == "bash" and result is not None and (result.get("isError") is not True or bool(_EXIT.search(text_of(result.get("content")))))))
 
 
 def _head_user(rec: dict) -> str:

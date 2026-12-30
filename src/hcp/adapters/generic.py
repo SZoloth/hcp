@@ -25,7 +25,7 @@ def _command(rec: dict, col: Collector) -> None:
     ok = None
     if isinstance(code, int) and not isinstance(code, bool):
         ok = code == 0
-    col.add(tool_call("command", {"command": cmd}, ok, rec.get("stderr"), pending=ok is None))
+    col.add(tool_call("command", {"command": cmd}, ok, rec.get("stderr"), pending=ok is None, ran=ok is not None))
 
 
 def load_file(path: str, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

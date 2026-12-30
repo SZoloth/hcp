@@ -24,6 +24,7 @@ USAGE_VALUE_LIMIT = 64 << 10
 USAGE_FRESH_S = 3600    # older than this, the saved usage says nothing about now
 CWD_SCAN = 256 << 10    # the second, wider head read for a transcript whose first records are large
 
+SHELL_TOOLS = ("Bash", "PowerShell")
 ASK = "AskUserQuestion"
 SAID_NO = "the user said:\n"    # ends Claude Code's own words in the result of a call that the user refused with a reply
 NO_ANSWER = "[No preference]"
@@ -34,6 +35,7 @@ LAUNCHED = ("async_launched", "remote_launched")   # the `status` of an agent th
 
 # A line that holds a text, an answer, a refusal or a queued message has one of these. One pattern, because each search reads a long line to its end.
 _SAYS = re.compile(rb'"(?:text|answers|toolDenialKind|queued_command)"')
+_EXIT = re.compile(r"Exit code \d+(?:\n|\Z)")   # opens the result of a command that failed, and not of one that was blocked or refused
 _CWD = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _CMD_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 _CMD_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
@@ -43,6 +45,7 @@ class Result(NamedTuple):
     failed: bool
     text: str
     started: Optional[bool]   # `_only_started`
+    ran: bool = False         # the store says that the command ran to an end: it passed, or it failed with an exit code
 
 
 def root() -> str:
@@ -267,7 +270,7 @@ def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = Non
                                 sig.context_tokens, have_ctx = total, True
                         if have_ctx and not out.model:
                             out.model = model
-                        _assistant_events(col, blocks, results, replies)
+                        _assistant_events(col, blocks, results, replies, o["cwd"] if isinstance(o.get("cwd"), str) else "")
                 else:
                     if not _injected(o):
                         _user_events(col, o, content, results, replies)
@@ -368,6 +371,12 @@ def _only_started(told: object) -> Optional[bool]:
     return False if told.get("status") == "completed" else None
 
 
+def _result(o: dict, block: dict) -> Result:
+    text, failed, told = _text(block.get("content")), bool(block.get("is_error")), o.get("toolUseResult")
+    stopped = bool(o.get("toolDenialKind")) or isinstance(told, dict) and bool(told.get("interrupted"))
+    return Result(failed, text, _only_started(told), not stopped and (not failed or _EXIT.match(text) is not None))
+
+
 def _user_events(col: Collector, o: dict, content: object, results: Dict[str, Result], replies: Dict[str, object]) -> None:
     if isinstance(content, str):
         texts = [content]
@@ -381,13 +390,14 @@ def _user_events(col: Collector, o: dict, content: object, results: Dict[str, Re
                 if said:
                     replies[b["tool_use_id"]] = said
                 if col.wants("call"):
-                    results[b["tool_use_id"]] = Result(bool(b.get("is_error")), _text(b.get("content")), _only_started(o.get("toolUseResult")))
+                    results[b["tool_use_id"]] = _result(o, b)
             elif b.get("type") == "text" and isinstance(b.get("text"), str):
                 texts.append(b["text"])
     col.add(Event("user", " ".join(c for c in (_user_text(t, _typed(o)) for t in texts) if c)))
 
 
-def _assistant_events(col: Collector, blocks: list, results: Dict[str, Result], replies: Dict[str, object]) -> None:
+def _assistant_events(col: Collector, blocks: list, results: Dict[str, Result], replies: Dict[str, object],
+                      cwd: str = "") -> None:
     texts = []
     for b in reversed(blocks):
         if not isinstance(b, dict):
@@ -402,11 +412,12 @@ def _assistant_events(col: Collector, blocks: list, results: Dict[str, Result], 
             elif isinstance(reply, dict) and b.get("name") == ASK:   # any other tool can return an object with "answers"
                 for event in reversed(_answers(reply)):
                     col.add(event)
-            if any(t.strip() for t in texts):   # what stands before a text was not done after it
+            if not col.calls_only and any(t.strip() for t in texts):   # what stands before a text was not done after it
                 continue
             res = results.get(cid)
             col.add(tool_call(b.get("name"), inp, None if res is None else not res.failed,
-                              res.text if res else "", pending=res is None, started=res.started if res else None))
+                              res.text if res else "", pending=res is None, started=res.started if res else None,
+                              ran=b.get("name") in SHELL_TOOLS and res is not None and res.ran, where=cwd))
     texts.reverse()
     event = assistant_event("\n".join(texts))
     if event.text and event.text != "(no content)":

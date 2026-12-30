@@ -326,7 +326,7 @@ class _Scan:
             ok: Optional[bool] = False
         else:    # "completed" without an exit code says only that the shell returned
             ok = None if pending or name in SHELL_TOOLS and code is None else True
-        self.col.add(tool_call(name, args, ok, text, pending))
+        self.col.add(tool_call(name, args, ok, text, pending, ran=code is not None))
 
 
 def _run(ref: Ref, db, budget: int, want: Optional[dict]) -> Session:

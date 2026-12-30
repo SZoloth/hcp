@@ -347,12 +347,12 @@ class _Scan:
             self.col.add(answer(args.get("question"), _typed(text)))
         elif tool in SAY_TOOLS:
             self.col.add(Event("user", _typed(text)))
-        if not after:     # a message, or a call made before one
+        if not after and not self.col.calls_only:     # a message, or a call made before one
             return
         ok = None if result is None or _RUNNING.match(text) else not (denied or result.failed or _FAILED.match(text))
-        pending = ok is None
+        pending, ran = ok is None, False
         if ok and tool in SHELL_TOOLS:
             code = _EXIT.search(text.split("Output:", 1)[0][:600])     # the extension's words, not the command's
-            ok = int(code.group(1)) == 0 if code else None
+            ok, ran = int(code.group(1)) == 0 if code else None, code is not None
             text = _TOLD.sub("", text)
-        self.col.add(tool_call(tool, args, ok, _FAILURE_NOTE.sub("", text) if ok is False else text, pending, started=pending and result is not None))
+        self.col.add(tool_call(tool, args, ok, _FAILURE_NOTE.sub("", text) if ok is False else text, pending, started=pending and result is not None, ran=ran))

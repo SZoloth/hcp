@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from hcp import tail
-from hcp.model import TO, TURN, Event, env_path, fold, home
+from hcp.model import TO, TURN, Edit, Event, env_path, fold, home
 
 # What one hostile record can raise inside an adapter's per-record handling. The record is skipped.
 HOSTILE = (TypeError, AttributeError, ValueError, KeyError, RecursionError)
@@ -284,21 +284,55 @@ def _with_context(raw: List[str], kept: List[Tuple[int, str]], n: int) -> str:
 # What a call was for, by the names harnesses give the argument, best first: its own description, then its main argument.
 _MAIN = ("description", "command", "cmd", "commandline", "pattern", "regex", "query", "url", "filepath", "targetfile", "absolutepath",
          "notebookpath", "relativeworkspacepath", "path", "directorypath", "searchpath", "prompt")
+# Arguments that do not change what a command does or where. Any other argument makes two calls different runs.
+_NOT_THE_RUN = {"description", "explanation", "justification", "timeout", "timeoutms", "yieldtimems", "maxoutputtokens", "requiresapproval",
+                "runinbackground", "isbackground", "withescalatedpermissions", "sandboxpermissions", "dangerouslydisablesandbox"}
+_COMMAND = ("command", "cmd", "commandline")
+_OLD_NEW = (("oldstring", "newstring"), ("oldtext", "newtext"), ("oldstr", "newstr"))
+_EVERY = ("replaceall", "allowmultiple", "expectedreplacements")   # more than one place: the reverse need not restore the file
 _BACKGROUND = ("runinbackground", "isbackground")   # the arguments with which a call asks not to be waited for
 
 
+def _key(name: object) -> str:
+    return str(name).replace("_", "").lower()
+
+
+def digest(*parts: object) -> str:
+    import hashlib   # not at the top: status needs none
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()
+
+
+def edit(path: object, before: object, after: object) -> Tuple[Edit, ...]:
+    """The evidence of one replacement, () when there is no path or no text on both sides: only such a one has an exact reverse."""
+    if not all(isinstance(v, str) and v for v in (path, before, after)) or before == after:
+        return ()
+    return (Edit(str(path), digest(before), digest(after)),)
+
+
+def _edits(args: dict) -> Tuple[Edit, ...]:
+    given = {_key(k): v for k, v in args.items()}
+    path = given.get("filepath") or given.get("path") or given.get("absolutepath")
+    out = ()   # type: Tuple[Edit, ...]
+    for part in [given] + [{_key(k): v for k, v in e.items()} for e in (given["edits"] if isinstance(given.get("edits"), list) else []) if isinstance(e, dict)]:
+        if all(part.get(k) in (None, False) or real_int(part.get(k)) == 1 for k in _EVERY):
+            out += tuple(e for old, new in _OLD_NEW for e in edit(path, part.get(old), part.get(new)))
+    return out
+
+
 def tool_call(tool: object, args: dict, ok: Optional[bool] = None, output: object = "", pending: bool = False, what: str = "",
-              started: Optional[bool] = None) -> Event:
+              started: Optional[bool] = None, ran: bool = False, where: str = "") -> Event:
     """One tool call the agent made. `what` stands in for the argument that says what it was for. When no argument is known to say
     that, only the names of the arguments are carried: a value apart from its name can be a secret that no rule sees. The text and
     the output are passed on whole, because the envelope scrubs them before it cuts them. `started` says that the result is only the
-    news that a job began; None leaves that to the call's own arguments."""
+    news that a job began; None leaves that to the call's own arguments. `ran` says that this is one shell command and that the store
+    records that it ran and how it ended (not that it was refused, blocked or left running), and `where` is the directory it ran in."""
     given: Dict[str, str] = {}
     for key, value in args.items():
         if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
             value = " ".join(value)
         if isinstance(value, str) and value.strip():
             given.setdefault(str(key).replace("_", "").lower(), value)
+    command = (what or next((given[k] for k in _COMMAND if k in given), "")) if ran and ok is not None and not pending else ""
     what = what or next((given[k] for k in _MAIN if k in given), "")
     text = fold(uri_path(what) or what) or ("with " + fold(", ".join(map(str, args))) if args else "no arguments")
     name = tool if isinstance(tool, str) else ""
@@ -306,7 +340,9 @@ def tool_call(tool: object, args: dict, ok: Optional[bool] = None, output: objec
         started = not pending and any(v is True and str(k).replace("_", "").lower() in _BACKGROUND for k, v in args.items())
     if started and ok is not False:
         return Event("call", text, None, "", name, pending=True, started=True)
-    return Event("call", text, ok, output if isinstance(output, str) else "", name, pending)
+    rest = {_key(k): v for k, v in args.items() if _key(k) not in _NOT_THE_RUN and _key(k) not in _COMMAND}
+    return Event("call", text, ok, output if isinstance(output, str) else "", name, pending, command=command,
+                 run=digest(name, where, command, rest) if command else "", edits=_edits(args) if ok and not pending else ())
 
 
 def as_int(v: object) -> int:

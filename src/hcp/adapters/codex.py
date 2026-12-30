@@ -5,12 +5,13 @@ import json
 import os
 import re
 import shlex
+from dataclasses import replace
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, USER_NOISE, answer, context_window_override, head_goal, iso_ms, json_obj, real_int,
+from hcp.adapters._common import (HOSTILE, USER_NOISE, answer, context_window_override, edit, head_goal, iso_ms, json_obj, real_int,
                                   tool_call, unquote_json, user_text)
-from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
+from hcp.model import Collector, Edit, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "codex"
 LABEL = "Codex CLI"
@@ -365,7 +366,9 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
         if ok is None:
             ok = {"completed": True, "failed": False}.get(str(p.get("status")))
         running = pending and ok is None
-        col.add(tool_call(ptype[:-len("_call")], action, ok, body, running, _argv_command(action.get("command")), running and outputs.get(cid) is not None))
+        cmd = _argv_command(action.get("command"))
+        col.add(tool_call(ptype[:-len("_call")], action, ok, body, running, cmd, running and outputs.get(cid) is not None,
+                          ran=bool(cmd) and _outcome(outputs.get(cid), shell=True, need_exit=True)[0] is not None))
     elif ptype == "custom_tool_call":
         text = p.get("input") if isinstance(p.get("input"), str) else ""
         output = outputs.get(cid)
@@ -373,14 +376,30 @@ def _item(col: Collector, p: dict, ptype: object, outputs: Dict[str, object], co
             ok, body, pending = _outcome(output)
             if "verification failed" in body:
                 ok = False
-            col.add(tool_call("apply_patch", {}, ok, body, pending, what=", ".join(_PATCH_FILE.findall(text))))
+            event = tool_call("apply_patch", {}, ok, body, pending, what=", ".join(_PATCH_FILE.findall(text)))
+            col.add(replace(event, edits=_patched(text)) if ok and _outcome(output, need_exit=True)[0] else event)
             return
         script = p.get("name") == "exec"
         if not script:   # what the input of an unknown tool means is unknown too, so only its name is carried
             _call(col, p.get("name"), {"input": text} if text else {}, output)
             return
-        for cmd in [c for c in map(_js_string, reversed(_EXEC_CMD.findall(text))) if c] or [text]:
-            _call(col, p.get("name"), {}, output, shell=True, need_exit=True, what=cmd)
+        found = _EXEC_CMD.findall(text)
+        cmds = [c for c in map(_js_string, reversed(found)) if c]
+        for cmd in cmds or [text]:   # one exit code for several commands does not say which of them failed
+            _call(col, p.get("name"), {}, output, shell=True, need_exit=True, what=cmd, alone=len(cmds) == len(found) == 1)
+
+
+def _patched(patch: str) -> Tuple[Edit, ...]:
+    """The replacements of a patch, one for each hunk that changes an existing file and keeps its name."""
+    out = ()   # type: Tuple[Edit, ...]
+    for section in re.split(r"^(?=\*\*\* (?:Update|Add|Delete|End) )", patch, flags=re.M):
+        m = _PATCH_FILE.match(section)
+        if not m or not section.startswith("*** Update") or "\n*** Move to:" in section:
+            continue
+        for hunk in re.split(r"^@@.*$", section[m.end():], flags=re.M):
+            lines = hunk.strip("\n").split("\n")
+            out += edit(m.group(1), "\n".join(ln[1:] for ln in lines if ln[:1] in " -"), "\n".join(ln[1:] for ln in lines if ln[:1] in " +"))
+    return out
 
 
 def _js_string(lit: str) -> str:
@@ -413,7 +432,9 @@ def _js_string(lit: str) -> str:
     return "".join(out)
 
 
-def _call(col: Collector, name: object, args: dict, output: object, shell: bool = False, need_exit: bool = False, what: str = "") -> None:
+def _call(col: Collector, name: object, args: dict, output: object, shell: bool = False, need_exit: bool = False, what: str = "",
+          alone: bool = True) -> None:
     ok, body, pending = _outcome(output, shell, need_exit)
+    ran = shell and alone and _outcome(output, shell, need_exit=True)[0] is not None   # an exit code, and not the lack of one
     # A process left running has an output that says so, and a spawned agent has one that gives only its id.
-    col.add(tool_call(name, args, ok, body, pending, what, started=output is not None and (pending or name == "spawn_agent")))
+    col.add(tool_call(name, args, ok, body, pending, what, started=output is not None and (pending or name == "spawn_agent"), ran=ran))

@@ -640,7 +640,8 @@ class _Scan:
         code = next((c for c in map(real_int, (res.get(k) for k in EXIT_KEYS)) if c is not None), None) if name in SHELL_TOOLS else None
         ok = False if status in NOT_APPLIED or code else True if status in DONE or code == 0 else None
         output = next((s for s in (tool.get("error"), *(res.get(k) for k in DETAIL_KEYS)) if isinstance(s, str) and s.strip()), "")
-        self.col.add(tool_call(name, args, ok, output or (status if ok is False else ""), pending=ok is None, what=_patched(args)))
+        self.col.add(tool_call(name, args, ok, output or (status if ok is False else ""), pending=ok is None, what=_patched(args),
+                               ran=code is not None and status not in NOT_APPLIED))
 
 
 def _chat_context(composer: dict) -> Optional[int]:

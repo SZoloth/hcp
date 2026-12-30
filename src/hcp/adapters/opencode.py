@@ -360,7 +360,7 @@ class _Scan:
             if p.get("type") == "tool" or isinstance(p.get("state"), dict):
                 for event in reversed(_answers(p)):
                     self.col.add(event)
-                if not spoke:   # what stands before a text was not done after it
+                if not spoke or self.col.calls_only:   # what stands before a text was not done after it
                     self._tool(p)
         # Schema V2 may keep the reply inline in `content` instead of in text parts.
         self.col.add(assistant_event("\n".join(_text_parts(parts)) or text_of(data.get("content"))))
@@ -384,7 +384,8 @@ class _Scan:
         args, meta = _dict(state.get("input")), _dict(state.get("metadata"))
         started = ok is True and real_int(meta.get("exit")) is None and (args.get("background") is True or meta.get("background") is True)
         self.col.add(tool_call(name, args, ok, state.get("error") or state.get("output") or text_of(state.get("content")),
-                               pending=ok is None, started=started))
+                               pending=ok is None, started=started,
+                               ran=name in SHELL_TOOLS and real_int(meta.get("exit")) is not None))
 
 
 def _run(ref: Ref, store, want: Optional[dict], budget: int) -> Session:

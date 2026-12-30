@@ -222,7 +222,8 @@ class _Scan:
         ok = False if status in FAILED or codes and int(codes[-1]) else True if status == "success" else None
         output = shown + "\n" + told if ok is False else shown or told
         self.col.add(tool_call(call.get("name"), call["args"] if isinstance(call.get("args"), dict) else {}, ok,
-                               output.strip() or str(status or ""), pending=ok is None))
+                               output.strip() or str(status or ""), pending=ok is None,
+                               ran=call.get("name") in SHELL_TOOLS and (status == "success" or bool(codes))))
 
 
 def _answers(call: dict) -> List[Event]:

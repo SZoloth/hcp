@@ -314,6 +314,7 @@ class _Scan:
         text = _result_text(result)
         status = result.get("status")
         pending = not result or status == "RUNNING"
+        ran = False
         ok: Optional[bool] = None if pending or result is UNPLACED else status != "ERROR" and status not in NOT_DONE
         if ok and name in SHELL_TOOLS:
             head = text.partition("\nOutput:")[0]     # the CLI's own words come first; the command's can say anything
@@ -322,9 +323,10 @@ class _Scan:
             if code is None and found:
                 code = int(found.group(1))
             ok = code == 0 if code is not None else True if _PASSED.search(head) else None
+            ran = ok is not None
         if name in SHELL_TOOLS:
             text = _TOLD.sub("", text)
-        self.col.add(tool_call(name, args, ok, text or (str(status) if ok is False else ""), pending, started=status == "RUNNING" or None))
+        self.col.add(tool_call(name, args, ok, text or (str(status) if ok is False else ""), pending, started=status == "RUNNING" or None, ran=ran))
 
 
 def _result_text(rec: dict) -> str:

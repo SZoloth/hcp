@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import List, NamedTuple, Optional
+from typing import List, NamedTuple, Optional, Tuple
 
 # A pressure level, from calm to blocked. Order matters: consumers compare indexes.
 LEVELS = ("unknown", "ok", "warn", "critical", "rate_limited")
@@ -113,6 +113,8 @@ class Event:
       line, and detail is all of its output, line breaks included. ok is True or False when the store says how it ended,
       and None when it does not; pending means that the store holds no result, and started that it holds only the news
       that the job began: a command left running, or a sub-agent sent off.
+      command and run are set only for a shell command that ran and whose outcome the store records: the command itself, and a
+      digest that two calls share when they ran the same command in the same place. edits holds the replacements of an edit that worked.
     kind=gap: messages stood here that the slice does not hold; text is a Gap's line.
     """
     kind: str
@@ -123,6 +125,16 @@ class Event:
     pending: bool = False
     started: bool = False
     answer: bool = False
+    command: str = ""
+    run: str = ""
+    edits: Tuple["Edit", ...] = ()
+
+
+class Edit(NamedTuple):
+    """One replacement in a file. The texts are digests, because a piece of a file can hold a secret without its label."""
+    path: str
+    before: str
+    after: str
 
 
 @dataclass
@@ -193,6 +205,7 @@ class Collector:
         self._rev: List[Event] = []
         self._n = {k: 0 for k in self.want}
         self._chars = {k: 0 for k in SAID}   # of message text kept, as COUNTED
+        self._detail = 0                     # of call output read, so that a session of long failures is not cleaned for minutes
         self._gap: Optional[Gap] = None      # what was left out since the last message kept
         self._oldest: Optional[Event] = None   # a request past the limits, the oldest so far
         self._before: Optional[Gap] = None   # what was left out before that one
@@ -220,7 +233,7 @@ class Collector:
             return
         if ev.kind not in SAID:
             ev = self._bounded(ev)   # first, so that output nothing will read is not cleaned
-        ev = replace(ev, text=visible(ev.text), detail=visible(ev.detail), tool=visible(ev.tool))
+        ev = replace(ev, text=visible(ev.text), detail=visible(ev.detail), tool=visible(ev.tool), command=visible(ev.command))
         if not ev.text:
             return
         if ev.kind in SAID:
@@ -246,17 +259,25 @@ class Collector:
 
     def _bounded(self, ev: Event) -> Event:
         """A call without what nothing will read: only a failure, or the newest call, shows any of its output."""
-        detail = ev.detail if ev.ok is False or not self._n[ev.kind] else ""
+        room = not self.calls_only or self._detail < 5 * SCRUB_CHARS
+        detail = ev.detail if room and (ev.ok is False or not self._n[ev.kind]) else ""
+        self._detail += len(detail)
         if len(detail) > SCRUB_CHARS:
             detail = LONG_CALL % len(detail) if ev.ok is False else ""
         return replace(ev, text=ev.text if len(ev.text) <= SCRUB_CHARS else LONG_CALL % len(ev.text), detail=detail,
-                       tool=ev.tool if len(ev.tool) <= SCRUB_CHARS else "tool")
+                       tool=ev.tool if len(ev.tool) <= SCRUB_CHARS else "tool",
+                       command=ev.command if len(ev.command) <= SCRUB_CHARS else LONG_CALL % len(ev.command))
 
     def wants(self, kind: str) -> bool:
         """Whether an event of `kind` would still be kept, so a caller can skip the work of building one."""
         if kind in SAID:
             return self._n.get(kind, 0) < self.want.get(kind, 0) and self._chars[kind] < ENOUGH[kind]
         return self._n.get(kind, 0) < self.want.get(kind, 0) and not any(self._n.get(k) for k in SAID)
+
+    @property
+    def calls_only(self) -> bool:
+        """Whether the caller wants the calls of the whole session and no message, so that a text ends nothing."""
+        return bool(self.want.get("call")) and not any(self.want.get(k) for k in SAID)
 
     def full(self) -> bool:
         """Neither speaker's messages are wanted any more, and then no call is either."""

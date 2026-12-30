@@ -94,6 +94,13 @@ def make_repo(repo: Path, home: Path, dirty: List[str]) -> None:
 
 def checkpoint(case: dict) -> dict:
     """The envelope the real pipeline builds for `case`."""
+    with rendered(case) as (adapter, ref, repo):
+        return envelope.build(adapter.load(ref), repo, max_tokens=MAX_TOKENS)
+
+
+@contextlib.contextmanager
+def rendered(case: dict) -> Iterator[tuple]:
+    """(adapter, ref, repo) of `case` in its harness's own store, which lasts as long as the context."""
     with tempfile.TemporaryDirectory(prefix="hcp-eval-") as d, sandbox(d) as env:
         home = Path(env["HOME"])
         repo = home / "code" / "app"
@@ -104,8 +111,7 @@ def checkpoint(case: dict) -> dict:
         refs = [r for r in adapter.discover(str(repo), limit=10) if r.session_id == sid]
         if not refs:
             raise RuntimeError("the adapter did not discover the rendered session")
-        session = adapter.load(refs[0])
-        return envelope.build(session, str(repo), max_tokens=MAX_TOKENS)
+        yield adapter, refs[0], str(repo)
 
 
 # ---- scoring -----------------------------------------------------------------------------------

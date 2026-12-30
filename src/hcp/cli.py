@@ -15,6 +15,7 @@ from hcp.model import CRITICAL_PCT, WARN_PCT, safe_id
 from hcp.scrub import Scrubber, privacy, protect
 
 MIN_TOKENS = 220   # build() fits a 36-character session id from 208 tokens; 12 more for a longer harness name or counts
+MIN_PACK_TOKENS = 500   # the fixed fields and the evidence take about 300, and the newest turn needs the rest
 MAX_STDIN = 1 << 20
 MAX_ERRORS_SHOWN = 20
 MAX_JSON_ERRORS = 100
@@ -151,6 +152,15 @@ def _build_parser() -> argparse.ArgumentParser:
     thresholds(sp, active=False)
     personal(sp)
 
+    sp = add("pack", "build a scrubbed pack: the user's turns, whole replies, shell failures with no later pass (%d tokens at most)" % schema.MAX_TOKENS)
+    sp.add_argument("source", nargs="?", metavar="SOURCE", help="harness name, session id or auto (default auto)")
+    sp.add_argument("--max-tokens", type=int, default=schema.MAX_TOKENS, metavar="N",
+                    help="stop at N tokens, %d-%d (default %d)" % (MIN_PACK_TOKENS, schema.MAX_TOKENS, schema.MAX_TOKENS))
+    sp.add_argument("--format", choices=("json", "md"), default="json")
+    sp.add_argument("--out", metavar="FILE", help="write here (atomically) instead of stdout")
+    sp.add_argument("--transcript", metavar="FILE", help="read a generic JSONL transcript instead of a harness store")
+    personal(sp)
+
     sp = add("handoff", "print what continues a session in another harness")
     sp.add_argument("source", nargs="?", default="auto", metavar="SOURCE",
                     help="harness name, session id, checkpoint FILE.json or auto (default auto)")
@@ -249,9 +259,9 @@ def _thresholds(a: argparse.Namespace) -> None:
         raise UsageError("--active-hours must be greater than 0 (got %g)" % a.active_hours)
 
 
-def _budget(n: int) -> None:
-    if not MIN_TOKENS <= n <= schema.MAX_TOKENS:
-        raise UsageError("--max-tokens must be between %d and %d (got %d)" % (MIN_TOKENS, schema.MAX_TOKENS, n))
+def _budget(n: int, least: int = MIN_TOKENS) -> None:
+    if not least <= n <= schema.MAX_TOKENS:
+        raise UsageError("--max-tokens must be between %d and %d (got %d)" % (least, schema.MAX_TOKENS, n))
 
 
 def _human_tokens(n: Optional[int]) -> str:
@@ -406,6 +416,36 @@ def cmd_checkpoint(a: argparse.Namespace) -> int:
     if a.out:
         core.write_atomic(a.out, text)
         _out(_scrub("wrote %s (%d tokens)\n" % (a.out, tokens.count_json(cp))))
+    else:
+        _out(text)
+    return 0
+
+
+def cmd_pack(a: argparse.Namespace) -> int:
+    from hcp import pack, tokens
+    from hcp.adapters import generic
+    _budget(a.max_tokens, MIN_PACK_TOKENS)
+    cwd = _cwd(a)
+    if a.transcript and a.source:
+        raise UsageError("give SOURCE or --transcript, not both")
+    if _is_exported(a.source):
+        raise UsageError("a pack is built from a session, and %s is a checkpoint file; use 'hcp checkpoint' for it" % a.source)
+    if a.transcript:
+        if not os.path.isfile(a.transcript):
+            raise UsageError("--transcript %s is not a file" % a.transcript)
+        session, where = generic.load_file(a.transcript), os.path.realpath(cwd)
+        calls = generic.load_file(a.transcript, want=pack.WANT)
+    else:
+        session, where = _find_session(a.source, cwd, needed=True)
+        calls = adapters.get(session.ref.harness).load(session.ref, want=pack.WANT)
+    try:
+        out = pack.build(session, calls, where, max_tokens=a.max_tokens)
+    except pack.SkeletonTooLarge as e:
+        raise StoreFailed("the session's own fields do not fit %d tokens (%s)" % (a.max_tokens, e))
+    text = core.dump_json(out) if a.format == "json" else pack.render_md(out)
+    if a.out:
+        core.write_atomic(a.out, text)
+        _out(_scrub("wrote %s (%d tokens)\n" % (a.out, tokens.count_json(out))))
     else:
         _out(text)
     return 0
@@ -590,7 +630,7 @@ def cmd_guide(a: argparse.Namespace) -> int:
     return 0
 
 
-COMMANDS = {"status": cmd_status, "checkpoint": cmd_checkpoint, "handoff": cmd_handoff, "watch": cmd_watch,
+COMMANDS = {"status": cmd_status, "checkpoint": cmd_checkpoint, "pack": cmd_pack, "handoff": cmd_handoff, "watch": cmd_watch,
             "inspect": cmd_inspect, "schema": cmd_schema, "guide": cmd_guide}
 
 

@@ -217,6 +217,28 @@ A fixed 500 tokens cut the user's newest message or the agent's last reply when 
 
 `tests/test_eval_continuity.py` pins floors for all four files.
 
+### Packs
+
+`python3 bench/eval_pack.py [--cases FILE]` builds a checkpoint and a pack ([SPEC.md](SPEC.md#47-packs)) from the same stores and prints totals only, so it can run on the holdout cases. "Messages only" is the same pack without its failed commands and reversed edits. Only the totals of the holdout cases were read. The fill order changed once after the first reading, because of a unit test, and the totals stayed the same.
+
+| Items found | Cases | Checkpoint | Pack, messages only | Pack |
+|---|---|---|---|---|
+| Main | 25 | 69 of 86 (0.802) | 69 of 86 (0.802) | 85 of 86 (0.988) |
+| Dev | 15 | 51 of 62 (0.823) | 53 of 62 (0.855) | 59 of 62 (0.952) |
+| Blind | 20 | 73 of 75 (0.973) | 75 of 75 (1.000) | 75 of 75 (1.000) |
+| Holdout | 20 | 65 of 80 (0.813) | 75 of 80 (0.938) | 78 of 80 (0.975) |
+
+| Holdout | Checkpoint | Pack, messages only | Pack |
+|---|---|---|---|
+| dead_ends, of 26 | 11 | 21 | 24 |
+| stale items, of 35 | 9 | 16 | 22 |
+| median tokens | 500 | 801 | 858 |
+| largest | 603 | 964 | 1,028 |
+
+- **What it costs.** On the holdout cases a pack is 1.7 times the size of a checkpoint, and 10 of the 13 items it gains there come from carrying more of the conversation, not from the failed commands.
+- **Stale items.** A pack holds more of what a case says is settled (22 against 9). Some of that is old conversation, and some is failures that were fixed without the same command being run again.
+- **What this cannot show.** No case fills 2,000 tokens, so it does not test what a pack leaves out of a long session. No case has a reversed edit. It counts what a pack holds, not what the next agent does with it.
+
 ## Token budget calibration
 
 The ceiling has to hold on the densest tokenizer an envelope is likely to meet. `tests/data/token_calibration.json` holds 94 text samples from this repo and its example envelopes, with real counts from three tokenizers:

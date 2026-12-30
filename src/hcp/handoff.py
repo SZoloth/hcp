@@ -77,6 +77,7 @@ _SPOKEN = {"End of the conversation": "", "Goal": "user: ", "Where it stopped": 
            "Blockers / dead ends (do not repeat)": "agent: "}
 # How `envelope.render_md` writes the lines of the other sections.
 _LISTED = {"Done after that last message": re.compile(r"- \S+: .+ -> \S"), "Commands": re.compile(r"- [✓✗?] (?:`|\(error\))"), "Files touched": re.compile(r"- `.*`$"),
+           "Failed commands with no later pass": re.compile(r"- .+ -> failed\b"), "Edits made and then reversed": re.compile(r"- .+: \d+ edits?$"),
            "Git state": re.compile(r"- (?:head: `.*`|dirty:|`.*`|diff: (?:\d+ files? changed.*|not read: .*))$")}
 # A goal that 0.8.0 and older took from the prompt that opened its session: hcp's own words, cut before any of the user's.
 _ECHO = re.compile(r"(?:" + _FROM + r" The record below (?:%s|%s)" % (FROM_LOGS, FROM_FILE) + r"|# Handoff: .{0,300}? > (?:Recovered from|Checkpoint from the previous) session)(?!.*## Git state).*…$")
