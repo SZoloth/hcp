@@ -44,7 +44,7 @@ class Examples(unittest.TestCase):
     def test_the_codex_command_embeds_the_handoff(self):
         argv = shlex.split((EXAMPLES / "handoff-codex.txt").read_text(encoding="utf-8"))
         self.assertEqual((argv[0], len(argv)), ("codex", 2))
-        handoff = (EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8").replace(envelope.NOTICE + "\n\n", "").strip()
+        handoff = (EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8").replace(envelope.NOTICE_ASKED + "\n\n", "").strip()
         self.assertIn(handoff, argv[1])
 
     def test_the_readme_opens_with_what_hcp_prints_for_the_demo_session(self):
