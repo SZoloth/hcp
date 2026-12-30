@@ -9,7 +9,10 @@ Every string is scrubbed whole and cut after. `build` is a pure function of the 
 """
 from __future__ import annotations
 
+import json
 import os
+import re
+import shlex
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import envelope, schema, tokens
@@ -29,28 +32,245 @@ REASON_CHARS = 160         # and of why it failed
 KEPT = ("source_harness", "session_id", "repo_root", "branch", "head_sha", "privacy")
 
 
+def dumps(value: dict) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
 class Failure(NamedTuple):
     call: Event    # the newest failed run
     times: int     # runs that failed since the last one known to have passed
 
 
+_CMD_NOT_FOUND = re.compile(
+    r"(?:^|\n)(?:(?:[\w./-]+: )?(?:line \d+: )?)?(?:command not found: (?P<a1>\S+)|(?P<a2>\S+): command not found(?:\s|$)|\d+: (?P<a3>\S+): not found(?:\s|$))",
+    re.IGNORECASE,
+)
+_SHELL_META = frozenset("|&;<>`$\n\r(){}")
+_LAUNCHERS = (("python3", "-m"), ("python", "-m"))
+_TRAILING_SLASH_TOOLS = frozenset(("mypy", "pytest", "ruff", "flake8", "pylint", "pyright", "eslint", "tsc"))
+_KNOWN_TOOLS = frozenset((
+    "npm", "pnpm", "yarn", "npx", "pnpx", "bunx", "pip", "pip2", "pip3", "pipx",
+    "python", "python2", "python3", "node", "deno", "bun",
+    "cargo", "rustc", "go", "ruby", "make", "cmake", "git", "docker", "podman", "pytest",
+    "mypy", "ruff", "tsc", "eslint", "uv", "poetry", "rg", "fd", "jq", "psql", "nginx",
+))
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _first_in_and_chain(command: str) -> Optional[str]:
+    """Return the first component of a passing `A && B` command, which ran before any later command could change cwd or shell state.
+    Rejects `||`, `;`, `|`, subshells, brace groups, unquoted single `&`, and newlines."""
+    if "&&" not in command:
+        return None
+    parts, cur, quote, esc = [], [], "", False
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if esc:
+            cur.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and quote != "'":
+            cur.append(ch)
+            esc = True
+            i += 1
+            continue
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == "&":
+            if i + 1 < n and command[i + 1] == "&":
+                part = "".join(cur).strip()
+                if not part:
+                    return None
+                parts.append(part)
+                cur = []
+                i += 2
+                continue
+            return None   # unquoted single `&` (backgrounded list or fd redirect)
+        if ch in ("|", ";", "\n", "\r", "(", ")", "{", "}"):
+            return None
+        cur.append(ch)
+        i += 1
+    if quote or esc:
+        return None
+    tail = "".join(cur).strip()
+    if not tail:
+        return None
+    parts.append(tail)
+    if len(parts) <= 1:
+        return None
+    first = parts[0]
+    parsed = _parse_simple(first)
+    if not parsed or _ENV_ASSIGN.match(parsed[0]):
+        return None
+    return first
+
+
+def _parse_simple(command: str) -> Optional[Tuple[str, ...]]:
+    if not command or command != command.strip() or any(ch in _SHELL_META for ch in command):
+        return None
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
+    return tuple(argv) if argv else None
+
+
+def _canonical_cmd(command: str) -> Optional[Tuple[str, ...]]:
+    """Normalize safe same-environment shell respellings into an exact argv tuple."""
+    raw = _parse_simple(command)
+    if not raw:
+        return None
+    argv = list(raw)
+    rewrote = False
+    if len(argv) >= 3 and argv[0] in ("pnpm", "npm", "yarn") and argv[1] == "exec":
+        argv = [argv[0]] + argv[2:]
+        rewrote = True
+    for prefix in _LAUNCHERS:
+        k = len(prefix)
+        if len(argv) > k and tuple(argv[:k]) == prefix:
+            argv = argv[k:]
+            rewrote = True
+            break
+    if argv and argv[0] in _TRAILING_SLASH_TOOLS:
+        cleaned = [argv[0]]
+        for tok in argv[1:]:
+            if len(tok) > 1 and tok.endswith("/") and not tok.startswith("-"):
+                cleaned.append(tok.rstrip("/"))
+                rewrote = True
+            else:
+                cleaned.append(tok)
+        argv = cleaned
+    if len(argv) >= 2 and argv[0] == "git" and argv[1] == "commit":
+        norm = ["git", "commit"]
+        i = 2
+        while i < len(argv):
+            tok = argv[i]
+            if tok in ("-m", "--message") and i + 1 < len(argv):
+                norm.append("-m")
+                i += 2
+                rewrote = True
+            elif tok == "-am" and i + 1 < len(argv):
+                norm.extend(["-a", "-m"])
+                i += 2
+                rewrote = True
+            elif tok.startswith("--message="):
+                norm.append("-m")
+                i += 1
+                rewrote = True
+            else:
+                norm.append(tok)
+                i += 1
+        argv = norm
+    if "tsc" in argv[:2]:
+        norm = []
+        i = 0
+        while i < len(argv):
+            if argv[i] in ("-p", "--project") and i + 1 < len(argv) and argv[i + 1] == ".":
+                i += 2
+                rewrote = True
+            else:
+                norm.append(argv[i])
+                i += 1
+        argv = norm
+    return tuple(argv) if rewrote else None
+
+
+def _near_spelling(a: str, b: str) -> bool:
+    """Whether `a` (an unknown executable) is within Damerau-Levenshtein distance 1 of `b`."""
+    if (a == b or a in _KNOWN_TOOLS or abs(len(a) - len(b)) > 1 or min(len(a), len(b)) < 4
+            or a.rstrip("0123456789") == b.rstrip("0123456789")):
+        return False
+    m, n = len(a), len(b)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(m + 1):
+        dp[i][0] = i
+    for j in range(n + 1):
+        dp[0][j] = j
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            dp[i][j] = min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                dp[i][j] = min(dp[i][j], dp[i - 2][j - 2] + 1)
+    return dp[m][n] <= 1
+
+
+def _missing_typed_binary(call: Event) -> Optional[Tuple[str, Tuple[str, ...]]]:
+    """If `call` failed because the executable the user typed was not found, return (binary, rest_of_argv)."""
+    if not call.detail:
+        return None
+    argv = _parse_simple(call.command)
+    if not argv:
+        return None
+    for m in _CMD_NOT_FOUND.finditer(call.detail):
+        missing = (m.group("a1") or m.group("a2") or m.group("a3") or "").rstrip(":")
+        if missing == argv[0]:
+            return argv[0], argv[1:]
+    return None
+
+
 def failures(calls: List[Event]) -> Tuple[List[Failure], int]:
     """(open failures, newest first; how many commands failed and later passed), from calls oldest first. Only a run whose outcome the
-    store records counts, and only the same command in the same place clears one."""
+    store records counts, and only the same command (or a passing `&&` prefix, safe respelling, or corrected typo) in the same place clears one."""
     ended: Dict[str, bool] = {}
+    ended_place_cmd: set = set()
+    ended_parsed: set = set()
+    ended_canon: set = set()
+    passed_by_args: Dict[Tuple[str, Tuple[str, ...]], set] = {}
     first: Dict[str, Event] = {}
     times: Dict[str, int] = {}
     cleared = set()
     for call in reversed(calls):
         if not call.run or call.ok is None:
             continue
+        place = call.place
         if call.ok:
             ended[call.run] = True
-        elif ended.get(call.run):
-            cleared.add(call.run)
+            if place:
+                ended_place_cmd.add((place, call.command))
+                parsed = _parse_simple(call.command)
+                if parsed:
+                    ended_parsed.add((place, parsed))
+                    passed_by_args.setdefault((place, parsed[1:]), set()).add(parsed[0])
+                canon = _canonical_cmd(call.command)
+                if canon:
+                    ended_canon.add((place, canon))
+                part = _first_in_and_chain(call.command)
+                if part:
+                    ended_place_cmd.add((place, part))
+                    pparsed = _parse_simple(part)
+                    if pparsed:
+                        ended_parsed.add((place, pparsed))
+                        passed_by_args.setdefault((place, pparsed[1:]), set()).add(pparsed[0])
+                    pcanon = _canonical_cmd(part)
+                    if pcanon:
+                        ended_canon.add((place, pcanon))
         else:
-            first.setdefault(call.run, call)
-            times[call.run] = times.get(call.run, 0) + 1
+            parsed = _parse_simple(call.command) if place else None
+            canon = _canonical_cmd(call.command) if place else None
+            typo = _missing_typed_binary(call) if place else None
+            typo_fixed = bool(typo and any(_near_spelling(typo[0], ok_bin) for ok_bin in passed_by_args.get((place, typo[1]), ())))
+            # Check exact run, exact && prefix, canonical same-env respelling, or a corrected binary typo in the same place.
+            if (ended.get(call.run)
+                    or typo_fixed
+                    or (place and (place, call.command) in ended_place_cmd)
+                    or (place and parsed and (place, parsed) in ended_canon)
+                    or (place and canon and ((place, canon) in ended_canon or (place, canon) in ended_parsed))):
+                cleared.add(call.run)
+            else:
+                first.setdefault(call.run, call)
+                times[call.run] = times.get(call.run, 0) + 1
     return [Failure(call, times[run]) for run, call in first.items()], len(cleared)
 
 
@@ -89,7 +309,8 @@ class _Pack:
         return {k: v for k, v in out.items() if v not in ("", []) or k in schema.REQUIRED}
 
     def size(self, texts: Optional[Dict[int, str]] = None) -> int:
-        return tokens.count_json(self.doc(texts))
+        doc = self.doc(texts)
+        return max(tokens.count(dumps(doc)), tokens.count(render_md(doc)))
 
     def fits(self, texts: Dict[int, str], limit: int) -> bool:
         if sum(map(len, texts.values())) > limit * envelope.TOKEN_CHARS:   # so that a long text is not counted
@@ -180,7 +401,7 @@ def _users(pack: _Pack, readable: List[int], again: Scrubber) -> None:
 
 
 def build(session: Session, calls: Session, cwd: str, *, max_tokens: int = schema.MAX_TOKENS) -> dict:
-    """A scrubbed pack of at most `max_tokens` by `tokens.count_json`. `calls` is the same session, loaded with WANT."""
+    """A scrubbed pack of at most `max_tokens` for both `dumps` and `render_md`. `calls` is the same session, loaded with WANT."""
     scrub, again = Scrubber(home=os.path.expanduser("~")), Scrubber(home=os.path.expanduser("~"))   # `again`: for text already counted
     raw = envelope._assemble(session, cwd, WARN_PCT, CRITICAL_PCT)
     root = raw["repo_root"].rstrip("/\\")

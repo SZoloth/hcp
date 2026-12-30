@@ -442,10 +442,10 @@ def cmd_pack(a: argparse.Namespace) -> int:
         out = pack.build(session, calls, where, max_tokens=a.max_tokens)
     except pack.SkeletonTooLarge as e:
         raise StoreFailed("the session's own fields do not fit %d tokens (%s)" % (a.max_tokens, e))
-    text = core.dump_json(out) if a.format == "json" else pack.render_md(out)
+    text = pack.dumps(out) if a.format == "json" else pack.render_md(out)
     if a.out:
         core.write_atomic(a.out, text)
-        _out(_scrub("wrote %s (%d tokens)\n" % (a.out, tokens.count_json(out))))
+        _out(_scrub("wrote %s (%d tokens)\n" % (a.out, tokens.count(text))))
     else:
         _out(text)
     return 0

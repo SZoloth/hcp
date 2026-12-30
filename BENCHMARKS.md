@@ -231,12 +231,12 @@ A fixed 500 tokens cut the user's newest message or the agent's last reply when 
 | Holdout | Checkpoint | Pack, messages only | Pack |
 |---|---|---|---|
 | dead_ends, of 26 | 11 | 21 | 24 |
-| stale items, of 35 | 9 | 16 | 22 |
+| stale items, of 35 | 9 | 16 | 21 |
 | median tokens | 500 | 801 | 858 |
 | largest | 603 | 964 | 1,028 |
 
-- **What it costs.** On the holdout cases a pack is 1.7 times the size of a checkpoint, and 10 of the 13 items it gains there come from carrying more of the conversation, not from the failed commands.
-- **Stale items.** A pack holds more of what a case says is settled (22 against 9). Some of that is old conversation, and some is failures that were fixed without the same command being run again.
+- **What it costs.** On the holdout cases a pack is 1.7 times the size of a checkpoint, and 10 of the 13 items it gains there come from carrying more of the conversation, not from the failed commands. Both compact JSON stdout and Markdown stdout obey the hard 2,000-token ceiling.
+- **Stale items.** A pack holds more of what a case says is settled (21 against 9: 16 from wider verbatim conversation and 5 from failed commands that were fixed without a matching rerun). First components of passing `&&` chains, corrected unknown binary typos, and safe same-environment respellings in the same directory are cleared deterministically.
 - **What this cannot show.** No case fills 2,000 tokens, so it does not test what a pack leaves out of a long session. No case has a reversed edit. It counts what a pack holds, not what the next agent does with it.
 
 ## Token budget calibration

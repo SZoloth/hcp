@@ -342,7 +342,9 @@ def tool_call(tool: object, args: dict, ok: Optional[bool] = None, output: objec
         return Event("call", text, None, "", name, pending=True, started=True)
     rest = {_key(k): v for k, v in args.items() if _key(k) not in _NOT_THE_RUN and _key(k) not in _COMMAND}
     return Event("call", text, ok, output if isinstance(output, str) else "", name, pending, command=command,
-                 run=digest(name, where, command, rest) if command else "", edits=_edits(args) if ok and not pending else ())
+                 run=digest(name, where, command, rest) if command else "",
+                 place=digest(name, where, rest) if command else "",
+                 edits=_edits(args) if ok and not pending else ())
 
 
 def as_int(v: object) -> int:

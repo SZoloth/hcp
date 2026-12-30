@@ -62,6 +62,33 @@ class Failures(unittest.TestCase):
     def test_a_tool_that_is_not_a_shell_is_not_evidence(self):
         self.assertEqual(names([tool_call("Read", {"file_path": "x"}, False, "Error: no such file")]), [])
 
+    def test_passing_and_chain_and_safe_respellings_clear_failures_in_same_place(self):
+        self.assertEqual(names([shell("nginx -t", False), shell("nginx -t && nginx -s reload", True)]), [])
+        self.assertEqual(names([shell("nginx -t", False, where="/a"), shell("nginx -t && nginx -s reload", True, where="/b")]), [("nginx -t", 1)])
+        self.assertEqual(names([shell("mypy --strict scheduler/", False), shell("python -m mypy --strict scheduler", True)]), [])
+        self.assertEqual(names([shell("pnpm tsc --noEmit", False), shell("pnpm exec tsc --noEmit -p .", True)]), [])
+        self.assertEqual(names([shell('git commit -am "first"', False), shell('git commit -am "second"', True)]), [])
+        typo = tool_call("Bash", {"command": "pnmp lint"}, False, "zsh: command not found: pnmp", ran=True, where="/w")
+        self.assertEqual(names([typo, shell("pnpm lint", True)]), [])
+
+    def test_cd_env_background_inner_missing_tool_and_non_equivalent_commands_do_not_clear(self):
+        # P1 #1: cd/export/subshell/env-switcher in && chain must not credit later components
+        self.assertEqual(names([shell("npm test", False), shell("cd frontend && npm test", True)]), [("npm test", 1)])
+        self.assertEqual(names([shell("npm ci", False), shell("(cd frontend && npm ci && npm test)", True)]), [("npm ci", 1)])
+        self.assertEqual(names([shell("npm test", False), shell("export NODE_ENV=test && npm test", True)]), [("npm test", 1)])
+        self.assertEqual(names([shell("npm test", False), shell("nvm use 20 && npm test", True)]), [("npm test", 1)])
+        # P1 #2: inner missing binary, uncorrected command-not-found, or distinct known tool must stay listed
+        inner = tool_call("Bash", {"command": "npm run build"}, False, "Exit code 127\n> tsc\nsh: tsc: command not found", ran=True, where="/w")
+        self.assertEqual(names([inner]), [("npm run build", 1)])
+        missing = tool_call("Bash", {"command": "pytest"}, False, "zsh: command not found: pytest", ran=True, where="/w")
+        self.assertEqual(names([missing]), [("pytest", 1)])
+        missing_pnpm = tool_call("Bash", {"command": "pnpm install"}, False, "zsh: command not found: pnpm", ran=True, where="/w")
+        self.assertEqual(names([missing_pnpm, shell("npm install", True)]), [("pnpm install", 1)])
+        # P2 #3, #4, #5: env-selecting launchers, rsync trailing slash, backgrounded && chain
+        self.assertEqual(names([shell("pytest", False), shell("uv run pytest", True)]), [("pytest", 1)])
+        self.assertEqual(names([shell("rsync -a src/ dst", False), shell("rsync -a src dst", True)]), [("rsync -a src/ dst", 1)])
+        self.assertEqual(names([shell("make", False), shell("make && ./serve &", True)]), [("make", 1)])
+
 
 class ReversedEdits(unittest.TestCase):
     def test_an_exact_reverse_counts(self):
@@ -117,11 +144,18 @@ class Filling(unittest.TestCase):
         calls += [edit("b", "a%d" % n) for n in range(9)]
         for limit in (500, 501, 650, 1000, 1999, 2000):
             out = pack.build(max_tokens=limit, **talk(*long, calls=calls))
-            self.assertLessEqual(tokens.count_json(out), limit)
+            self.assertLessEqual(tokens.count(pack.dumps(out)), limit)
+            self.assertLessEqual(tokens.count(pack.render_md(out)), limit)
             self.assertTrue(any(m.endswith("last119") for m in out["messages"]), (limit, out["messages"]))
             self.assertEqual(out["evidence"]["commands_failed"], 60)
             self.assertEqual(out["evidence"]["commands_listed"], len(out.get("failed_commands", [])))
             self.assertIn("failed commands not listed: %d" % (60 - out["evidence"]["commands_listed"]), pack.render_md(out))
+
+    def test_rendered_json_and_markdown_never_exceed_limit_with_many_short_turns(self):
+        short = [("user", "turn %d" % n) for n in range(500)]
+        out = pack.build(max_tokens=2000, **talk(*short))
+        self.assertLessEqual(tokens.count(pack.dumps(out)), 2000)
+        self.assertLessEqual(tokens.count(pack.render_md(out)), 2000)
 
     def test_a_turn_left_out_is_marked_and_the_first_ask_stays(self):
         out = pack.build(**talk(*[("user", "Ask %d " % n + "word " * 60) for n in range(200)]))

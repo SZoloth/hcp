@@ -113,8 +113,9 @@ class Event:
       line, and detail is all of its output, line breaks included. ok is True or False when the store says how it ended,
       and None when it does not; pending means that the store holds no result, and started that it holds only the news
       that the job began: a command left running, or a sub-agent sent off.
-      command and run are set only for a shell command that ran and whose outcome the store records: the command itself, and a
-      digest that two calls share when they ran the same command in the same place. edits holds the replacements of an edit that worked.
+      command, run and place are set only for a shell command that ran and whose outcome the store records: the command itself,
+      a digest shared by runs of the same command in the same place, and a digest of the tool, directory and extra arguments.
+      edits holds the replacements of an edit that worked.
     kind=gap: messages stood here that the slice does not hold; text is a Gap's line.
     """
     kind: str
@@ -127,6 +128,7 @@ class Event:
     answer: bool = False
     command: str = ""
     run: str = ""
+    place: str = ""
     edits: Tuple["Edit", ...] = ()
 
 
