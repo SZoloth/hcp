@@ -213,8 +213,8 @@ A producer MUST fit an envelope by fixed rules, so the same input always gives t
 2. The user's newest message, whole up to 800 tokens.
 3. The agent's newest message, whole up to 1,000 tokens.
 4. `after_last_message`, in at most 130 tokens.
-5. The first request, up to 200 tokens.
-6. The user's other messages and answers, newest first, up to 70 tokens each. They stop when the envelope reaches 1,500 tokens, so the oldest are the ones left out.
+5. The first request, up to 800 tokens. Past 200 it leaves 300 for step 6, and takes what of that is not used.
+6. The user's other messages and answers, newest first, up to 70 tokens each. They stop when the envelope is full, so the oldest are the ones left out.
 7. The agent's older messages, from the newest back, up to 120 tokens each, while the envelope is under 500 tokens.
 8. When it is still under 500, the rest goes to the messages of steps 5 to 7 that were cut.
 

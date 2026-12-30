@@ -122,7 +122,7 @@ Measured on 2026-12-29 on the same M4: `main` (`2a6db47`) and this version, in t
 | 50 MB | sparse | 32.0 → 32.0 | 227 → 224 |
 | 50 MB | few | 1.12 → 32.0 | 20 → 131 |
 
-- **`long` and `bloated`** cost about 15 ms more. Their many short requests are now carried up to 1,500 tokens, and each one is scrubbed and counted.
+- **`long` and `bloated`** cost about 15 ms more. Their many short requests are now carried, and each one is scrubbed and counted.
 - **`few`** is read to its start or to the 32 MiB budget, to find what else the user said. Once the scan has the agent's messages, the Claude Code and Codex adapters skip tool calls and their results without parsing them.
 - **`sparse` at 1 MB** costs more because the calls after the last message now have their whole 130 tokens. That lets in one more call, a failed one, and its whole output of about 20 KB is scrubbed.
 - `hcp status` does not read messages and costs the same.

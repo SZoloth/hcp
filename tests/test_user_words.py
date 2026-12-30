@@ -77,6 +77,23 @@ class UserWords(Conversation):
         self.assertEqual(words.count(" … "), 1)
         self.assertEqual(got[-1], "agent: " + CHATTER % 40)   # and the agent's newest message is there, whole
 
+    def test_a_long_first_request_is_whole_after_later_messages(self):
+        """It is what all the work is for, and git does not have it."""
+        request = " ".join("%d. Add the %s report to the export page and keep the old address working." % (i, w) for i, w in enumerate(
+            "daily weekly monthly yearly refund tax stock staff route claim audit credit parcel depot driver fuel".split(), 1))
+        self.assertGreater(tokens.count(request), 350)
+        self.session(request, 60, "Leave the billing page alone.", 60)
+        self.assertEqual(self.user(self.lines()), [request, "Leave the billing page alone."])
+
+    def test_a_long_first_request_leaves_room_for_the_later_ones(self):
+        request = "Add the daily report to the export page and keep the old address working. " * 60
+        self.session(request, 5, "Not with a global lock.", 5, "Leave the billing page alone.", 5, "Go on.",
+                     tail=[self.reply("The retry path now closes its socket, and the handler test covers it. " * 60)])
+        got = self.user(self.lines())
+        self.assertEqual(got[1:], ["Not with a global lock.", "Leave the billing page alone.", "Go on."])
+        self.assertTrue(got[0].startswith("Add the daily report") and "…" in got[0])
+        self.assertGreater(tokens.count(got[0]), 200)
+
     def test_a_first_request_with_none_later(self):
         for size in (1, 3, 200):
             with self.subTest(agent_messages=size):
