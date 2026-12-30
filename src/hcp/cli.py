@@ -402,7 +402,7 @@ def cmd_checkpoint(a: argparse.Namespace) -> int:
         raise UsageError("give SOURCE or --transcript, not both")
     cp = _checkpoint(a, a.source, _cwd(a), a.transcript)
     text = (core.dump_json(cp) if a.format == "json"
-            else envelope.render_md(cp, exported=_is_exported(a.source)).rstrip("\n") + "\n")
+            else envelope.render_md(cp, exported=_is_exported(a.source) or bool(a.transcript)).rstrip("\n") + "\n")
     if a.out:
         core.write_atomic(a.out, text)
         _out(_scrub("wrote %s (%d tokens)\n" % (a.out, tokens.count_json(cp))))

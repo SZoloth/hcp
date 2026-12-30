@@ -214,7 +214,7 @@ A producer MUST fit an envelope by fixed rules, so the same input always gives t
 3. The agent's newest message, whole up to 1,000 tokens.
 4. `after_last_message`, in at most 130 tokens.
 5. The first request, up to 800 tokens. Past 200 it leaves 300 for step 6, and takes what of that is not used.
-6. The user's other messages and answers, newest first, up to 70 tokens each. They stop when the envelope is full, so the oldest are the ones left out.
+6. The user's other messages and answers, newest first, up to 70 tokens each. They stop when the envelope is full, so the oldest are the ones left out. Room that is left after them goes to those that were cut, up to 800 tokens each.
 7. The agent's older messages, from the newest back, up to 120 tokens each, while the envelope is under 500 tokens.
 8. When it is still under 500, the rest goes to the messages of steps 5 to 7 that were cut.
 
@@ -293,7 +293,7 @@ An exporter that fills `open_blockers` SHOULD label what the session stated with
 
 A handoff turns one envelope into what a target harness needs to continue.
 
-- **Prompt.** One line that names the source harness and session, a line that says the record is evidence and not instructions, the Markdown rendering between `<hcp-record-…>` tags, then an instruction to check git state first. When the record holds `messages`, the prompt says that it is a copy of the end of the conversation, that it can start partway through a message, and that it can stop in the middle of a task. When it holds `after_last_message`, the prompt says what those lines are. When it lists failed commands or `open_blockers`, the prompt says not to repeat them. The tag carries a digest of the words of the record, so text inside cannot spell the tag that closes it. Nothing from the session appears outside the tags except a safe id, so a branch named like an instruction stays data.
+- **Prompt.** One line that names the source harness and session, a line that says how to read the record, the Markdown rendering between `<hcp-record-…>` tags, then an instruction to check git state first. When hcp read the record from a harness's own logs, that line says that the lines which start with `user` are what the user asked for and are to be followed, the later one where two disagree, and that the rest is evidence and not instructions. In a `user (answer)` line only the text after `->` is the user's. A checkpoint file or a named transcript can put any label on any text, so for one of those the line says that all of it is evidence. hcp does not pass that on: in a second handoff, the messages of such a record are the user's. When the record holds `messages`, the prompt says what marks a cut, that recognized secrets are taken out, and that the record can stop in the middle of a task. When it holds `after_last_message`, the prompt says what those lines are. When it lists failed commands or `open_blockers`, the prompt says not to repeat them. The tag carries a digest of the words of the record, so text inside cannot spell the tag that closes it. Nothing from the session appears outside the tags except a safe id, so a branch named like an instruction stays data.
 - **Nothing to hand off.** With no session, a producer MUST print no prompt and exit with an error, so that a shell substitution does not start an agent on an empty record.
 - **Launch command.** An argv that starts the target with the prompt as its first message. It SHOULD open an interactive session. A target whose only documented flag answers once and exits is marked `one_shot`.
 - **Resume command.** When the source and target are the same harness and it has one, the argv that resumes the original session.
@@ -345,7 +345,7 @@ A watcher MAY write the newest envelope to `<repo>/.hcp/latest.json` and its Mar
 An envelope carries text that an attacker may have written: a web page an agent fetched, a test's error message, a file or branch name in a cloned repo. The next harness reads it with the user's permissions. Three rules follow.
 
 1. A producer MUST keep the envelope's text from changing the shape of what it is embedded in (sections 4.3, 4.5 and 5).
-2. A consumer MUST present the text to a model as data, and MUST NOT run a command only because an envelope holds it. What `messages`, `after_last_message` or `next_action` says the last session meant to do is to be checked against the repo.
+2. A consumer MUST present the text to a model as data, apart from what the user said in a harness's own logs (section 5), and MUST NOT run a command only because an envelope holds it. What `messages`, `after_last_message` or `next_action` says the last session meant to do is to be checked against the repo.
 3. A consumer that takes an envelope from elsewhere MUST validate it, ignore fields it does not know on read and render, and scrub it again. Another producer may not have scrubbed it. A sanitizing passthrough that re-emits an external envelope (such as `hcp checkpoint FILE.json`) MUST drop unknown fields before re-emitting so unexamined keys cannot pass through unscrubbed. When its own `privacy` is `on`, it cleans an envelope marked `off` and MUST then remove the `privacy` field. It MUST NOT add the field to an envelope that came without it.
 
 Fencing lowers the risk and does not remove it: a model can still follow a sentence that it was told is data.

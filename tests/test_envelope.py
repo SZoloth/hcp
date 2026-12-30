@@ -241,7 +241,9 @@ class Tail(Base):
         cp = self.build(session([U("first " + long), A(long), U("other " + long), U("other " + long), U("go"), A("ok")]))
         cost = [tokens.count(m.partition(": ")[2]) for m in said(cp) if m.startswith("user: ")]
         self.assertTrue(780 <= cost[0] <= 800, cost)
-        self.assertEqual([60 <= c <= 70 for c in cost[1:-1]], [True, True], cost)
+        self.assertGreater(cost[2], cost[1])   # each had its 70 first, and the room that was left went to the newer one
+        self.assertGreaterEqual(cost[1], 60)
+        self.assertLessEqual(tokens.count_json(cp), schema.MAX_TOKENS)
 
     def test_a_short_message_of_the_users_is_whole_or_out(self):
         asks = ["Ask %d: keep the diff small and do not touch the lock file." % i for i in range(40)]
@@ -284,7 +286,7 @@ class Tail(Base):
         cp = self.build(session([R("Old?", "yes"), U("first " + long), U("newest " + long), R("New?", long)]))
         cost = {m.split(": ")[0] + m.split(": ")[1].split()[0]: tokens.count(m) for m in said(cp)}
         self.assertGreater(cost["usernewest"], 600)
-        self.assertLess(cost["user (answer)New?"], 80)
+        self.assertLess(cost["user (answer)New?"], cost["usernewest"])   # it gets what the others leave
         self.assertIn("user (answer): Old? -> yes", said(cp))
 
 
@@ -1034,7 +1036,7 @@ class Markdown(Base):
         md = envelope.render_md(cp)
         lines = md.splitlines()
         self.assertEqual(lines[0], "# Handoff: proj @ main")
-        self.assertEqual(lines[2], envelope.NOTICE)
+        self.assertEqual(lines[2], envelope.NOTICE_ASKED)
         self.assertIn("claude_code", lines[4])
         self.assertIn("pressure critical", lines[4])
         self.assertIn("context 90.0%", lines[4])
