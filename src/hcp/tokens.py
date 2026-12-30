@@ -1,7 +1,7 @@
 """Deterministic, conservative token estimator (standard library only).
 
 No tokenizer ships with the stdlib, so `count` estimates, and it must never fall below the densest
-mainstream tokenizer: the protocol's 500-token ceiling has to hold for Claude, whose tokenizer is
+mainstream tokenizer: the protocol's ceiling has to hold for Claude, whose tokenizer is
 1.55x denser than o200k on average (mean of the 94 samples in
 tests/data/token_calibration.json).
 

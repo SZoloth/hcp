@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, iso_ms, known_window, problem, real_int,
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, answer, as_int, iso_ms, known_window, problem, real_int,
                                   text_of, tool_call, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
@@ -304,6 +304,16 @@ def _goal(store, sid: str) -> str:
     return ""
 
 
+def _answers(p: dict) -> List[Event]:
+    """What the user answered to the questions of one `question` call: a list of choices or typed words for each."""
+    state = _dict(p.get("state"))
+    asked, given = _dict(state.get("input")).get("questions"), _dict(state.get("metadata")).get("answers")
+    if (p.get("tool") or p.get("name")) != "question" or not isinstance(asked, list) or not isinstance(given, list):
+        return []
+    return [answer(q.get("question"), ", ".join(w for w in words if isinstance(w, str)))
+            for q, words in zip(asked, given) if isinstance(q, dict) and isinstance(words, list)]
+
+
 class _Scan:
     """State of one newest-first pass over OpenCode messages."""
 
@@ -344,11 +354,14 @@ class _Scan:
                      + as_int(cache.get("read")) + as_int(cache.get("write")))
             if total:
                 self.ctx = total
+        spoke = False
         for p in reversed(parts):
-            if any(t.strip() for t in _text_parts([p])):   # what stands before a text was not done after it
-                break
+            spoke = spoke or any(t.strip() for t in _text_parts([p]))
             if p.get("type") == "tool" or isinstance(p.get("state"), dict):
-                self._tool(p)
+                for event in reversed(_answers(p)):
+                    self.col.add(event)
+                if not spoke:   # what stands before a text was not done after it
+                    self._tool(p)
         # Schema V2 may keep the reply inline in `content` instead of in text parts.
         self.col.add(assistant_event("\n".join(_text_parts(parts)) or text_of(data.get("content"))))
 
@@ -408,6 +421,7 @@ def _run(ref: Ref, store, want: Optional[dict], budget: int) -> Session:
         last_active=scan.last_active,
         bytes_scanned=store.bytes,
         truncated=store.skipped or more and not broke,
+        start_unread=more and not broke,
         goal=goal,
     )
 

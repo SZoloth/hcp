@@ -62,7 +62,7 @@ class HelpAndUsage(SandboxCase):
             [], ["nope"], ["--definitely-not-a-flag"], ["status", "--bogus"], ["status", "--harness", "vim"],
             ["status", "--warn-pct", "95", "--critical-pct", "80"], ["status", "--limit", "0"],
             ["status", "--cwd", "/definitely/not/here"],
-            ["checkpoint", "--max-tokens", "501"], ["checkpoint", "--max-tokens", "219"],
+            ["checkpoint", "--max-tokens", "2001"], ["checkpoint", "--max-tokens", "219"],
             ["checkpoint", "claude", "--transcript", "x"], ["checkpoint", "--transcript", "/nope/x.jsonl"],
             ["handoff"], ["handoff", "claude"], ["handoff", "claude", "--to", "nope"],
             ["handoff", "claude", "--to", "codex", "--format", "xml"],
@@ -87,12 +87,9 @@ class HelpAndUsage(SandboxCase):
         self.assertIn("HARNESS", text(self.hcp(*examples[0]).stdout))
         self.assertEqual(self.hcp(*examples[1]).returncode, 0)
 
-    def test_a_budget_over_the_protocol_ceiling_needs_the_trial_switch(self):
-        for value, code in (("0", 2), ("yes", 2), ("1", 0)):
-            r = self.hcp("checkpoint", "--max-tokens", "2000", env=dict(self.env, HCP_TRIAL=value))
-            self.assertEqual(r.returncode, code, r.stderr)
+    def test_the_default_is_the_protocol_ceiling_and_no_switch_raises_it(self):
+        self.assertEqual(self.hcp("checkpoint", "--max-tokens", "2000").stdout, self.hcp("checkpoint").stdout)
         self.assertEqual(self.hcp("checkpoint", "--max-tokens", "2001", env=dict(self.env, HCP_TRIAL="1")).returncode, 2)
-        self.assertNotIn("HCP_TRIAL", text(self.hcp("checkpoint", "--help").stdout))
 
     def test_unknown_target_names_the_valid_ones(self):
         err = text(self.hcp("handoff", "claude", "--to", "nope").stderr)
@@ -308,7 +305,7 @@ class Checkpoint(SandboxCase):
         self.assertIn("--help", text(r.stderr))
 
     def test_a_value_that_cannot_fit_is_a_store_failure_not_a_usage_error(self):
-        sid = "x" * 2000
+        sid = "x" * 8000
         sess = Session(Ref("claude_code", sid, "/x/t.jsonl", self.repo, 0.0), Signals(), [Event("user", "ask")])
         err = io.StringIO()
         with mock.patch.dict(os.environ, self.box["env"]), \
@@ -512,7 +509,7 @@ class Inspect(SandboxCase):
         out = text(r.stdout)
         self.assertEqual(r.returncode, 0, out)
         self.assertTrue(out.startswith("valid\n"))
-        self.assertIn("/ 500", out)
+        self.assertRegex(out, r"\ntotal \d+ / 2000 tokens, aim 500\n$")
         self.assertIn("pressure", out)
         with open(self.good, "rb") as f:
             r = self.hcp("inspect", "-", input=f.read())
@@ -526,7 +523,7 @@ class Inspect(SandboxCase):
         r = self.hcp("inspect", "-", input=json.dumps(broken).encode())
         self.assertEqual(r.returncode, 1)
         self.assertTrue(text(r.stdout).startswith("invalid"))
-        fat = dict(cp, recent_intents=["word " * 70] * 12, files_touched=["pkg/%03d/module.py" % i for i in range(60)])
+        fat = dict(cp, recent_intents=["word " * 70] * 20, files_touched=["pkg/%03d/module.py" % i for i in range(60)])
         r = self.hcp("inspect", "-", input=json.dumps(fat).encode())
         self.assertEqual(r.returncode, 1)
         self.assertIn("over budget", text(r.stdout))
@@ -537,7 +534,7 @@ class Inspect(SandboxCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(set(doc), {"valid", "errors", "tokens"})
         self.assertEqual((doc["valid"], doc["errors"]), (True, []))
-        self.assertEqual(doc["tokens"]["limit"], 500)
+        self.assertEqual((doc["tokens"]["target"], doc["tokens"]["limit"]), (500, 2000))
         self.assertEqual(doc["tokens"]["fields"]["pressure"] > 0, True)
         self.assertGreater(doc["tokens"]["total"], sum(1 for _ in doc["tokens"]["fields"]))
         with open(self.good, encoding="utf-8") as f:

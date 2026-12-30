@@ -254,9 +254,10 @@ def _metadata(message: dict) -> dict:
 
 def _user(message: dict) -> str:
     """The human's words. Devin marks the user messages it makes itself with `is_user_input: false`."""
-    if message.get("role") != "user" or _metadata(message).get("is_user_input") is False:
+    typed = _metadata(message).get("is_user_input")
+    if message.get("role") != "user" or typed is False:
         return ""
-    return user_text(text_of(message.get("content")))
+    return user_text(text_of(message.get("content")), typed is True)
 
 
 def _calls(message: dict) -> List[dict]:
@@ -362,7 +363,8 @@ def _run(ref: Ref, db, budget: int, want: Optional[dict]) -> Session:
         scan.model = row[0] if row and isinstance(row[0], str) else ""
     scan.sig.context_window = known_window(scan.model)
     return Session(ref=ref, signals=scan.sig, events=scan.col.events(), model=scan.model, last_active=scan.last_active,
-                   bytes_scanned=store.bytes, truncated=store.skipped or len(ids) > read and not scan.done, goal=goal)
+                   bytes_scanned=store.bytes, truncated=store.skipped or len(ids) > read and not scan.done,
+                   start_unread=len(ids) > read and not scan.done, goal=goal)
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

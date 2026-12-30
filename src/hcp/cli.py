@@ -25,7 +25,7 @@ GUIDE = """\
 hcp reads the session stores below, read-only: 0 LLM tokens.
 
 hcp status [--all] [--json]        context %, headroom, quota, level
-hcp checkpoint [SOURCE] [--out F]  <= 500 tokens (--format md); SOURCE = harness|id|auto|FILE.json
+hcp checkpoint [SOURCE] [--out F]  <= 2000 tokens (--format md); SOURCE = harness|id|auto|FILE.json
 hcp handoff [SOURCE] --to TARGET   prompt (--format prompt|json|cmd, --clipboard); targets: hcp handoff --help
 hcp watch [--once]                 write .hcp/ on pressure
 hcp inspect FILE|-                 validate
@@ -141,10 +141,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=20, metavar="N", help="show at most N sessions (default 20)")
     personal(sp)
 
-    sp = add("checkpoint", "build a scrubbed checkpoint of a session (at most 500 tokens)")
+    sp = add("checkpoint", "build a scrubbed checkpoint of a session (about %d tokens, %d at most)" % (schema.TARGET_TOKENS, schema.MAX_TOKENS))
     sp.add_argument("source", nargs="?", metavar="SOURCE", help="harness name, session id, checkpoint FILE.json or auto (default auto)")
     sp.add_argument("--max-tokens", type=int, default=schema.MAX_TOKENS, metavar="N",
-                    help="token budget, %d-%d (default %d)" % (MIN_TOKENS, schema.MAX_TOKENS, schema.MAX_TOKENS))
+                    help="stop at N tokens, %d-%d (default %d)" % (MIN_TOKENS, schema.MAX_TOKENS, schema.MAX_TOKENS))
     sp.add_argument("--format", choices=("json", "md"), default="json")
     sp.add_argument("--out", metavar="FILE", help="write here (atomically) instead of stdout")
     sp.add_argument("--transcript", metavar="FILE", help="read a generic JSONL transcript instead of a harness store")
@@ -250,7 +250,7 @@ def _thresholds(a: argparse.Namespace) -> None:
 
 
 def _budget(n: int) -> None:
-    if not MIN_TOKENS <= n <= schema.ceiling():
+    if not MIN_TOKENS <= n <= schema.MAX_TOKENS:
         raise UsageError("--max-tokens must be between %d and %d (got %d)" % (MIN_TOKENS, schema.MAX_TOKENS, n))
 
 
@@ -564,7 +564,7 @@ def _inspect_report(a: argparse.Namespace, errs: List[str], total: int, fields: 
     over = total > schema.MAX_TOKENS
     if a.json:
         doc = {"valid": not errs, "errors": [e[:200] for e in errs[:MAX_JSON_ERRORS]],
-               "tokens": {"total": total, "limit": schema.MAX_TOKENS, "fields": dict(fields)}}
+               "tokens": {"total": total, "target": schema.TARGET_TOKENS, "limit": schema.MAX_TOKENS, "fields": dict(fields)}}
         _out(core.dump_json(doc))
         return 1 if errs or over else 0
     if not parsed:
@@ -575,7 +575,7 @@ def _inspect_report(a: argparse.Namespace, errs: List[str], total: int, fields: 
     if len(errs) > MAX_ERRORS_SHOWN:
         lines.append("  ... %d more" % (len(errs) - MAX_ERRORS_SHOWN))
     lines += ["%-28s %5d" % (k[:28], n) for k, n in fields]
-    lines.append("total %d / %d tokens%s" % (total, schema.MAX_TOKENS, " (over budget)" if over else ""))
+    lines.append("total %d / %d tokens, aim %d%s" % (total, schema.MAX_TOKENS, schema.TARGET_TOKENS, " (over budget)" if over else ""))
     _out("\n".join(lines) + "\n")
     return 1 if errs or over else 0
 

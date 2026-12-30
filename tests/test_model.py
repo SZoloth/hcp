@@ -1,6 +1,6 @@
 import unittest
 
-from hcp.model import LEFT_OUT, LONG_CALL, SAFE_ID, SCRUB_CHARS, TAIL_CHARS, Collector, Event, Signals, assistant_event, fold, safe_id
+from hcp.model import ENOUGH, LEFT_OUT, LONG_CALL, SAFE_ID, SCRUB_CHARS, Collector, Event, Gap, Signals, assistant_event, fold, read_gap, safe_id
 
 
 class CollectorWindow(unittest.TestCase):
@@ -39,27 +39,45 @@ class CollectorWindow(unittest.TestCase):
         c.add(Event("user", "u"))
         self.assertTrue(c.full())
 
-    def test_window_closes_when_a_message_is_left_out(self):
-        c = Collector({"user": 1, "assistant": 5, "call": 50})
-        c.add(Event("user", "newest"))
-        self.assertFalse(c.full())
-        c.add(Event("user", "older"))
-        self.assertTrue(c.full())
-
-    def test_the_kept_conversation_has_no_gap(self):
-        c = Collector({"user": 2, "assistant": 9, "call": 9})
-        for ev in (Event("user", "u3"), Event("assistant", "a2"), Event("user", "u2"), Event("user", "u1"), Event("call", "c"), Event("assistant", "a1")):
+    def test_a_gap_stands_where_messages_were_left_out(self):
+        c = Collector({"user": 2, "assistant": 1, "call": 9})
+        for ev in (Event("assistant", "a3"), Event("user", "u3"), Event("assistant", "a2"), Event("user", "u2"), Event("user", "u1"), Event("assistant", "a1")):
             c.add(ev)
-        self.assertEqual([e.text for e in c.events()], ["u2", "a2", "u3"])   # u1 did not fit, so a1 is not taken either
+        self.assertEqual([(e.kind, e.text) for e in c.events()],
+                         [("gap", "…"), ("user", "u1"), ("user", "u2"), ("gap", "…"), ("user", "u3"), ("assistant", "a3")])
 
-    def test_window_closes_on_enough_text(self):
+    def test_the_oldest_request_met_stays_and_what_is_between_is_counted(self):
+        c = Collector({"user": 1, "assistant": 2})
+        yes = Event("user", "Which? -> a", answer=True)
+        for ev in (Event("user", "u5"), Event("assistant", "a5"), Event("user", "u4"), yes, Event("user", "u3"), Event("assistant", "a3"), Event("user", "u2"),
+                   Event("assistant", "a2"), Event("user", "u1"), yes, Event("assistant", "a1")):
+            c.add(ev)
+        self.assertEqual([e.text for e in c.events()], ["… 1 user message left out", "u1", "… 1 user message left out", "a3", "… 3 user messages left out", "a5", "u5"])
+
+    def test_much_said_by_the_agent_does_not_end_the_search_for_the_user(self):
         c = Collector()
-        c.add(Event("assistant", "a" * (TAIL_CHARS - 1)))
-        self.assertFalse(c.full())
-        c.add(Event("user", "b" * SCRUB_CHARS))
-        self.assertTrue(c.full())
-        c.add(Event("assistant", "too old"))
+        while c.wants("assistant"):
+            c.add(Event("assistant", "b" * SCRUB_CHARS))
+        self.assertLess(len(c.events()), 10)
         self.assertEqual(c.events()[0].text, "b" * SCRUB_CHARS)   # whole: only the scrubber may see it before a cut
+        self.assertFalse(c.full())
+        for n in range(ENOUGH["user"] // 100):
+            self.assertTrue(c.wants("user"))
+            c.add(Event("user", "c" * 100))
+        self.assertTrue(c.full())
+
+    def test_a_long_message_of_the_users_does_not_end_the_search_for_the_others(self):
+        c = Collector()
+        for _ in range(20):
+            self.assertTrue(c.wants("user"))
+            c.add(Event("user", "c" * SCRUB_CHARS))
+
+    def test_a_gap_line_reads_back(self):
+        for gap in (Gap(), Gap(1), Gap(12), Gap(3, True), Gap(0, True)):
+            self.assertEqual(read_gap(gap.line()), gap)
+        for text in ("", "… and then", "user: …", "… 3 user messages left out.", "… %s user messages left out" % ("9" * 5000)):
+            self.assertIsNone(read_gap(text), text[:40])
+        self.assertEqual((Gap(1) + Gap(2, True)).line(), "… 3 or more user messages left out")
 
     def test_a_message_too_long_to_scrub_is_left_out_in_one_line(self):
         c = Collector()

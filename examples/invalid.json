@@ -10,11 +10,12 @@
     "note": "You've hit your session limit · resets 5pm (UTC)"
   },
   "messages": [
-    "user: … and the key is [REDACTED:github_token].",
-    "agent: I'll run the failing test first to see the error.",
+    "user: /review the auth module",
+    "user: Please fix the failing login test in ~/secret-project/x.py. My token is [REDACTED:anthropic_key] and the key is [REDACTED:github_token].",
+    "…",
     "user: Also add a regression test please",
     "user: Why did the header say Bearer [REDACTED:bearer] earlier? Do not leak it.",
-    "agent: The header was a stale fixture value; it is now removed.",
+    "…",
     "user: Rerun the login test, then run the linter.",
     "agent: Lint passes, but test_login still fails on the token expiry assertion. Next I'll check the token expiry comparison in x.py."
   ],

@@ -14,8 +14,8 @@ from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, as_int, context_window_override,
-                                  head_goal, problem, session_files, text_of, tool_call, user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, answer, as_int, context_window_override,
+                                  head_goal, json_obj, problem, session_files, text_of, tool_call, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 NAME = "gemini"
@@ -24,6 +24,7 @@ ENV = ("GEMINI_CLI_HOME",)
 
 DEFAULT_WINDOW = 1_048_576
 SHELL_TOOLS = ("run_shell_command",)
+ASK = "ask_user"
 KINDS = ("user", "gemini", "info", "error", "warning")
 FAILED = ("error", "cancelled")
 
@@ -202,6 +203,8 @@ class _Scan:
         if isinstance(calls, list):
             for call in reversed(calls):
                 if isinstance(call, dict):
+                    for event in reversed(_answers(call)):
+                        self.col.add(event)
                     self._tool(call)
         self.col.add(assistant_event(text_of(m.get("content"))))
 
@@ -220,6 +223,15 @@ class _Scan:
         output = shown + "\n" + told if ok is False else shown or told
         self.col.add(tool_call(call.get("name"), call["args"] if isinstance(call.get("args"), dict) else {}, ok,
                                output.strip() or str(status or ""), pending=ok is None))
+
+
+def _answers(call: dict) -> List[Event]:
+    """What the user answered to the questions of one `ask_user` call, by the number of each."""
+    if call.get("name") != ASK or call.get("status") != "success":
+        return []
+    args, given = call["args"] if isinstance(call.get("args"), dict) else {}, json_obj(json_obj(_told(call.get("result"))).get("answers"))
+    asked = args["questions"] if isinstance(args.get("questions"), list) else []
+    return [answer(q.get("question"), given[str(n)]) for n, q in enumerate(asked) if isinstance(q, dict) and isinstance(given.get(str(n)), str)]
 
 
 def _token_total(tokens: dict) -> int:
@@ -350,7 +362,9 @@ def _load_jsonl(ref: Ref, budget: int, want: Optional[dict]) -> Session:
             broke = True
             break
     goal = head_goal(ref.path, _head_user) if scan.col.want.get("user") else ""
-    return _finish(ref, scan, stats.bytes_read, stats.unread(broke), goal)
+    out = _finish(ref, scan, stats.bytes_read, stats.unread(broke), goal)
+    out.start_unread = stats.start_unread(broke)
+    return out
 
 
 def load(ref: Ref, budget: int = tail.DEFAULT_BUDGET, want: Optional[dict] = None) -> Session:

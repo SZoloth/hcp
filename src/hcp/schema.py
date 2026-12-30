@@ -1,18 +1,10 @@
 """The hcp.checkpoint.v1 JSON Schema (HCP Layer 2). `schemas/checkpoint.v1.json` is generated from it."""
 from __future__ import annotations
 
-import os
-
 from hcp import SCHEMA_ID
 
-MAX_TOKENS = 500       # protocol ceiling for one envelope, and the default budget
-TRIAL_TOKENS = 2000    # an undocumented trial: with HCP_TRIAL=1, `--max-tokens` accepts up to this. To end it, delete this and its use in `ceiling`
-
-
-def ceiling() -> int:
-    """The largest budget that may be asked for."""
-    return TRIAL_TOKENS if os.environ.get("HCP_TRIAL") == "1" else MAX_TOKENS
-
+MAX_TOKENS = 2000      # protocol ceiling for one envelope, and the default hard stop
+TARGET_TOKENS = 500    # the size to aim for: only the user's words, the agent's last reply and the calls after it may pass it
 
 _STR = {"type": "string"}
 _SHORT = {"type": "string", "maxLength": 400}
@@ -30,7 +22,7 @@ SCHEMA = {
     "title": SCHEMA_ID,
     "description": "Portable checkpoint of one coding-agent session: how its conversation ended, its git state, "
                    "and how much pressure it was under. Built from native stores with zero LLM tokens; "
-                   "fits in 500 tokens. Optional fields are omitted when empty.",
+                   "aims for %d tokens and never passes %d. Optional fields are omitted when empty." % (TARGET_TOKENS, MAX_TOKENS),
     "type": "object",
     "additionalProperties": True,
     "required": list(REQUIRED),
@@ -58,8 +50,10 @@ SCHEMA = {
             },
         },
         "messages": {"type": "array", "items": _STR,
-                     "description": "the end of the conversation, word for word after scrubbing, oldest first: 'user: ...' or "
-                                    "'agent: ...'. The first may be cut at its start, marked with '\u2026 '"},
+                     "description": "what the user said and the end of the conversation, word for word after scrubbing, oldest first: "
+                                    "'user: ...', 'agent: ...', or 'user (answer): <question> -> <answer>' for what the user answered "
+                                    "to a question of the agent's or said when refusing a call. '\u2026' marks a cut inside a message, and an item that starts with it "
+                                    "stands where messages were left out"},
         "after_last_message": {**_STRS, "description": "the tool calls the agent made after the newest of messages, oldest first: "
                                                        "'<tool>: <what> -> <how it ended>'"},
         "goal": {**_SHORT, "description": "the session's first human ask"},

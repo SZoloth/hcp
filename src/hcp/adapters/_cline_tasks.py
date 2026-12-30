@@ -16,8 +16,8 @@ import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from hcp import tail
-from hcp.adapters._common import (HOSTILE, RATE_LIMIT, app_config_dir, as_int, contained, iso_ms, json_file, json_obj,
-                                  known_window, same_dir, text_of, tool_call, unquote_json, user_text)
+from hcp.adapters._common import (HOSTILE, RATE_LIMIT, answer, app_config_dir, as_int, contained, iso_ms, json_file, json_obj,
+                                  known_window, refusal, same_dir, text_of, tool_call, unquote_json, user_text)
 from hcp.model import Collector, Event, Ref, Session, Signals, assistant_event, env_path, fold, home, safe_id
 
 API_FILE, UI_FILE = "api_conversation_history.json", "ui_messages.json"
@@ -341,7 +341,11 @@ class _Scan:
         text = result.text if result else ""
         # The extension words these tools' results itself. Any other result can be a file that holds the same words.
         denied = tool in SHELL_TOOLS + EDIT_TOOLS and bool(_DENIED.match(text))
-        if denied or tool in SAY_TOOLS:
+        if denied:
+            self.col.add(refusal(tool, args, _typed(text)))
+        elif tool == "ask_followup_question":
+            self.col.add(answer(args.get("question"), _typed(text)))
+        elif tool in SAY_TOOLS:
             self.col.add(Event("user", _typed(text)))
         if not after:     # a message, or a call made before one
             return

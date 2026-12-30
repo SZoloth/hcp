@@ -61,7 +61,12 @@ class Sandbox(unittest.TestCase):
         meta = {"timestamp": "2026-01-05T10:00:00.000Z", "type": "session_meta", "payload": {"id": sid, "cwd": self.repo}}
         path = self.home / ".codex" / "sessions" / "2026" / "01" / "05" / ("rollout-2026-01-05T10-00-00-%s.jsonl" % sid)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"".join(line(r) for r in [meta] + [rec.message(role, text) for role, text in turns]))
+        records = [meta]
+        for role, text in turns:   # "typed": the user's, with the record Codex adds of what came from its prompt box
+            records.append(rec.message("user" if role == "typed" else role, text))
+            if role == "typed":
+                records.append({"timestamp": meta["timestamp"], "type": "event_msg", "payload": {"type": "user_message", "message": text}})
+        path.write_bytes(b"".join(line(r) for r in records))
         os.utime(path, (self.tick(),) * 2)
 
 

@@ -731,6 +731,7 @@ def _run(ref: Ref, db: _Db, composer: dict, want: Optional[dict], budget: int) -
         last_active=scan.last_active or iso_ms(_updated_ms(composer)),
         bytes_scanned=db.bytes,
         truncated=db.skipped or not broke and (spent or len(newest) > limit or turns.skipped),
+        start_unread=not broke and (spent or len(newest) > limit or turns.skipped),
         goal=goal,
     )
 

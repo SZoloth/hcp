@@ -23,13 +23,13 @@ The key words MUST, MUST NOT, SHOULD, and MAY are used as in RFC 2119.
 | Layer | What it defines | Reference code |
 |---|---|---|
 | 1. Harness adapter contract | How to find a harness's sessions and read pressure signals and a normalized session slice from its native store | `src/hcp/adapters/`, `src/hcp/model.py`, `src/hcp/tail.py` |
-| 2. Checkpoint envelope | `hcp.checkpoint.v1`: a scrubbed JSON object of at most 500 tokens, plus a Markdown rendering | `schemas/checkpoint.v1.json`, `src/hcp/envelope.py` |
+| 2. Checkpoint envelope | `hcp.checkpoint.v1`: a scrubbed JSON object of about 500 tokens and never more than 2,000, plus a Markdown rendering | `schemas/checkpoint.v1.json`, `src/hcp/envelope.py` |
 | 3. Handoff adapters | A resume prompt and the exact launch command for a target harness | `src/hcp/handoff.py` |
 
 ```
  native stores (read-only)          Layer 1                 Layer 2                    Layer 3
  ┌──────────────────────────┐   ┌──────────────┐   ┌───────────────────────┐   ┌─────────────────────┐
- │ ~/.claude/projects/*.jsonl│──▶│              │   │ scrub → fit ≤ 500 tok │   │ prompt + launch argv│
+ │ ~/.claude/projects/*.jsonl│──▶│              │   │ scrub → fit ≤2000 tok │   │ prompt + launch argv│
  │ ~/.codex/sessions/**      │──▶│  adapters:   │──▶│ hcp.checkpoint.v1     │──▶│ claude / codex /    │
  │ ~/.gemini/tmp/*/chats/*   │──▶│  Ref, Signals│   │ JSON  +  HANDOFF.md   │   │ gemini / opencode   │
  │ opencode.db (sqlite, ro)  │──▶│  Slice       │   └───────────────────────┘   │ / cursor-agent      │
@@ -85,7 +85,7 @@ An adapter MUST read append-only transcripts from the end. It MUST bound the byt
 
 When a store format can only be parsed whole (Gemini `.json`), the adapter MUST refuse files larger than its budget and report the session as truncated.
 
-The reverse scan can run out of budget before it meets any ask: a sparse session may hold one ask and then 50 MB of tool output. An adapter SHOULD therefore also read the session's **goal**, its first human ask, from a bounded head read: the first 64 KiB of a transcript, then, when that is full and holds no human ask (harness preambles can run to about 200 KiB), the first 512 KiB; or the oldest few rows of a database. A producer uses it only when the slice holds no `user` event (section 4.4). Status reads, which need only signals, skip it.
+The reverse scan can stop before it meets the first ask: a sparse session may hold one ask and then 50 MB of tool output. An adapter SHOULD therefore also read the session's **goal**, its first human ask, from a bounded head read: the first 64 KiB of a transcript, then, when that is full and holds no human ask (harness preambles can run to about 200 KiB), the first 512 KiB; or the oldest few rows of a database. A producer puts it before the slice when the slice does not hold it (section 4.4). Status reads, which need only signals, skip it.
 
 ### 3.3 Pressure signals
 
@@ -124,11 +124,40 @@ A slice is a chronological list of events. A producer MUST bound it. The referen
 
 | Kind | Keeps | Content |
 |---|---|---|
-| `user` | 80 | What the human typed. Tool results, harness-injected blocks (system reminders, `<command-...>` wrappers, `Caveat:` lines, continuation summaries, AGENTS.md echoes), and meta records are removed. A slash command with arguments counts. |
+| `user` | 300 | What the human typed, and what they answered (below). Tool results, harness-injected blocks (system reminders, `<command-...>` wrappers, `Caveat:` lines, continuation summaries, AGENTS.md echoes), and meta records are removed. A slash command with arguments counts. |
 | `assistant` | 80 | The visible text of a model turn. Reasoning and thinking blocks, compaction summaries and sidechains are excluded. |
 | `call` | 16 | A tool call that the agent made after the newest message: the tool's name, what the call was for, how it ended (`true`, `false`, `null` when the store does not say, whether a result is still missing, and whether the result says only that a job started), and its output. |
 
-The `user` and `assistant` events are the end of the conversation, and they MUST be contiguous: once one message is left out, no older one is kept. The reference reader keeps messages until it has 9,000 characters of them, which is more than the budget can carry. The scan stops when it has those and the signals, or when the byte budget runs out.
+Each speaker has limits of their own, because an agent says far more than its user: with one limit for both, the agent's messages would end the scan before it met what the user said. The reference reader keeps the messages of a speaker until it has as many as the table says, or as much text as an envelope can carry: 6,500 characters of the user's and 2,700 of the agent's, where a long message counts for no more than what can be carried of it beside others (300 and 520). After that it takes no older message of that speaker, except that it keeps the oldest request it has met: in a scan that reaches the start, that is the session's first. The scan stops when it has enough of both and the signals, when it reaches the start, or when the byte budget runs out. A session with few user messages is therefore read to its start, or to the byte budget. Once only the user's messages are wanted, a reader SHOULD skip the records that cannot hold a message without parsing them.
+
+Where a message between two others is left out, the slice MUST hold a `gap` in its place, with the number of user messages left out there. Without it the two would read as neighbours.
+
+**Answers.** What the user chose or typed at a question prompt, and what they typed when refusing a tool call, are the user's words, although a harness stores them as the result of a tool. An adapter SHOULD carry each as a `user` event marked as an answer: `<question> -> <answer>`, or `<tool>: <what the call was for> -> <reply>`. It MUST go by the harness's own record of the outcome and by the name of the tool, not by the wording of a result, because any tool can print the same words. A question that was skipped, dismissed or timed out has no answer.
+
+| Adapter | Answers to a question | Reply when refusing a call |
+|---|---|---|
+| `claude_code` | `toolUseResult.answers`, `.annotations` and `.response` of an `AskUserQuestion` call | the result of a call whose record has `toolDenialKind: "user-rejected"`; older versions do not record that, so theirs is not carried |
+| `codex` | the output of a `request_user_input` call, except for a question marked secret | not recorded: the user's next message says it |
+| `gemini` | the result of an `ask_user` call | not recorded |
+| `opencode` | `state.metadata.answers` of a `question` call | stored as the error of the call, which nothing tells from any other error, so not carried |
+| `cline`, `roo` | the `<answer>` of an `ask_followup_question` call | the `<feedback>` of a denied command or edit |
+| `cursor`, `antigravity`, `devin`, `aider`, `pi` | no such record is known | no such record is known |
+
+A message sent while the agent is working is the user's too. Claude Code stores it as an `attachment` of type `queued_command`, not as a user record. An adapter MUST carry it when its `commandMode` is `prompt`, unless its `origin` says that a program sent it.
+
+A `user` event is otherwise what the harness records as typed. An adapter can leave out only what the harness marks, or what opens as a harness block does (`<`, `Caveat:`, a continuation summary). Where the harness marks a message as typed, a tag that opens it is something the user pasted, and an adapter MUST keep it unless the tag is one of the harness's own:
+
+| Adapter | How it tells that the user did not type a message |
+|---|---|
+| `claude_code` | `isMeta` (skill bodies), `isCompactSummary`, `isSidechain`, an `origin.kind` that names a program (`task-notification`, `peer`, `coordinator` and the like), and the opening of the text. `promptSource` or an `origin.kind` of `human` marks a typed one. |
+| `opencode` | `synthetic` and `ignored` on a part, and the opening of the text |
+| `devin` | `is_user_input: false`, and the opening of the text. `is_user_input: true` marks a typed one. |
+| `antigravity` | a `source` other than `USER_EXPLICIT`, and the opening of the text. `<USER_REQUEST>` holds what was typed. |
+| `cline`, `roo` | the `[TAG]` that heads the extension's own notes, and the opening of the text |
+| `codex` | the opening of the text. A `user_message` event marks a typed one. |
+| `gemini`, `cursor`, `aider`, `pi` | the opening of the text only |
+
+No adapter can tell when another agent or a script typed into the prompt: the harness records that as typed, so it counts as the user's.
 
 A `call` MUST be newer than every message in the slice. Reads, searches, edits and the start of a sub-agent count as well as shell commands, where the harness records them. A call that a sub-agent made, or that the user typed (`/run`), does not. When one model turn holds text and calls, a call that stands before the text is older than it. What the call was for is its own short description when the harness records one, else its main argument: the command, the pattern, the query, the path. When an adapter does not know which argument that is, it SHOULD give the names of the arguments and no value, because a value without its name can be a secret that no pattern recognizes. An adapter MUST pass on the argument and the output whole, because they are scrubbed before they are cut (section 4.3). Over 100,000 characters it passes on a line that says so instead, or, for the output of a call that did not fail, nothing. An API error is a pressure signal (section 3.3) and not a call.
 
@@ -163,7 +192,7 @@ Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo
 | `dirty_files` | string[] | `git status --porcelain` lines |
 | `diff_stat` | string | `git diff --shortstat HEAD`, or a line that says git was too slow to list the changed files |
 | `pressure` | object | `level`, and when known `context_pct`, `quota_used_pct`, `note` (the harness's rate-limit message), and `resets_at` (section 3.3). `level` is `rate_limited` exactly when the source harness is blocked by a limit. |
-| `messages` | string[] | the end of the conversation, oldest first, each `user: …` or `agent: …` (section 4.4), added in protocol 0.6 |
+| `messages` | string[] | what the user said and the end of the conversation, oldest first, each `user: …`, `user (answer): …` or `agent: …`, or a marker where messages were left out (section 4.4), added in protocol 0.6 |
 | `after_last_message` | string[] | the tool calls the agent made after the newest of `messages`, oldest first, each `<tool>: <what> -> <how it ended>` (section 4.4), added in protocol 0.6 |
 | `goal`, `recent_intents`, `last_assistant_state`, `files_touched`, `recent_commands_or_errors`, `open_blockers`, `next_action` | as in the schema | optional fields of earlier drafts (section 4.6). The reference producer no longer emits them. |
 | `redactions_applied` | integer | count of scrubber replacements made while building this envelope, including in text that was later cut to fit. A non-zero count tells the consumer that the session held secrets or home paths. |
@@ -172,11 +201,26 @@ Eight fields are always present: `schema`, `source_harness`, `session_id`, `repo
 
 ### 4.2 Token budget
 
-An envelope MUST NOT exceed 500 tokens. The reference producer fits to 500 by default.
+An envelope aims for 500 tokens and MUST NOT exceed 2,000. It passes 500 only so that the user's words and the agent's last reply are not cut, and for the calls after that reply. The words of the user and the last reply are what a fresh agent cannot get from git, and cutting them to keep a fixed size made an envelope carry less than git and the last message do.
 
-Tokens are counted on the compact serialization: `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`. No tokenizer is bundled, so HCP defines a deterministic estimator (`src/hcp/tokens.py`). The budget must hold on the densest mainstream tokenizer, and today that is Claude's: the tokenizer introduced with Claude Opus 4.7 counts 1.55 times as many tokens as OpenAI's `o200k_base` on the same text, on average. The estimator is calibrated so that it never counts fewer tokens than Claude, `o200k_base`, or `cl100k_base` on any sample of a pinned corpus (`tests/data/token_calibration.json`, rebuilt by `bench/calibrate_tokens.py`). A test enforces the bound. `BENCHMARKS.md` records the ratios.
+A consumer written for an earlier draft may refuse an envelope over 500 tokens. `hcp checkpoint --max-tokens 500` makes one that it takes.
 
-A producer MUST fit an envelope by fixed rules, so the same input always gives the same output. In the reference producer, `after_last_message` is filled first. It gets at most a quarter of what the budget has left after the required fields and `privacy`, and never more than 130 tokens. `messages` gets the rest. `model`, `captured_at`, `diff_stat` and `dirty_files` are left out before any message is cut, because git or the harness can give them back; they are included, as far as they fit, when every message is in whole. A `diff_stat` that says the changed files could not be read stays, because git cannot give that back.
+Tokens are counted on the compact serialization: `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`. No tokenizer is bundled, so HCP defines a deterministic estimator (`src/hcp/tokens.py`). The ceiling must hold on the densest mainstream tokenizer, and today that is Claude's: the tokenizer introduced with Claude Opus 4.7 counts 1.55 times as many tokens as OpenAI's `o200k_base` on the same text, on average. The estimator is calibrated so that it never counts fewer tokens than Claude, `o200k_base`, or `cl100k_base` on any sample of a pinned corpus (`tests/data/token_calibration.json`, rebuilt by `bench/calibrate_tokens.py`). A test enforces the bound. `BENCHMARKS.md` records the ratios.
+
+A producer MUST fit an envelope by fixed rules, so the same input always gives the same output. In the reference producer, an envelope whose messages all fit in 500 tokens, with the calls after them, holds all of them whole. Any other is filled in this order:
+
+1. The required fields and `privacy`.
+2. The user's newest message, whole up to 800 tokens.
+3. The agent's newest message, whole up to 1,000 tokens.
+4. `after_last_message`, in at most 130 tokens.
+5. The first request, up to 200 tokens.
+6. The user's other messages and answers, newest first, up to 70 tokens each. They stop when the envelope reaches 1,500 tokens, so the oldest are the ones left out.
+7. The agent's older messages, from the newest back, up to 120 tokens each, while the envelope is under 500 tokens.
+8. When it is still under 500, the rest goes to the messages of steps 5 to 7 that were cut.
+
+Nothing passes 2,000 tokens. Where the first steps alone would, what comes later in the order is cut or left out. A producer MAY take a lower stop from its user (`--max-tokens N`); the same order then decides what is kept, and the calls take at most a quarter of what the required fields leave.
+
+`model`, `captured_at`, `diff_stat` and `dirty_files` are left out unless every message is in whole and they fit in 500 tokens, because git or the harness can give them back. A `diff_stat` that says the changed files could not be read stays, because git cannot give that back.
 
 Every item left out or cut counts in `provenance.dropped`, including the messages and calls of the slice that did not fit.
 
@@ -191,7 +235,7 @@ A producer MUST scrub every string in the envelope before it emits or writes it.
 - passwords quoted in prose (`the password "…"`), and credentials inside URLs (`scheme://user:password@host`, and `user:password@host` without the scheme) and on command lines (`curl -u user:password`, `--password value`)
 - `KEY=value`, `TOKEN=value`, `SECRET=value`, and `PASSWORD=value` assignments, and their JSON equivalents. A name that only ends in `KEY` (`FAL_KEY`) needs an opaque value of 16 characters or more, and a public or lookup key (`PUBLIC_KEY`, `CACHE_KEY`) stays
 
-It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements the scrubber made, counted before fitting. Fitting MUST NOT cut through a `[REDACTED:<kind>]` marker, a phone number or a listed name. A scrubbed string MUST scrub to itself.
+It MUST rewrite home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`, and the producer's own `$HOME`) to `~`. `redactions_applied` MUST equal the number of replacements the scrubber made, counted before fitting. Fitting MUST NOT cut through a `[REDACTED:<kind>]` marker, a phone number or a listed name, at the end of a message or on either side of a cut in its middle. A scrubbed string MUST scrub to itself.
 
 A producer MUST also remove characters a reader cannot see (control, zero-width, bidirectional and tag characters, and lone surrogates) before it matches any pattern, because one inside a key would hide the key. The same goes for terminal control sequences (CSI, OSC and the other ESC forms), and for a CSI or OSC sequence whose escape character is written out, as in `\x1b[31m`, `\u001b[31m` or `\033[31m`: one that ends in a letter also hides a key that follows it. Taking one out MUST NOT join a key to the word before or after it in a way that hides the key. It MUST keep names, ids, branches and paths on one line.
 
@@ -207,21 +251,25 @@ A producer SHOULD let its user list names to protect, and MUST then, while `priv
 
 A producer MUST scrub a message whole, before any cut. A label can stand thousands of characters before the secret it announces (a `Cookie:` header, a `curl` command, the BEGIN line of a key), and without its label the secret matches no pattern. A producer MAY limit the length it scrubs, and MUST then leave a longer message out instead of cutting it first. The reference limit is 100,000 characters.
 
+An answer can be a secret whose only label is its question. A question and its answer MUST be scrubbed as one text. After a question that names a password, token, key or other secret, the reference producer also takes out each word of the answer that mixes letters and digits, and, for a password or PIN, an answer of a single word.
+
 The same holds for a tool call: its name, what it was for and its output MUST each be scrubbed whole before a line is picked from them or cut. Picking the line that names an error needs line breaks, and some patterns need the text on one line. The reference producer scrubs the output of a failed call both ways, and shows a line only when it reads the same in both.
 
 Scrubbing is a safety net and cannot be complete: a secret in a format no rule knows gets through. A consumer that sends an envelope to a third-party model should still read it first.
 
 ### 4.4 The end of the conversation
 
-`messages` is a verbatim copy, after scrubbing, of the newest user and assistant messages. No message is scored, matched against phrases, shortened to a common length or skipped as filler.
+`messages` is a verbatim copy, after scrubbing, of what the user said and of the agent's newest messages, in the order and up to the sizes of section 4.2. No message is scored, matched against phrases or skipped as filler.
 
-1. Walk back from the newest message and take each one whole while it fits.
-2. Cut the first that does not fit to its end: start it with `… ` and then at a word. When that would leave nothing of it, leave it out.
-3. Stop there. Nothing older follows.
+- **Order.** The list is in the order of the conversation, whatever order it was filled in.
+- **Cuts.** A message over its size is cut in the middle, because it tends to open with what is wanted or found and end with the conditions or the question. Its start and its end stay, each about half, with ` … ` between them. When there is no room for a message under 160 characters, other than the newest of each speaker and the first request, it is left out and not cut. The first that is left out ends the walk back through its step.
+- **Answers.** `user (answer): <question> -> <answer>` (section 3.4). The question is shortened to 80 characters.
+- **Markers.** Wherever messages were left out, before the first one listed, between two or after the last, one item without a label stands in their place: `…` when all of them were the agent's, `… 3 user messages left out` when some were the user's, and `… 3 or more user messages left out` or `… some messages not read` when the scan did not reach part of the session. A producer MUST put one there, and MUST NOT leave out a message of the user's without counting it.
+- **The first request.** The session's first human ask (section 3.2) opens the list when the slice does not hold it.
 
-When the slice holds no `user` event, the session's first human ask (section 3.2) stands in as the oldest message. A session with no message text has no `messages` and no `after_last_message`, and its envelope holds the git state and pressure.
+A consumer that adopts or unwraps an envelope MUST keep its markers, so that a second handoff still says what the first one left out. A session with no message text has no `messages` and no `after_last_message`, and its envelope holds the git state and pressure.
 
-The copy stops where the conversation stopped, which can be the middle of a task. The labels `user: ` and `agent: ` are normative.
+The copy stops where the conversation stopped, which can be the middle of a task. The labels `user: `, `user (answer): ` and `agent: ` are normative.
 
 Most sessions stop some tool calls after the last message. `after_last_message` lists the newest of those calls, one line each, as `<tool>: <what> -> <how it ended>`:
 
@@ -233,7 +281,7 @@ A producer keeps the newest calls and leaves none out in between. The newest may
 
 ### 4.5 Markdown rendering
 
-The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: the end of the conversation, one list item for each message; the calls after it, one list item each, under `## Done after that last message`; and git state. The fields of section 4.6, when an envelope has them, come before git state. Empty sections are omitted. A line above the data says that it was recovered from logs and is not instructions. The summary line says when part of the session was not read, and when `privacy` is `off`. Session text is always a list item or a code span, never the start of a line, so it cannot open a section. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`.
+The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: `messages`, one list item each, under `## End of the conversation`; the calls after it, one list item each, under `## Done after that last message`; and git state. The fields of section 4.6, when an envelope has them, come before git state. Empty sections are omitted. A line above the data says that it was recovered from logs and is not instructions. The summary line says when part of the session was not read, and when `privacy` is `off`. Session text is always a list item or a code span, never the start of a line, so it cannot open a section. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`.
 
 ### 4.6 Fields of earlier drafts
 
@@ -306,7 +354,7 @@ Fencing lowers the risk and does not remove it: a model can still follow a sente
 
 A conforming producer, exporter or store reader:
 
-- emits envelopes that validate against `schemas/checkpoint.v1.json` and count at most 500 tokens
+- emits envelopes that validate against `schemas/checkpoint.v1.json` and count at most 2,000 tokens
 - scrubs per section 4.3 and reports an honest `redactions_applied`
 - makes no network call and no extra model call to build the envelope, and, when it is a store reader, writes nothing to any store
 - gives the same envelope for the same store contents and git state
@@ -319,7 +367,7 @@ A conforming consumer:
 
 ## 9. Versioning
 
-The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Protocol 0.4 split producers into exporters and store readers, made the blocker labels normative, added section 7, and changed the prompt; no field changed. Protocol 0.5 made the scrubbing of personal details a setting and added `privacy`. Protocol 0.6 added `messages` and `after_last_message`, and the reference producer stopped emitting the seven fields of section 4.6; no field was removed from the schema. The schema `$id` moved to a URL this project controls. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
+The protocol version (this document) and the envelope `schema` id change separately. A new optional field is a minor protocol change and keeps the schema id, because consumers ignore unknown fields. Protocol 0.2 added `goal` and widened `open_blockers` to stated dead ends, suspicions, and checks; both are still `hcp.checkpoint.v1`. Protocol 0.3 stopped repeating in `last_assistant_state` what other fields carry. Protocol 0.4 split producers into exporters and store readers, made the blocker labels normative, added section 7, and changed the prompt; no field changed. Protocol 0.5 made the scrubbing of personal details a setting and added `privacy`. Protocol 0.6 added `messages` and `after_last_message`, and the reference producer stopped emitting the seven fields of section 4.6; no field was removed from the schema. `messages` also holds what the user said earlier, what they answered, and markers where messages were left out. The ceiling rose from 500 tokens to 2,000, with 500 as the size to aim for. The schema `$id` moved to a URL this project controls. Removing, renaming, or retyping a field needs a new schema id (`hcp.checkpoint.v2`). Adding an adapter or a handoff target is not a protocol change.
 
 ## 10. Out of scope for v0.6
 

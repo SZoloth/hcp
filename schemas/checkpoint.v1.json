@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/SZoloth/hcp/main/schemas/checkpoint.v1.json",
   "title": "hcp.checkpoint.v1",
-  "description": "Portable checkpoint of one coding-agent session: how its conversation ended, its git state, and how much pressure it was under. Built from native stores with zero LLM tokens; fits in 500 tokens. Optional fields are omitted when empty.",
+  "description": "Portable checkpoint of one coding-agent session: how its conversation ended, its git state, and how much pressure it was under. Built from native stores with zero LLM tokens; aims for 500 tokens and never passes 2000. Optional fields are omitted when empty.",
   "type": "object",
   "additionalProperties": true,
   "required": [
@@ -96,7 +96,7 @@
       "items": {
         "type": "string"
       },
-      "description": "the end of the conversation, word for word after scrubbing, oldest first: 'user: ...' or 'agent: ...'. The first may be cut at its start, marked with '\u2026 '"
+      "description": "what the user said and the end of the conversation, word for word after scrubbing, oldest first: 'user: ...', 'agent: ...', or 'user (answer): <question> -> <answer>' for what the user answered to a question of the agent's or said when refusing a call. '\u2026' marks a cut inside a message, and an item that starts with it stands where messages were left out"
     },
     "after_last_message": {
       "type": "array",
