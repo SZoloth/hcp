@@ -8,7 +8,7 @@ from itertools import islice
 from typing import List, Optional, Tuple
 
 from hcp import adapters, envelope
-from hcp.capabilities import PASTE, TARGETS, label, launch, target_name  # noqa: F401  (the Layer 3 surface)
+from hcp.capabilities import OTHERS, PASTE, TARGETS, label, launch, target_name  # noqa: F401  (the Layer 3 surface)
 from hcp.model import ANSWER, LEVELS, fold, read_gap
 
 TAKE = "Continue from this %s."
@@ -57,7 +57,8 @@ def _any(*texts: str) -> str:
 # The words around a record, as this version writes them.
 _RULES = _any(envelope.ASKED, envelope.EVIDENCE, envelope.FROM_FILE) + "".join(
     r"(?:\s+%s)?" % re.escape(s) for s in (envelope.THEIRS, envelope.CUTS, envelope.UNREAD))
-_TAKE = re.compile(r"(?:%s|%s)$" % (re.escape(TAKE).replace("%s", ".{1,40} session"), re.escape(GIT_ONLY)))
+_NAMES = _any("coding", *[label(t) for t in adapters.ADAPTERS], *[t.label for t in OTHERS.values()])   # any other name is something the user typed
+_TAKE = re.compile("(?:%s|%s)$" % (re.escape(TAKE).replace("%s", _NAMES + " session"), re.escape(GIT_ONLY)))
 _PLAIN_PAGE = re.compile(r"^# Handoff: [^\n]*\n\s*> %s\s+(?=\S)" % _RULES, re.M)
 _WHERE = re.compile(r"(?:Git|Folder): \S")   # the last line of every record
 
@@ -109,15 +110,21 @@ def unwrap(text: str) -> Optional[Tuple[str, List[str], str]]:
         record = text[m.end():end].strip() if end >= 0 else ""
         if record and m.group(1) in _digests(record):
             messages = _spoken(record)
-            joined = not messages and any("## " + title in record for title in _SPOKEN) if record.startswith("#") else not _WHERE.match(record.splitlines()[-1].strip())
-            if joined:   # its lines stand on one, so nothing can be told apart
-                continue
+            if record.startswith("#"):
+                if not messages and any("## " + title in record for title in _SPOKEN):   # its lines were joined, so nothing can be told apart
+                    continue
+            elif not _WHERE.match(record.splitlines()[-1].strip()):
+                messages = _joined(record)
             return _typed_before(text[:m.start()]), messages, _TAIL.sub("", text[end + len(close):], 1).strip()
         cut_off = end < 0 and len(text) - m.end() <= MAX_RECORD
         title = _TITLE.match(text, m.end()) if cut_off else None
         plain = cut_off and not title and _TAKE.search(text[max(0, m.start() - 200):m.start()].rstrip()) is not None
+        if plain and not re.search(r"[\r\n]", text[m.start():]):
+            if text[m.end():].strip():
+                return _typed_before(text[:m.start()]), _joined(text[m.end():]), ""
+            continue
         if title or plain:
-            messages, rest = _page(text[title.end() if title else m.end():], plain)
+            messages, rest = _page(text[title.end() if title else m.end():].lstrip(), plain)
             if messages and "\n" not in rest:   # the cut can leave half a line
                 return _typed_before(text[:m.start()]), messages, rest
     plain_page, page = _PLAIN_PAGE.search(text), _PAGE.search(text)
@@ -126,6 +133,33 @@ def unwrap(text: str) -> Optional[Tuple[str, List[str], str]]:
         messages, rest = _page(text[page.end():], page is plain_page)
         return fold(text[:page.start()]), messages, rest
     return None
+
+
+_CALLS = re.compile(r"(?:^| )%s - \S+: " % re.escape(envelope.RAN))
+_FOOT = re.compile(r"(?:^| )(?=Git: [^,]{1,300}(?: @ |, [0-9a-f]{7,40}\b))")   # `envelope._where`: a branch, or the commit of a detached head
+_ITEM = re.compile(r"(?:^| )- (?=user(?: \(answer\))?: |…(?: some messages not read| \d+(?: or more)? user messages? left out)?(?: - |$))")
+
+
+def _joined(record: str) -> List[str]:
+    """The messages of a record in the plain layout whose lines a harness joined into one.
+
+    Any text can hold "- user: ", so nothing past the first words of the agent's is taken for the user's: from there on it is all one
+    message of the agent's. That can cost a later request its label, and never gives the user's label to someone else's words."""
+    record = fold(record)
+    calls, git = _CALLS.search(record), [m.start() for m in _FOOT.finditer(record)]
+    if calls and " -> " in record[calls.end():]:
+        record = record[:calls.start()]
+    elif git:
+        record = record[:git[-1]]
+    elif " Folder: " in " " + record:
+        record = record[:max(0, (" " + record).rfind(" Folder: ") - 1)]
+    if not record:
+        return []
+    agent = re.search(r"(?:^| )- (?=agent: )", record)
+    users, rest = (record[:agent.start()], [record[agent.end():]]) if agent else (record, [])
+    if users and not _ITEM.match(users):   # another exporter left the label out
+        return ["agent: " + record.lstrip("- ")]
+    return [part.strip() for part in _ITEM.split(users) if part.strip()] + rest
 
 
 def _typed_before(text: str) -> str:

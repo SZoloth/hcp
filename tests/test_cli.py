@@ -163,9 +163,9 @@ class Status(SandboxCase):
             self.assertEqual(json.loads(run_cli(["status", "--json"], env=env, cwd=repo).stdout), {"sessions": []})
             gone.unlink()
             claude_code.write_session(home, str(web), session_id="nested-1")
-            r = run_cli(["handoff", "claude_code", "--to", "codex"], env=env, cwd=repo)
+            r = run_cli(["handoff", "claude_code", "--to", "codex", "--format", "json"], env=env, cwd=repo)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("nested-1", text(r.stdout))
+            self.assertEqual(json.loads(r.stdout)["checkpoint"]["session_id"], "nested-1")
 
     def test_a_broken_store_seen_only_while_looking_in_subfolders_does_not_fail_the_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -430,7 +430,8 @@ class HandoffSource(SandboxCase):
 
     def test_source_defaults_to_the_newest_session(self):
         self.assertEqual(self.hcp("handoff", "--to", "codex").stdout, self.hcp("handoff", "auto", "--to", "codex").stdout)
-        self.assertIn(self.box["ids"]["claude_code"], text(self.hcp("handoff", "--to", "codex").stdout))
+        doc = json.loads(self.hcp("handoff", "--to", "codex", "--format", "json").stdout)
+        self.assertEqual(doc["checkpoint"]["session_id"], self.box["ids"]["claude_code"])
 
     def test_an_unknown_source_alone_is_a_finding(self):
         r = self.hcp("handoff", "bogus_harness", "--to", "codex")

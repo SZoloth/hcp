@@ -1031,7 +1031,7 @@ class Markdown(Base):
         write(root, "a.txt", "one\ntwo\n")
         events = [U("Add retries"), A("Added a decorator. Next I'll run the whole retry test suite.")]
         sig = Signals(context_tokens=180000, context_window=200000)
-        cp = self.build(session(events, sig, model="m-1"), cwd=root)
+        cp = self.build(session(events, sig, model="m-1", truncated=False), cwd=root)
         md = envelope.render_md(cp)
         self.assertEqual(md, "# Handoff: Claude Code session\n\n> %s\n\n- user: Add retries\n- agent: Added a decorator. Next I'll run the whole retry test suite.\n\n"
                              "Git: proj @ main, %s, 1 file +1, changed: ` M a.txt`\n" % (envelope.ASKED, cp["head_sha"]))

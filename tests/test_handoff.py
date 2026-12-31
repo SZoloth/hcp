@@ -52,7 +52,7 @@ class Prompt(unittest.TestCase):
         text = handoff.prompt(cp)
         first, last = text.split("\n", 1)[0], text.rsplit("\n", 1)[1]
         self.assertEqual(first, "Continue from this Claude Code session.")
-        self.assertEqual(last, "%s %s Check git status first." % (envelope.ASKED, envelope.CUTS))
+        self.assertEqual(last, "%s Check git status first." % envelope.ASKED)
         self.assertIn("\nGit: app @ main, ", text)   # a repo or branch name is text from outside: only in the record
         for left_out in (cp["session_id"], "rate_limited", "82.0%", "session limit", "not redacted", "as of"):   # they stay in the JSON
             self.assertNotIn(left_out, text)
@@ -92,6 +92,14 @@ class Prompt(unittest.TestCase):
         text = handoff.prompt(cp, exported=True)
         self.assertTrue(text.endswith(" Do not repeat the blockers listed above."), text)
         self.assertNotIn("copy of the end", text)
+
+    def test_a_checkpoint_with_work_but_no_messages_or_id_is_still_a_session(self):
+        base = dict(envelope.build(None, tempfile.gettempdir()), source_harness="grok")
+        for extra in (dict(goal="Fix it"), dict(recent_commands_or_errors=[{"cmd": "make", "ok": True}]), dict(open_blockers=["b"]), dict(files_touched=["a.py"])):
+            cp = dict(base, **extra)
+            self.assertTrue(handoff.prompt(cp, exported=True).startswith("Continue from this Grok Build session.\n"), extra)
+            self.assertTrue(envelope.render_md(cp, exported=True).startswith("# Handoff: Grok Build session\n"), extra)
+        self.assertTrue(handoff.prompt(base).startswith(handoff.GIT_ONLY))
 
     def test_the_prompt_names_only_what_the_record_lists(self):
         failed = [{"cmd": "make", "ok": False, "error": "boom"}]

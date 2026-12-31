@@ -167,6 +167,8 @@ A user turn can hold a prompt that a handoff made (section 5), or the Markdown r
 
 A closed `<hcp-record-…>` tag carries a digest. An adapter MUST check it and treat the turn as ordinary text when it does not match, so that a tag which only looks like one cannot hide a message. Markdown has no digest, and neither has a prompt that was cut off. There the record ends at its last line (section 4.5) or at the first line that the rendering could not have written, and everything from that line on is the user's.
 
+A harness can join the lines of a prompt into one. Any text can hold `- user: `, so in a record of the layout in section 4.5 that was joined, an adapter MUST NOT take anything after the agent's first words for the user's: all of it from there on is one message of the agent's.
+
 Records from before spec draft 0.6 have no `messages`. Their goal and asks become messages of the user, and their last state, next action and blockers become messages of the agent, oldest blocker first. Their commands, files and git state are not carried.
 
 The calls listed in a record (section 4.4) MUST NOT become messages, and are not carried on: they came before every message of the session that received them.
@@ -283,7 +285,7 @@ A producer keeps the newest calls and leaves none out in between. The newest may
 
 A record is text that holds only data from the envelope, in this order: `messages`, one list item each; the calls after them, one list item each, under the line `Then it ran:`; the fields of section 4.6, when an envelope has them, each under a `##` heading; and one last line that starts with `Git: ` and gives the repo, branch, commit, size of the diff and changed files, or with `Folder: ` when there is no git state. Empty parts are omitted, and the last line never is.
 
-Session text is always a list item or part of the last line, never the start of a line. It therefore cannot open a part, end the record or add a message. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`. A call whose tool is named `user` or `agent` is listed under the name `tool`, because its line would read as a message.
+Session text is always a list item or part of the last line, never the start of a line. The renderer MUST put every string on one line itself, whatever the envelope holds. It therefore cannot open a part, end the record or add a message. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`. A call whose tool is named `user` or `agent` is listed under the name `tool`, because its line would read as a message.
 
 The Markdown form is a heading, `# Handoff: ` and the source harness, then a line that says how to read the record (section 5), then the record. The session id, model, pressure and `privacy` are not in it: they are in the JSON.
 

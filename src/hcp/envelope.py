@@ -306,7 +306,9 @@ class _Talk:
         answer is then shortened."""
         if n not in self._clean:
             self._read += len(self.items[n].text) * (n not in self.main)
-            text = self.scrub(self.items[n].text).strip()
+            text = self.scrub(self.items[n].text)
+            flat = fold(text)   # one message is one line, whoever made it
+            text = flat if flat == text else self.scrub(flat).strip()   # a secret can stand on both sides of a break
             if self.items[n].label == REPLY and TO in text:
                 question, _, words = text.partition(TO)
                 text = _start(question, QUESTION_CHARS) + TO + self._unlabelled(question, words)
@@ -578,7 +580,7 @@ _SHORTSTAT = re.compile(r"(\d+ files?) changed(?:, (\d+) insertions?\(\+\))?(?:,
 
 def session_name(cp: dict) -> str:
     """"Claude Code session", or "" for a checkpoint that holds git state only."""
-    if not cp.get("session_id") and not cp.get("messages"):
+    if not any(cp.get(key) for key in ("session_id", "messages", "after_last_message") + tuple(OLDER)):
         return ""
     source = cp.get("source_harness", "")
     return "%s session" % (label(source) if known(source) else "coding")
@@ -619,10 +621,19 @@ def _where(cp: dict) -> str:
     return "Git: " + ", ".join([" @ ".join(x for x in (name, cp["branch"]) if x) or "unnamed"] + git)
 
 
+def _flat(value: object) -> object:
+    """`value` with every string in it on one line."""
+    if isinstance(value, dict):
+        return {k: _flat(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_flat(v) for v in value]
+    return one_line(value) if isinstance(value, str) else value
+
+
 def render_record(cp: dict) -> str:
     """What `cp` carries, as text. Session text is always a list item or on the last line, never the start of a line, so it cannot pose
     as a heading, as another message or as the end."""
-    cp = expand(cp)
+    cp = _flat(expand(cp))
     out = ["- %s" % m for m in cp["messages"]]
     if cp["after_last_message"]:
         out += ["", RAN] + ["- %s" % c for c in cp["after_last_message"]]
