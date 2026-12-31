@@ -117,7 +117,7 @@ def matches(text: str, keywords: List[str]) -> bool:
 
 def score(case: dict, cp: dict) -> dict:
     """Items found and expected per field, and one note per miss, for one envelope."""
-    text = envelope.render_md(cp)
+    text = envelope.render_record(cp)   # without hcp's own words around it
     counts, notes = {}, []
     for field in FIELDS:
         want = case["expect"][field]

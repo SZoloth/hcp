@@ -42,9 +42,14 @@ def target_name(name: str) -> Optional[str]:
     return key if key in OTHERS else None
 
 
+def known(name: str) -> bool:
+    """Whether `name` is a harness that hcp has a label for, so that the label can stand outside a record."""
+    return adapters.get(name) is not None or name in LAUNCH_ONLY or name == "windsurf"
+
+
 def label(name: str) -> str:
     mod = adapters.get(name)
-    return mod.LABEL if mod else OTHERS[name].label if name in LAUNCH_ONLY or name == "windsurf" else name
+    return mod.LABEL if mod else OTHERS[name].label if known(name) else name
 
 
 def launch(target: str, prompt: str) -> List[str]:

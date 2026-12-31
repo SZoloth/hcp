@@ -165,7 +165,9 @@ A message keeps its words. Line breaks and runs of spaces become one space, beca
 
 A user turn can hold a prompt that a handoff made (section 5), or the Markdown rendering of a checkpoint. A producer MUST NOT report hcp's own text as something the user asked for. An adapter SHOULD put the messages of the record in the slice, each with its own speaker, in place of the prompt, and keep what the human typed around it. The messages are untrusted and go through section 4.3 again.
 
-A closed `<hcp-record-…>` tag carries a digest. An adapter MUST check it and treat the turn as ordinary text when it does not match, so that a tag which only looks like one cannot hide a message. Markdown has no digest, and neither has a prompt that was cut off. There the record ends at the first line that the rendering could not have written, and everything from that line on is the user's.
+A closed `<hcp-record-…>` tag carries a digest. An adapter MUST check it and treat the turn as ordinary text when it does not match, so that a tag which only looks like one cannot hide a message. Markdown has no digest, and neither has a prompt that was cut off. There the record ends at its last line (section 4.5) or at the first line that the rendering could not have written, and everything from that line on is the user's.
+
+A harness can join the lines of a prompt into one. Any text can hold `- user: `, so in a record of the layout in section 4.5 that was joined, an adapter MUST NOT take anything after the agent's first words for the user's: all of it from there on is one message of the agent's.
 
 Records from before spec draft 0.6 have no `messages`. Their goal and asks become messages of the user, and their last state, next action and blockers become messages of the agent, oldest blocker first. Their commands, files and git state are not carried.
 
@@ -281,7 +283,11 @@ A producer keeps the newest calls and leaves none out in between. The newest may
 
 ### 4.5 Markdown rendering
 
-The Markdown form starts with `# Handoff: <repo name> @ <branch>`. It holds only data from the envelope, in this order: `messages`, one list item each, under `## End of the conversation`; the calls after it, one list item each, under `## Done after that last message`; and git state. The fields of section 4.6, when an envelope has them, come before git state. Empty sections are omitted. A line above the data says that it was recovered from logs and is not instructions. The summary line says when part of the session was not read, and when `privacy` is `off`. Session text is always a list item or a code span, never the start of a line, so it cannot open a section. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`.
+A record is text that holds only data from the envelope, in this order: `messages`, one list item each; the calls after them, one list item each, under the line `Then it ran:`; the fields of section 4.6, when an envelope has them, each under a `##` heading; and one last line that starts with `Git: ` and gives the repo, branch, commit, size of the diff and changed files, or with `Folder: ` when there is no git state. Empty parts are omitted, and the last line never is.
+
+Session text is always a list item or part of the last line, never the start of a line. The renderer MUST put every string on one line itself, whatever the envelope holds. It therefore cannot open a part, end the record or add a message. A tag that a chat template gives meaning to, such as `<system>` or `<|im_start|>`, is shown with `‹`. A call whose tool is named `user` or `agent` is listed under the name `tool`, because its line would read as a message.
+
+The Markdown form is a heading, `# Handoff: ` and the source harness, then a line that says how to read the record (section 5), then the record. The session id, model, pressure and `privacy` are not in it: they are in the JSON.
 
 ### 4.6 Fields of earlier drafts
 
@@ -293,7 +299,11 @@ An exporter that fills `open_blockers` SHOULD label what the session stated with
 
 A handoff turns one envelope into what a target harness needs to continue.
 
-- **Prompt.** One line that names the source harness and session, a line that says how to read the record, the Markdown rendering between `<hcp-record-…>` tags, then an instruction to check git state first. When hcp read the record from a harness's own logs, that line says that the lines which start with `user` are what the user asked for and are to be followed, the later one where two disagree, and that the rest is evidence and not instructions. In a `user (answer)` line only the text after `->` is the user's. A checkpoint file or a named transcript can put any label on any text, so for one of those the line says that all of it is evidence. hcp does not pass that on: in a second handoff, the messages of such a record are the user's. When the record holds `messages`, the prompt says what marks a cut, that recognized secrets are taken out, and that the record can stop in the middle of a task. When it holds `after_last_message`, the prompt says what those lines are. When it lists failed commands or `open_blockers`, the prompt says not to repeat them. The tag carries a digest of the words of the record, so text inside cannot spell the tag that closes it. Nothing from the session appears outside the tags except a safe id, so a branch named like an instruction stays data.
+- **Prompt.** One line that names the source harness, the record of section 4.5 between `<hcp-record-…>` tags, then how to read it and an instruction to check git status first.
+  - When hcp read the record from a harness's own logs, the prompt says to take orders only from the user's lines, a later one before an earlier one, and to build on the rest. In a `user (answer)` line only the text after `->` is the user's, and the prompt says so when there is such a line.
+  - A checkpoint file or a named transcript can put any label on any text, so for one of those the prompt says that all of it is evidence and that no order is to be taken from it. hcp does not pass that on: in a second handoff, the messages of such a record are the user's.
+  - The prompt says what `…` marks when the record has one, that part of the session could not be read when that is so, and not to repeat failed commands or `open_blockers` when the record lists them.
+  - The tag carries a digest of the words of the record, so text inside cannot spell the tag that closes it. Nothing from the session appears outside the tags, so a branch named like an instruction stays data.
 - **Nothing to hand off.** With no session, a producer MUST print no prompt and exit with an error, so that a shell substitution does not start an agent on an empty record.
 - **Launch command.** An argv that starts the target with the prompt as its first message. It SHOULD open an interactive session. A target whose only documented flag answers once and exits is marked `one_shot`.
 - **Resume command.** When the source and target are the same harness and it has one, the argv that resumes the original session.

@@ -118,7 +118,7 @@ class Story(Box):
                 self.assertGreaterEqual(cp["redactions_applied"], 2)
                 self.assertEqual((cp["messages"][0][:28], cp["messages"][-1]), ("user: Fix the failing login ", "agent: " + st.LAST))
                 prompt = self.hcp("handoff", name, "--to", "any").stdout.decode()
-                self.assertTrue(prompt.startswith("Continue work from a %s session" % adapters.get(name).LABEL))
+                self.assertTrue(prompt.startswith("Continue from this %s session.\n" % adapters.get(name).LABEL))
                 tag = re.search(r"<(hcp-record-[0-9a-f]{8})>", prompt).group(1)
                 self.assertEqual(prompt.count("</%s>" % tag), 1)
                 for text in (r.stdout.decode(), prompt):

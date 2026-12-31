@@ -177,7 +177,7 @@ class CrossHarness(unittest.TestCase):
                 self.assertNotIn(secret, stdout)
                 self.assertNotIn(secret, saved_text)
             self.assertGreater(cp["redactions_applied"], 0)
-            self.assertIn("Continue work from", doc["argv"][1])
+            self.assertIn("Continue from this", doc["argv"][1])
 
 
 if __name__ == "__main__":

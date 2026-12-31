@@ -148,7 +148,7 @@ class Handoff(Seeded):
         argv = shlex.split(text(r.stdout))
         self.assertEqual(argv[0], "cursor-agent")
         self.assertEqual(len(argv), 2)
-        self.assertIn("Continue work from a Codex CLI session", argv[1])
+        self.assertIn("Continue from this Codex CLI session.", argv[1])
         for secret in SECRETS:
             self.assertNotIn(secret, argv[1])
 
@@ -164,7 +164,7 @@ class Handoff(Seeded):
         doc = json.loads(r.stdout)
         self.assertEqual(doc["checkpoint"]["source_harness"], "cursor")
         self.assertEqual(doc["argv"][0], "codex")
-        self.assertIn("Continue work from a Cursor session", doc["argv"][-1])
+        self.assertIn("Continue from this Cursor session.", doc["argv"][-1])
         self.assertLessEqual(tokens.count_json(doc["checkpoint"]), 500)
 
     def test_cursor_to_cursor_adds_the_resume_command(self):

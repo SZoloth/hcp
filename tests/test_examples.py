@@ -44,7 +44,7 @@ class Examples(unittest.TestCase):
     def test_the_codex_command_embeds_the_handoff(self):
         argv = shlex.split((EXAMPLES / "handoff-codex.txt").read_text(encoding="utf-8"))
         self.assertEqual((argv[0], len(argv)), ("codex", 2))
-        handoff = (EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8").replace(envelope.NOTICE_ASKED + "\n\n", "").strip()
+        handoff = (EXAMPLES / "HANDOFF.md").read_text(encoding="utf-8").split("\n\n", 2)[2].strip()   # without its heading and how to read it
         self.assertIn(handoff, argv[1])
 
     def test_the_readme_opens_with_what_hcp_prints_for_the_demo_session(self):
@@ -59,6 +59,14 @@ class Examples(unittest.TestCase):
             out = run_cli(["handoff", "claude_code", "--to", "codex"], env=cli_env(tmp), cwd=repo).stdout.decode("utf-8")
         if has_git:
             self.assertEqual(shown, out)
+
+    def test_the_words_around_the_conversation_stay_few(self):
+        """Every line but those of the user, the agent, the calls and the marks for what was left out."""
+        readme = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
+        demo_prompt = re.search(r"<!-- BEGIN DEMO -->\n```text\n(.*?)\n```", readme, re.S).group(1)
+        for text in (demo_prompt, shlex.split((EXAMPLES / "handoff-codex.txt").read_text(encoding="utf-8"))[1]):
+            around = [line for line in text.split("\n") if not line.startswith("- ")]
+            self.assertLessEqual(sum(map(tokens.count, around)), 120, around)
 
     def test_no_sandbox_path_or_real_home_leaks(self):
         for path in EXAMPLES.iterdir():
