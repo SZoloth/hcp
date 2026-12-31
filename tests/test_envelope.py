@@ -382,7 +382,7 @@ class AfterLastMessage(Base):
 
     def test_markdown(self):
         md = envelope.render_md(self.build(session([U("Fix it"), C("make", False, "boom")])))
-        self.assertIn("## End of the conversation\n- user: Fix it\n\n## Done after that last message\n- bash: make -> failed: boom\n", md)
+        self.assertIn("\n\n- user: Fix it\n\nThen it ran:\n- bash: make -> failed: boom\n\n", md)
 
     def test_adopting_keeps_the_lines_and_drops_what_is_not_one(self):
         noise = "alpha beta " * 60
@@ -628,8 +628,7 @@ class Compact(Base):
             cp = self.build(sess, max_tokens=500)
             self.assertEqual(envelope.render_md(cp), envelope.render_md(envelope.expand(cp)))
         md = envelope.render_md(self.build(None, cwd=""))
-        self.assertTrue(md.startswith("# Handoff: (no git repo)"))
-        self.assertIn("pressure unknown", md)
+        self.assertEqual(md, "# Handoff: git state only\n\n> %s\n\nFolder: not recorded\n" % envelope.EVIDENCE)
 
     def test_render_md_does_not_mutate_a_compact_envelope(self):
         cp = self.build(rich(sid=UUID), max_tokens=500)
@@ -976,7 +975,7 @@ class GitOnly(Base):
         cp = envelope.build(session([U("x")], cwd=elsewhere), "")
         self.assertEqual(cp["repo_root"], "~/work/app")
         self.assertEqual(cp["head_sha"], "")
-        self.assertEqual(envelope.render_md(cp).splitlines()[0], "# Handoff: app")
+        self.assertEqual(envelope.render_md(cp).splitlines()[-1], "Folder: app")
 
     def test_no_cwd_at_all_leaves_repo_root_empty(self):
         self.assertEqual(envelope.build(None, "")["repo_root"], "")
@@ -1034,19 +1033,8 @@ class Markdown(Base):
         sig = Signals(context_tokens=180000, context_window=200000)
         cp = self.build(session(events, sig, model="m-1"), cwd=root)
         md = envelope.render_md(cp)
-        lines = md.splitlines()
-        self.assertEqual(lines[0], "# Handoff: proj @ main")
-        self.assertEqual(lines[2], envelope.NOTICE_ASKED)
-        self.assertIn("claude_code", lines[4])
-        self.assertIn("pressure critical", lines[4])
-        self.assertIn("context 90.0%", lines[4])
-        headings = [ln for ln in lines if ln.startswith("## ")]
-        self.assertEqual(headings, ["## End of the conversation", "## Git state"])
-        for line in ("- user: Add retries", "- agent: Added a decorator. Next I'll run the whole retry test suite.", "- dirty:", "  - ` M a.txt`",
-                     "- diff: 1 file changed, 1 insertion(+)"):
-            self.assertIn(line, lines)
-        self.assertTrue(any(ln.startswith("- head: `") for ln in lines))
-        self.assertTrue(md.endswith("\n"))
+        self.assertEqual(md, "# Handoff: Claude Code session\n\n> %s\n\n- user: Add retries\n- agent: Added a decorator. Next I'll run the whole retry test suite.\n\n"
+                             "Git: proj @ main, %s, 1 file +1, changed: ` M a.txt`\n" % (envelope.ASKED, cp["head_sha"]))
 
     def test_command_marks(self):
         cp = dict(self.build(None, cwd=""), recent_commands_or_errors=[
@@ -1058,15 +1046,13 @@ class Markdown(Base):
 
     def test_empty_sections_are_omitted(self):
         md = self.md(None, cwd="")
-        self.assertEqual(md.splitlines()[0], "# Handoff: (no git repo)")
         self.assertEqual([ln for ln in md.splitlines() if ln.startswith("## ")], [])
 
     def test_only_what_is_in_the_envelope(self):
         cp = self.build(rich(sid=UUID))
         blob = json.dumps(cp, ensure_ascii=False).replace("\\u2019", "'")
-        template = {"session", "pressure", "tokens", "context", "quota", "resets", "left", "used", "head:", "dirty:", "diff:",
-                    "session", "personal", "details", "redacted"}
-        for line in envelope.render_md(cp, notice=False).splitlines():
+        template = {"changed:", "Folder:"}
+        for line in envelope.render_record(cp).splitlines():
             if line.startswith("#"):
                 continue
             for word in line.replace(",", " ").split():
@@ -1074,21 +1060,22 @@ class Markdown(Base):
                 if len(word) > 4 and word not in template:
                     self.assertIn(word, blob.replace(",", ""), word)
 
-    def test_the_summary_names_what_is_missing_only_when_something_is(self):
-        on = self.build(session([U("x")], truncated=True))
-        self.assertIn(" | part of the session was not read | personal details not redacted\n", envelope.render_md(on))
-        self.addCleanup(privacy, False)
-        privacy(True)
-        self.assertNotIn(" | p", envelope.render_md(self.build(session([U("x")], truncated=False))).replace(" | pressure", ""))
+    def test_it_says_that_part_was_not_read_only_when_so(self):
+        for truncated in (True, False):
+            self.assertEqual("could not be read" in envelope.render_md(self.build(session([U("x")], truncated=truncated))), truncated)
 
     def test_code_spans_survive_backticks(self):
         cp = dict(self.build(None, cwd=""), recent_commands_or_errors=[{"cmd": "echo `date`", "ok": True}])
         self.assertIn("- ✓ `` echo `date` ``", envelope.render_md(cp))
 
-    def test_title_without_a_branch(self):
-        cp = self.build(session([U("x")]))
-        cp["repo_root"], cp["branch"] = "/srv/app", ""
-        self.assertEqual(envelope.render_md(cp).splitlines()[0], "# Handoff: app")
+    def test_the_git_line_holds_what_is_known(self):
+        base = dict(self.build(session([U("x")])), repo_root="/srv/app")
+        for extra, line in ((dict(branch=""), "Folder: app"), (dict(branch="main"), "Git: app @ main"), (dict(branch="main", repo_root=""), "Git: main"),
+                            (dict(head_sha="34319638", repo_root=""), "Git: unnamed, 34319638"),
+                            (dict(branch="main", head_sha="34319638", diff_stat="3 files changed, 12 deletions(-)"), "Git: app @ main, 34319638, 3 files -12"),
+                            (dict(branch="main", diff_stat="1 file changed, 2 insertions(+), 1 deletion(-)", dirty_files=[" M a`b.py", "?? c.py"]),
+                             "Git: app @ main, 1 file +2 -1, changed: `` M a`b.py ``, `?? c.py`".replace("`` M", "``  M"))):
+            self.assertEqual(envelope.render_md(dict(base, **extra)).splitlines()[-1], line)
 
 
 if __name__ == "__main__":

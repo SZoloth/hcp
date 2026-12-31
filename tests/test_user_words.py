@@ -7,7 +7,7 @@ import random
 import re
 import unittest
 
-from hcp import adapters, envelope, handoff, schema, tokens
+from hcp import adapters, envelope, schema, tokens
 from hcp.model import Event, Ref, Session
 from tests.fixtures import claude_code, run_cli
 from tests.fixtures.claude_code import text_block
@@ -40,8 +40,8 @@ class Conversation(Sandbox):
     def lines(self, source: str = "claude_code") -> list:
         md = self.hcp("checkpoint", source, "--format", "md")
         self.assertLessEqual(tokens.count_json(json.loads(self.hcp("checkpoint", source))), schema.MAX_TOKENS)
-        part = md.partition("## End of the conversation\n")[2].partition("\n\n## ")[0]
-        return [line[2:] for line in part.splitlines()]
+        part = md.split("\n\n")[2]   # after the heading and how to read it
+        return [line[2:] for line in part.splitlines() if line.startswith("- ")]
 
     def user(self, lines: list) -> list:
         return [line[len("user: "):] for line in lines if line.startswith("user: ")]
@@ -208,7 +208,7 @@ class UserWords(Conversation):
         self.claude(rec.user(prompt), *[rec.assistant([text_block(CHATTER % n)], 90_000) for n in range(300, 340)])
         got = self.lines()
         self.assertEqual(self.user(got), [ask, "Skip the CSV path.", "Now the docs."])
-        self.assertIsNone(re.search("hcp-record|Verify git state", "\n".join(got)))
+        self.assertIsNone(re.search("hcp-record|Check git status|Take orders|Continue from", "\n".join(got)))
 
     def test_the_number_left_out_survives_a_second_handoff(self):
         asks = ["Request %d: rename the module that holds the handlers of shard %d and keep its tests green please." % (i, i) for i in range(60)]
@@ -447,7 +447,7 @@ class Answers(Conversation):
         self.session("Write the importer.", 40, *self.ask(*QUESTIONS), 40, *self.refuse("Bash", {"command": "npm publish"}, "Not yet."), 3)
         want = ["%s -> %s" % p for p in QUESTIONS] + ["Bash: npm publish -> Not yet."]
         self.assertEqual(self.answers(), want)
-        self.assertIn(handoff.THEIRS, self.hcp("handoff", "claude_code", "--to", "codex"))
+        self.assertIn(envelope.THEIRS, self.hcp("handoff", "claude_code", "--to", "codex"))
         self.codex(("user", self.hcp("handoff", "claude_code", "--to", "codex")), *[("assistant", CHATTER % n) for n in range(200, 240)], ("user", "Now the docs."))
         self.assertEqual((self.answers("codex"), self.user(self.lines("codex"))), (want, ["Write the importer.", "Now the docs."]))
         rec = claude_code._Rec(self.repo, "t")
